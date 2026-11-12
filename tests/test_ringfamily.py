@@ -85,6 +85,15 @@ class RingFamilyTest(unittest.TestCase):
         self.assertLess(float(z.std(1).max()), 0.03)  # every ring goes straight round the tube
         np.testing.assert_allclose(z.mean(1), np.linspace(0.5, 2.5, 9), atol=0.05)
 
+    def test_tube_spokes_do_not_twist(self):
+        co, tris = tube()
+        a = RF.section(co, tris, [0.5, 0, 0.5], [0, 0, 1])
+        b = RF.section(co, tris, [0.5, 0, 2.5], [0, 0.4, 1])  # an end cut at a slant
+        fam = RF.build(co, tris, RF.Seed("curve", a), 12, 8, growth=1.0, end=RF.Seed("curve", b))
+        g = fam.points.reshape(fam.rings + 1, 12, 3)
+        turn = np.degrees(np.angle(np.exp(1j * (np.arctan2(g[..., 1], g[..., 0]) - np.arctan2(g[:1, :, 1], g[:1, :, 0])))))
+        self.assertLess(float(np.abs(turn).max()), 3.0)  # every spoke keeps its angle round the tube
+
     def test_sphere_cap(self):
         co, tris = ball()
         fam = RF.build(co, tris, RF.Seed("point", [0, 0, 1.0]), 20, 5, growth=1.15, reach=1.2)

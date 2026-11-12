@@ -28,8 +28,11 @@ Interface (what stage 2 calls):
     features  put rings on the shape's creases and ridges: ring levels go first where the surface bends most across
               the rings, the rest fill in at the growth spacing, and each ring may leave its level line a little to
               follow a nearby crease all the way round (nested, never crossing). Off by default.
-    match     how spokes are carried ring to ring: "nearest" (straight away from the seed; default without `end`) or
-              "length" (by arc length with the turn that makes spokes shortest; the default for tubes: no twist).
+    match     how spokes are carried ring to ring: "nearest" (straight away from the seed, across the rings; the default
+              without `end`) or "angle" (each spoke keeps its angle round the tube's axis, in a frame carried without
+              turning: straight along a tube, no spiral; the default for tubes) or "length" (the order-keeping matching with
+              the least total spoke length; straightest on the bust's neck, but it leans toward the short side of a
+              tube whose end is cut at a slant).
     unfold    slide the corners of quads that bend past 60 degrees across a sharp crease to where they bend least.
     project   callable (M, 3) -> (M, 3) closest points on the source; default plain NumPy on the area used.
 
@@ -345,27 +348,99 @@ def _next_ring(prev, loop, spokes):
     return _resample(loop, at)
 
 
-def _twist_ring(prev, loop, spokes):
-    """Lay `prev`'s spokes on `loop` by arc length (each keeps its share of the way round) and turn the whole ring
-    to the start and direction that make the spokes shortest in total: no drift from ring to ring, so spokes run
-    straight along a tube."""
-    total_p, d = _loop_length(prev)
-    share = np.concatenate(([0.0], np.cumsum(d)[:-1])) / max(total_p, 1e-300)
+def _shortest_spokes(prev, loop, start, spokes, per, lo, hi):
+    """Dynamic programming over `loop` sampled `per` times per even spoke step: spoke 0 at sample `start`, each next
+    spoke 1 + lo .. hi samples on, the last one back round to `start`; least total spoke length. (cost, samples)."""
+    m = len(loop)
+    idx = (start + np.arange(m)) % m
+    dist = np.linalg.norm(loop[idx][None] - prev[:, None], axis=2)  # (spokes, m), sample 0 = start
+    big = np.inf
+    cost = np.full(m, big)
+    cost[0] = dist[0, 0]
+    back = np.zeros((spokes, m), np.int64)
+    for j in range(1, spokes):
+        best, arg = np.full(m, big), np.zeros(m, np.int64)
+        for step in range(lo, hi + 1):
+            shifted = np.full(m, big)
+            shifted[step:] = cost[:m - step]
+            better = shifted < best
+            best[better], arg[better] = shifted[better], step
+        cost = best + dist[j]
+        back[j] = arg
+    end = np.arange(m)
+    ok = (m - end >= lo) & (m - end <= hi)
+    last = int(np.argmin(np.where(ok, cost, big)))
+    if not np.isfinite(cost[last]):
+        return big, None
+    pick = [last]
+    for j in range(spokes - 1, 0, -1):
+        pick.append(pick[-1] - back[j, pick[-1]])
+    return float(cost[last]), idx[np.asarray(pick[::-1])]
+
+
+def _twist_ring(prev, loop, spokes, per=8):
+    """Lay `prev`'s spokes on `loop` so that the spokes are as short as they can be in total, in order round the ring
+    (each step 0.3 to 3 even steps, so they never cross or bunch) and with no turn carried over from ring to ring:
+    spokes run straight along a tube instead of drifting into a spiral."""
     best = None
-    for lo in (loop, loop[::-1]):
-        total, _d = _loop_length(lo)
-        step = total / (8 * spokes)
-        offs = np.arange(8 * spokes) * step
-        for _ in range(2):  # a coarse turn, then a finer one round the best
-            at = (offs[:, None] + share[None] * total).reshape(-1)
-            q = _resample(lo, at).reshape(len(offs), spokes, 3)
-            cost = np.linalg.norm(q - prev[None], axis=2).sum(1)
-            i = int(cost.argmin())
-            if best is None or cost[i] < best[0]:
-                best = (cost[i], q[i])
-            offs = offs[i] + np.linspace(-step, step, 17)
-            step /= 8.0
-    return best[1]
+    for lo_ in (loop, loop[::-1]):
+        total, _d = _loop_length(lo_)
+        dense = _resample(lo_, np.arange(per * spokes) * total / (per * spokes))
+        near = int(np.linalg.norm(dense - prev[0], axis=1).argmin())  # spoke 0's nearest spot, then look round it
+        for start in (near + np.arange(-per, per + 1)) % len(dense):
+            cost, pick = _shortest_spokes(prev, dense, int(start), spokes, per, max(1, int(0.3 * per)), 3 * per)
+            if pick is not None and (best is None or cost < best[0]):
+                best = (cost, dense, pick)
+    if best is None:
+        return _next_ring(prev, loop, spokes)
+    _c, dense, pick = best
+    m, out = len(dense), dense[pick].copy()
+    for j in range(spokes):  # off the sample grid: nearest point of the loop between the neighbours' samples
+        a, b = pick[j - 1], pick[(j + 1) % spokes]
+        span = (np.arange(1, (b - a) % m) + a) % m
+        if len(span) < 2:
+            continue
+        seg_a, seg_b = dense[span[:-1]], dense[span[1:]]
+        ab = seg_b - seg_a
+        t = np.clip(((prev[j] - seg_a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-300), 0, 1)
+        q = seg_a + t[:, None] * ab
+        out[j] = q[np.linalg.norm(q - prev[j], axis=1).argmin()]
+    return out
+
+
+def _middle(loop):
+    total, d = _loop_length(loop)
+    mids = 0.5 * (loop + np.roll(loop, -1, axis=0))
+    return (mids * d[:, None]).sum(0) / max(total, 1e-300)
+
+
+def _tube_grid(loops, spokes):
+    """Spokes straight along a tube: every spoke keeps the angle it has on the first ring, measured round the tube's
+    local axis (from the rings' middles) in a frame carried ring to ring without turning (parallel transport). On a
+    cylinder the spokes are its straight lines, however the end rings are tilted; nothing drifts into a spiral."""
+    mids = np.asarray([_middle(lp) for lp in loops])
+    k1 = len(loops)
+    axes = np.asarray([mids[min(k + 1, k1 - 1)] - mids[max(k - 1, 0)] for k in range(k1)])
+    axes /= np.maximum(np.linalg.norm(axes, axis=1, keepdims=True), 1e-300)
+    total, _d = _loop_length(loops[0])
+    first = _resample(loops[0], np.arange(spokes) * total / spokes)
+    ref = first[0] - mids[0]
+    grid, angles = [first], None
+    for k in range(k1):
+        ref = ref - (ref @ axes[k]) * axes[k]
+        ref /= max(float(np.linalg.norm(ref)), 1e-300)
+        side = np.cross(axes[k], ref)
+        if k == 0:
+            rel = first - mids[0]
+            angles = np.arctan2(rel @ side, rel @ ref)
+            continue
+        total, _d = _loop_length(loops[k])
+        dense = _resample(loops[k], np.arange(16 * spokes) * total / (16 * spokes))
+        rel = dense - mids[k]
+        theta = np.arctan2(rel @ side, rel @ ref)
+        pick = np.abs(np.angle(np.exp(1j * (theta[None] - angles[:, None])))).argmin(1)
+        grid.append(dense[pick])
+    return grid
 
 
 # ------------------------------------------------------------------------------------------------ features
@@ -702,7 +777,9 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
     if features:
         tri_bend, tri_area, bend = _bend_across(sco, stris, f)
         levels = _feature_levels(levels, f[stris].mean(1), tri_bend, tri_area, growth)
-    carry = _twist_ring if (match or ("length" if end is not None else "nearest")) == "length" else _next_ring
+    how = match or ("angle" if end is not None else "nearest")
+    along_tube = how == "angle"
+    carry = _twist_ring if how == "length" else _next_ring
 
     # rings: level lines, each carried spoke by spoke from the one inside it
     grid, stop, lengths, closed = [], "", [], []
@@ -720,11 +797,15 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
         if why:
             stop = why
             break
-        if not grid:
+        if along_tube:
+            grid.append(loop)  # whole loops for now; spokes laid along the tube below
+        elif not grid:
             total, _d = _loop_length(loop)
             grid.append(_resample(loop, np.arange(n) * total / n))
         else:
             grid.append(carry(grid[-1], loop, n))
+    if along_tube and len(grid) > 1:
+        grid = _tube_grid(grid, n)
     for g in grid:
         lengths.append(_loop_length(g)[0])
         closed.append(True)
