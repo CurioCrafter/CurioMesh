@@ -25,6 +25,12 @@ Interface (what stage 2 calls):
               part between them, the same N on every ring.
     smooth    heat-method time in mean edge lengths (t = (smooth h)^2). Higher gives smoother rings on noisy scans.
     relax     rounds of the light relax along the surface (0: none).
+    features  put rings on the shape's creases and ridges: ring levels go first where the surface bends most across
+              the rings, the rest fill in at the growth spacing, and each ring may leave its level line a little to
+              follow a nearby crease all the way round (nested, never crossing). Off by default.
+    match     how spokes are carried ring to ring: "nearest" (straight away from the seed; default without `end`) or
+              "length" (by arc length with the turn that makes spokes shortest; the default for tubes: no twist).
+    unfold    slide the corners of quads that bend past 60 degrees across a sharp crease to where they bend least.
     project   callable (M, 3) -> (M, 3) closest points on the source; default plain NumPy on the area used.
 
     returns Family: points (M, 3) with ring k, spoke j at k * N + j; quads (Q, 4) with quad (k, j) =
@@ -33,7 +39,8 @@ Interface (what stage 2 calls):
     stop, "" or why it stopped early ("split": a level line fell apart, "border": it ran into an open border or the
     edge of the area searched, "surface": the surface ended before the reach, "fold": a band would fold); per ring
     (K + 1 entries) level, length, closed; per band (K entries) width (mean spoke step) and folded quads; area, per
-    source vertex, True between the first and the last ring (what the family covers).
+    source vertex, True between the first and the last ring (what the family covers); distance, per source vertex,
+    the value whose level lines are the rings (NaN outside the area searched).
 
 `section(co, tris, point, normal)` gives a closed curve round a tube (the plane cut nearest `point`), for tube ends.
 
@@ -58,6 +65,7 @@ from .patch import _cg
 EVEN = 0.25  # share of every spoke step pulled toward the even step along its ring
 SPLIT = 0.25  # a second level line this long (share of the main one) means the ring fell apart
 REGION = 1.5  # the area searched reaches this many times `reach` round the seed (straight-line distance)
+FEATURE = 1.2  # a bend this many times the usual one counts as a crease or ridge worth a ring
 MOST_CG = 20000  # solver rounds: only stops a solve that cannot settle from running for ever
 
 
@@ -82,6 +90,7 @@ class Family:
     width: list = field(default_factory=list)
     folded: list = field(default_factory=list)
     area: np.ndarray | None = None  # per source vertex: inside the family (between its first and last ring)
+    distance: np.ndarray | None = None  # per source vertex: the value whose level lines are the rings (NaN: not searched)
 
 
 # ------------------------------------------------------------------------------------------------ mesh pieces
@@ -336,6 +345,115 @@ def _next_ring(prev, loop, spokes):
     return _resample(loop, at)
 
 
+def _twist_ring(prev, loop, spokes):
+    """Lay `prev`'s spokes on `loop` by arc length (each keeps its share of the way round) and turn the whole ring
+    to the start and direction that make the spokes shortest in total: no drift from ring to ring, so spokes run
+    straight along a tube."""
+    total_p, d = _loop_length(prev)
+    share = np.concatenate(([0.0], np.cumsum(d)[:-1])) / max(total_p, 1e-300)
+    best = None
+    for lo in (loop, loop[::-1]):
+        total, _d = _loop_length(lo)
+        step = total / (8 * spokes)
+        offs = np.arange(8 * spokes) * step
+        for _ in range(2):  # a coarse turn, then a finer one round the best
+            at = (offs[:, None] + share[None] * total).reshape(-1)
+            q = _resample(lo, at).reshape(len(offs), spokes, 3)
+            cost = np.linalg.norm(q - prev[None], axis=2).sum(1)
+            i = int(cost.argmin())
+            if best is None or cost[i] < best[0]:
+                best = (cost[i], q[i])
+            offs = offs[i] + np.linspace(-step, step, 17)
+            step /= 8.0
+    return best[1]
+
+
+# ------------------------------------------------------------------------------------------------ features
+
+
+def _tri_grad(co, tris, f):
+    """Per-triangle gradient of a per-vertex value f (one or more columns): (T, columns, 3)."""
+    p0, p1, p2 = co[tris[:, 0]], co[tris[:, 1]], co[tris[:, 2]]
+    nrm = np.cross(p1 - p0, p2 - p0)
+    twice = np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+    nrm = nrm / twice
+    f = f.reshape(len(co), -1)
+    out = [(f[tris[:, 0], c, None] * np.cross(nrm, p2 - p1) + f[tris[:, 1], c, None] * np.cross(nrm, p0 - p2)
+            + f[tris[:, 2], c, None] * np.cross(nrm, p1 - p0)) / twice for c in range(f.shape[1])]
+    return np.stack(out, 1)
+
+
+def _bend_across(co, tris, f):
+    """How fast the surface turns going across the rings (along the gradient of f), in radians per unit length: per
+    triangle, the triangle areas, and per vertex (area-weighted). Creases and ridges round the seed light up."""
+    x = _tri_grad(co, tris, f)[:, 0]
+    x /= np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-300)
+    dn = np.einsum("tcj,tj->tc", _tri_grad(co, tris, _vertex_normals(co, tris)), x)
+    bend = np.linalg.norm(dn, axis=1)
+    area = 0.5 * np.linalg.norm(np.cross(co[tris[:, 1]] - co[tris[:, 0]], co[tris[:, 2]] - co[tris[:, 0]]), axis=1)
+    num = np.bincount(tris.reshape(-1), np.repeat(area * bend, 3), len(co))
+    den = np.bincount(tris.reshape(-1), np.repeat(area, 3), len(co))
+    return bend, area, num / np.maximum(den, 1e-300)
+
+
+def _feature_levels(levels, tri_f, tri_bend, tri_area, growth, bins=48):
+    """Ring levels on the strongest creases and ridges between the first and the last ring first, the other levels
+    spread between them at the growth spacing. The first and last levels stay where they are."""
+    k = len(levels) - 1
+    if k < 2:
+        return levels
+    lo, hi = levels[0], levels[-1]
+    edges = np.linspace(lo, hi, bins + 1)
+    at = np.clip(np.searchsorted(edges, tri_f) - 1, 0, bins - 1)
+    ok = (tri_f > lo) & (tri_f < hi)
+    num = np.bincount(at[ok], (tri_area * tri_bend)[ok], bins)
+    den = np.bincount(at[ok], tri_area[ok], bins)
+    prof = num / np.maximum(den, 1e-300)
+    prof = np.convolve(np.pad(prof, 1, mode="edge"), [0.25, 0.5, 0.25], "valid")
+    mid = 0.5 * (edges[1:] + edges[:-1])
+    usual = float(np.median(prof[den > 0])) if (den > 0).any() else 0.0
+    inner, outer = lo + 0.5 * (levels[1] - levels[0]), hi - 0.5 * (levels[-1] - levels[-2])
+    peaks = [b for b in range(1, bins - 1) if prof[b] > prof[b - 1] and prof[b] >= prof[b + 1] and prof[b] > FEATURE * usual and inner < mid[b] < outer]
+    chosen = []
+    for b in sorted(peaks, key=lambda b: -prof[b]):
+        if len(chosen) < k - 1 and all(abs(mid[b] - c) > (hi - lo) / (2 * k) for c in chosen):
+            chosen.append(float(mid[b]))
+    chosen.sort()
+    out = np.asarray(levels, float).copy()
+    anchors, prev = {0: lo, k: hi}, 0
+    for i, c in enumerate(chosen):  # each feature takes the nearest free ring index, in order
+        room = np.arange(prev + 1, k - (len(chosen) - i) + 1)
+        j = int(room[np.argmin(np.abs(out[room] - c))])
+        anchors[j], prev = c, j
+    keys = sorted(anchors)
+    for a, b in zip(keys[:-1], keys[1:]):
+        w = growth ** np.arange(a, b, dtype=float)
+        out[a:b + 1] = anchors[a] + np.concatenate(([0.0], np.cumsum(w))) / w.sum() * (anchors[b] - anchors[a])
+    return out
+
+
+def _snap_rings(grid, fixed_rows, project, co, bend, reach=0.4, samples=9, smooth=3):
+    """Let each free ring leave its level line toward the strongest crease or ridge near it, spoke by spoke, at most
+    `reach` of the way to the neighbouring ring (so rings stay nested and never cross), then smooth the moves round
+    the ring so it stays one smooth closed curve."""
+    n = grid.shape[1]
+    s = np.linspace(-reach, reach, 2 * samples + 1)
+    for k in range(len(grid)):
+        if k in fixed_rows:
+            continue
+        p, below, above = grid[k], grid[k - 1], grid[k + 1]
+        toward = np.where(s[None, :, None] < 0, (p - below)[:, None], (above - p)[:, None])
+        on = project((p[:, None] + s[None, :, None] * toward).reshape(-1, 3)).reshape(n, len(s), 3)
+        b = bend[_nearest_vertex(co, on.reshape(-1, 3))].reshape(n, len(s))
+        score = b * (1.0 - 0.5 * np.abs(s) / reach)[None]
+        pick = np.where(b.max(1) > FEATURE * b[:, samples], s[score.argmax(1)], 0.0)
+        for _ in range(smooth):
+            pick = 0.25 * np.roll(pick, 1) + 0.5 * pick + 0.25 * np.roll(pick, -1)
+        toward = np.where(pick[:, None] < 0, p - below, above - p)
+        grid[k] = project(p + pick[:, None] * toward)
+    return grid
+
+
 # ------------------------------------------------------------------------------------------------ seeds
 
 
@@ -476,6 +594,39 @@ def _relax(grid, fixed_rows, project, rounds):
     return grid
 
 
+def _unfold(grid, fixed_rows, project, rounds=6, reach=0.45, samples=9):
+    """Quads bent past 60 degrees across a sharp crease (an eyelid fold, a socket corner): slide each free corner of
+    such a quad along its spoke, then along its ring, to the spot where the worst of its four quads is best, staying
+    within `reach` of the way to its neighbours (nested, never crossing). Stops when nothing folds."""
+    from .patch import quad_quality
+
+    k1, n = grid.shape[:2]
+    quads = _quads(k1, n)
+    s = np.linspace(-reach, reach, 2 * samples + 1)
+    for _ in range(rounds):
+        bad = quad_quality(grid.reshape(-1, 3)[quads]) <= 0.0
+        if not bad.any():
+            break
+        for v in np.unique(quads[bad]).tolist():
+            k, j = divmod(v, n)
+            if k in fixed_rows:
+                continue
+            p = grid[k, j].copy()
+            around = quads[np.any(quads == v, axis=1)]
+            best, best_q = p, quad_quality(grid.reshape(-1, 3)[around]).min()
+            for a, b in ((grid[k - 1, j], grid[k + 1, j]), (grid[k, (j - 1) % n], grid[k, (j + 1) % n])):
+                toward = np.where(s[:, None] < 0, (p - a)[None], (b - p)[None])
+                cand = project(p[None] + s[:, None] * toward)
+                for c in cand:
+                    grid[k, j] = c
+                    q = quad_quality(grid.reshape(-1, 3)[around]).min()
+                    if q > best_q + 1e-9:
+                        best, best_q = c.copy(), q
+                grid[k, j] = best
+                p = best.copy()
+    return grid
+
+
 def _quads(k1, n):
     k, j = np.meshgrid(np.arange(k1 - 1), np.arange(n), indexing="ij")
     k, j = k.reshape(-1), j.reshape(-1)
@@ -498,7 +649,8 @@ def _main_loop(lines):
 
 
 def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, reach: float | None = None, end: Seed | None = None,
-          smooth: float = 2.0, relax: int = 6, project=None) -> Family:
+          smooth: float = 2.0, relax: int = 6, project=None, features: bool = False, match: str | None = None,
+          unfold: bool = True) -> Family:
     co, tris = np.asarray(co, np.float64), np.asarray(tris, np.int64).reshape(-1, 3)
     n, rings = int(spokes), int(rings)
     if n < 3 or rings < 1:
@@ -547,6 +699,10 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
         levels = _levels("tube", rings, growth, None, h)
     if project is None:
         project = projector(sco, stris)
+    if features:
+        tri_bend, tri_area, bend = _bend_across(sco, stris, f)
+        levels = _feature_levels(levels, f[stris].mean(1), tri_bend, tri_area, growth)
+    carry = _twist_ring if (match or ("length" if end is not None else "nearest")) == "length" else _next_ring
 
     # rings: level lines, each carried spoke by spoke from the one inside it
     grid, stop, lengths, closed = [], "", [], []
@@ -568,7 +724,7 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
             total, _d = _loop_length(loop)
             grid.append(_resample(loop, np.arange(n) * total / n))
         else:
-            grid.append(_next_ring(grid[-1], loop, n))
+            grid.append(carry(grid[-1], loop, n))
     for g in grid:
         lengths.append(_loop_length(g)[0])
         closed.append(True)
@@ -578,6 +734,10 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
     last = len(grid) - 1
     if relax:
         grid = _relax(grid, {0, last}, project, int(relax))
+    if features:
+        grid = _snap_rings(grid, {0, last}, project, sco, bend)
+    if unfold:
+        grid = _unfold(grid, {0, last}, project)
 
     # turn the quads to face the way the source faces, then cut off from the first band that folds
     quads = _quads(len(grid), n)
@@ -603,6 +763,8 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
     widths = [float(np.linalg.norm(grid[k + 1] - grid[k], axis=1).mean()) for k in range(built)]
     area = np.zeros(len(co), bool)
     area[old] = (f >= levels[0]) & (f <= levels[built])
+    distance = np.full(len(co), np.nan)
+    distance[old] = f
     return Family(points=pts, quads=quads, spokes=n, rings=built, inner=np.arange(n), outer=built * n + np.arange(n), stop=stop,
                   level=[float(x) for x in levels[: built + 1]], length=lengths[: built + 1], closed=closed[: built + 1], width=widths,
-                  folded=[int(x) for x in per_band], area=area)
+                  folded=[int(x) for x in per_band], area=area, distance=distance)
