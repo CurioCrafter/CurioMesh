@@ -14,6 +14,14 @@
 
 The numbers were derived from these works, and changed from them by reducing them to statistics. The works are provided as-is under their licenses, without warranties; see each license for details.
 
+## The stored face layout
+
+`triadq/face_skeleton.json` (stage 2 face layout) holds no mesh data: only the places of a few layout points relative to
+the eyes, the patch graph and count relations. Its proportions were measured by us on three of the CC0 Blender Studio
+Human Base Meshes (`head_animation_realistic`, `head_sculpting_realistic`, `head_stylized`), in the add-on's own flat
+face chart (`bench/facelayout/measure.py`); which rings and poles a face has follows artists' published layouts,
+described in our own words in `bench/topology_research/FACE_REFERENCES.md`. Credit: Blender Studio, Human Base Meshes.
+
 ## What this set can't tell you
 
 Most of it is characters, and the hard-surface part comes from two robots. Nothing here shows how an artist builds a rock, a ship or a large machine, so the score says how far a mesh is from this kind of work, not what is right for those. Raw base meshes were measured, without their modifiers: a part that gets its roundness from a Bevel or Subdivision modifier looks plainer here than it does in the final model.
