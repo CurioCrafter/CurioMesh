@@ -28,6 +28,7 @@ from .refill import grid_points
 RELAX_ROUNDS = 12
 RELAX_STEP = 0.5
 SLIDE_ROUNDS = 12
+FIT_ROUNDS = 4
 
 
 class FaceMesh:
@@ -185,6 +186,9 @@ def build(placed: Placed, counts: dict, relax_rounds: int = RELAX_ROUNDS) -> dic
     uv = relax(placed, uv, faces, moving, relax_rounds)
     uv = _square_up(uv, faces, moving)
     uv = slide(placed, uv, faces, mesh.role, ids)
+    fit = np.isin(np.asarray(mesh.face_patch), [n for n, p in data["patches"].items() if p.get("fit")])
+    if fit.any():
+        uv = fit_shape(placed, uv, faces, fit, mesh.role, ids)
     co = placed.chart.to3d(uv)
     faces = _outward(placed, co, uv, faces)
     return {"co": co, "faces": [tuple(int(v) for v in f) for f in faces], "uv": uv, "role": mesh.role, "face_patch": mesh.face_patch, "face_row": mesh.face_row, "nodes": node, "edge_ids": ids, "ring_block": used_block}
@@ -305,6 +309,63 @@ def slide(placed: Placed, uv: np.ndarray, faces: np.ndarray, role: list, ids: di
                 uv[v] = best_uv
                 co[v] = chart.to3d(best_uv[None])[0]
                 moved = True
+        if not moved:
+            break
+    return uv
+
+
+def _bend_cost(chart, uv: np.ndarray, quads: np.ndarray) -> float:
+    """How far the quads' two triangles turn from the source under them (1 - cos, summed over a few spots each)."""
+    p = chart.to3d(uv[quads])
+    cost = 0.0
+    for a, b, c in ((0, 1, 2), (0, 2, 3)):
+        n = np.cross(p[:, b] - p[:, a], p[:, c] - p[:, a])
+        n /= np.maximum(np.linalg.norm(n, axis=1), 1e-30)[:, None]
+        spots = np.concatenate([(uv[quads][:, [a, b, c]] * np.asarray(w)[None, :, None]).sum(1) for w in ((1 / 3, 1 / 3, 1 / 3), (0.6, 0.2, 0.2), (0.2, 0.6, 0.2), (0.2, 0.2, 0.6))])
+        t, _w = chart.locator.locate(spots)
+        q = chart.points[chart.tris[t]]
+        m = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+        m /= np.maximum(np.linalg.norm(m, axis=1), 1e-30)[:, None]
+        cost += float((1.0 - np.abs((np.tile(n, (4, 1)) * m).sum(1))).sum())
+    return cost
+
+
+def fit_shape(placed: Placed, uv: np.ndarray, faces: np.ndarray, fit: np.ndarray, role: list, ids: dict, rounds: int = FIT_ROUNDS, reach: float = 0.4) -> np.ndarray:
+    """Slide the free corners of the patches marked `fit` (the eyes) along their mesh lines to where their quads turn
+    least from the source under them, never folding a quad: rings settle onto the lid edge and the socket rim by
+    themselves instead of being told where the creases are."""
+    from .patch import quad_quality
+
+    chart = placed.chart
+    users = [[] for _ in range(len(uv))]
+    nbrs = [set() for _ in range(len(uv))]
+    for i, f in enumerate(faces.tolist()):
+        for k, v in enumerate(f):
+            users[v].append(i)
+            nbrs[v].update((f[k - 1], f[(k + 1) % 4]))
+    along = {}
+    for run in ids.values():
+        for k in range(1, len(run) - 1):
+            along[run[k]] = (run[k - 1], run[k + 1])
+    verts = [v for v in np.unique(faces[fit]).tolist() if not role[v].startswith("node:")]
+    t = np.linspace(0.08, reach, 5)
+    uv = uv.copy()
+    for _ in range(rounds):
+        moved = 0
+        for v in verts:
+            mine = faces[users[v]]
+            start = uv[v].copy()
+            best, best_c = start, _bend_cost(chart, uv, mine)
+            for w in along.get(v, sorted(nbrs[v])):
+                for s in t:
+                    uv[v] = start + s * (uv[w] - start)
+                    if quad_quality(chart.to3d(uv[mine])).min() <= 0.0:
+                        continue
+                    c = _bend_cost(chart, uv, mine)
+                    if c < best_c - 1e-12:
+                        best, best_c = uv[v].copy(), c
+            uv[v] = best
+            moved += not np.array_equal(best, start)
         if not moved:
             break
     return uv

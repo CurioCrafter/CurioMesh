@@ -120,13 +120,13 @@
     "eT_L": ["eyering_L", "E1_L", "P3_L", "a_e"]
   },
   "patches": {
-    "eyecap_L": {"grid": [["capB_L"], ["capO_L"], ["capT_L"], ["capI_L"]], "size": 0.3, "feature": "eye_L", "cap": true},
-    "eye_L": {"ring": [["capB_L", "capO_L", "capT_L", "capI_L"], ["eD_L", "eO_L", "eT_L", "eB_L"]], "rows": "Ke", "size": [0.5, 0.85], "aspect": 0.75, "feature": "eye_L", "grow": true, "aligned": true},
-    "mouthcap": {"grid": [["capMB"], ["capMO_L"], ["capMT"], ["-capMO_R"]], "size": 0.35, "feature": "mouth", "cap": true},
-    "mouth": {"ring": [["capMB", "capMO_L", "capMT", "-capMO_R"], ["mB", "mC_L", "mN", "-mC_R"]], "rows": "Km", "size": [0.65, 0.95], "aspect": 0.8, "feature": "mouth", "grow": true, "aligned": true},
+    "eyecap_L": {"grid": [["capB_L"], ["capO_L"], ["capT_L"], ["capI_L"]], "size": 0.3, "feature": "eye_L", "cap": true, "fit": true},
+    "eye_L": {"ring": [["capB_L", "capO_L", "capT_L", "capI_L"], ["eD_L", "eO_L", "eT_L", "eB_L"]], "rows": "Ke", "size": [0.5, 0.85], "aspect": 0.75, "feature": "eye_L", "grow": true, "aligned": true, "fit": true},
+    "mouthcap": {"grid": [["capMB"], ["capMO_L"], ["capMT"], ["-capMO_R"]], "size": 0.35, "feature": "mouth", "cap": true, "fit": true},
+    "mouth": {"ring": [["capMB", "capMO_L", "capMT", "-capMO_R"], ["mB", "mC_L", "mN", "-mC_R"]], "rows": "Km", "size": [0.65, 0.95], "aspect": 0.8, "feature": "mouth", "grow": true, "aligned": true, "fit": true},
     "bridge": {"grid": [["brB"], ["-eB_L"], ["-brT"], ["eB_R"]], "size": 0.9},
     "goggles": {"ring": [["eO_L", "eT_L", "-brT", "-eT_R", "-eO_R", "-eD_R", "brB", "eD_L"], ["gS_L", "gF", "-gS_R", "-gC_R", "gN", "gC_L"]], "rows": "Kg", "size": [0.85, 0.95], "aspect": 1.0, "aligned": true},
-    "nose": {"grid": [["-mN"], ["-nS_L"], ["-gN"], ["nS_R"]], "size": 0.6},
+    "nose": {"grid": [["-mN"], ["-nS_L"], ["-gN"], ["nS_R"]], "size": 0.6, "fit": true},
     "cheek_L": {"grid": [["cR_L", "fJ_L"], ["cO_L"], ["-gC_L"], ["nS_L", "-mC_L"]], "size": 1.0},
     "chin": {"grid": [["fC"], ["-cR_L"], ["-mB"], ["cR_R"]], "size": 1.0},
     "forehead": {"grid": [["-gF"], ["fS_L"], ["fT"], ["-fS_R"]], "size": 1.25},
