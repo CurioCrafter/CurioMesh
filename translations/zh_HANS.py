@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "移动笼或更改设置时自动重建预览",
     "Rebuild the preview now, even when it is too big for automatic updates": "立即重建预览，即使它大到不适合自动更新",
     "Rebuild the preview shortly after you change a point or a setting": "更改点或设置后稍等片刻即重建预览",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "重建面朝内、折叠或交叉的小问题处。最多增加一分钟；推荐开启",
     "Recognised: {0}.": "已识别：{0}。",
     "Redo": "重做",
     "Redo Inside Shapes": "重做形状内部",
@@ -2233,4 +2232,6 @@ MESSAGES = {
     "Star on GitHub": "在 GitHub 上加星",
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}：{1} 个面，{2}{3}",
+    "Checking the new result for bad spots...": "正在检查新结果是否有问题处...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "重建面朝内、折叠或交叉的小问题处。最多增加一分钟；推荐开启",
 }

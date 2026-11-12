@@ -319,6 +319,9 @@ def draw_working(layout, gs, searching) -> None:
     box.operator("curiomesh.guided_stop_work", icon="CANCEL")
 
 
+CHECKING = "Checking the new result for bad spots..."
+
+
 def serious_spots(res) -> list:
     return [s for s in res.get("issue_spots") or [] if any(k in V.SERIOUS for k in s.get("kinds", {}))]
 
@@ -331,6 +334,8 @@ def draw_verdict(layout, gs) -> None:
     bad = serious_spots(res)
     use = USE_NAMES.get(gs.auto_profile, "")
     level, title = V.verdict(use if gs.auto_profile != "CUSTOM" else "", after, report["loss"], asked, V.serious_count((res.get("issues") or {}).get("totals")), len(bad), report.get("before"))
+    if res.get("issues_stale"):  # a Tidy Tool or Auto Fix just changed the mesh: the old verdict described the one before
+        level, title = "CHECK", CHECKING
     box = layout.box()
     head = box.row()
     head.alert = level == "BAD"
@@ -362,7 +367,10 @@ def draw_verdict(layout, gs) -> None:
         col.label(text=tr(text), icon=icon)
     box2 = layout.box()  # always drawn: the same rows with or without bad spots
     line = box2.row()
-    if bad:
+    if res.get("issues_stale"):
+        line.active = False
+        line.label(text=tr(CHECKING), icon="TIME")
+    elif bad:
         line.alert = level == "BAD"
         line.label(text=tr(f"{len(bad)} spot{'s' if len(bad) != 1 else ''} with bad faces"), **icons.kw("view_bad", "ERROR"))
     else:
@@ -763,7 +771,9 @@ def draw_spots_line(layout) -> None:
     """How many bad spots there are, and the way back for parts that show your own faces."""
     found = issue_panel.spots()
     row = layout.row()
-    if found:
+    if G.state["res"] is not None and G.state["res"].get("issues_stale"):
+        row.label(text=tr(CHECKING), icon="TIME")
+    elif found:
         row.alert = any(any(k in V.SERIOUS for k in s.get("kinds", {})) for s in found)
         row.label(text=tr(f"{len(found)} spot{'s' if len(found) != 1 else ''} with bad faces"), **icons.kw("status_bad", "ERROR"))
     else:

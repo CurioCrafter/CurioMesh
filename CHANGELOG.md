@@ -2,6 +2,9 @@
 
 ## 1.0.0 - unreleased
 
+- **The verdict is never stale.** After Auto Fix or a Tidy Tool changes the mesh, the verdict, the bad-spot count, Fix Bad Spots
+  and the red overlay are looked for again on the new mesh (in the background, so Blender stays usable). Until that is done
+  the panel says "Checking the new result for bad spots..." instead of showing the old numbers.
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
 

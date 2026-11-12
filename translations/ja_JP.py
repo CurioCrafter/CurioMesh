@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "ケージを動かしたり設定を変えたりしたとき、プレビューを自動で作り直します",
     "Rebuild the preview now, even when it is too big for automatic updates": "自動更新には大きすぎる場合でも、今すぐプレビューを作り直します",
     "Rebuild the preview shortly after you change a point or a setting": "ポイントや設定を変えたあと、少ししてからプレビューを作り直します",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "面が内向き、折れ返り、交差している小さな箇所を作り直します。最大 1 分ほど余計にかかります。おすすめです",
     "Recognised: {0}.": "認識: {0}。",
     "Redo": "作り直す",
     "Redo Inside Shapes": "シェイプ内を作り直す",
@@ -2233,4 +2232,6 @@ MESSAGES = {
     "Star on GitHub": "GitHubでスター",
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}: {1} 面, {2}{3}",
+    "Checking the new result for bad spots...": "新しい結果に悪い箇所がないか確認中...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "面が内向き、折れ返り、交差している小さな箇所を作り直します。最大 1 分ほど余計にかかります。おすすめです",
 }

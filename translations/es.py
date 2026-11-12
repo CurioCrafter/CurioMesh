@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "Reconstruye la vista previa automáticamente al mover una jaula o cambiar un ajuste",
     "Rebuild the preview now, even when it is too big for automatic updates": "Reconstruye la vista previa ahora, aunque sea demasiado grande para las actualizaciones automáticas",
     "Rebuild the preview shortly after you change a point or a setting": "Reconstruye la vista previa poco después de cambiar un punto o un ajuste",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "Reconstruye las zonas pequeñas donde las caras miran hacia dentro, se pliegan o se cruzan. Añade hasta un minuto; recomendado",
     "Recognised: {0}.": "Reconocido: {0}.",
     "Redo": "Rehacer",
     "Redo Inside Shapes": "Rehacer dentro de las formas",
@@ -2233,4 +2232,6 @@ MESSAGES = {
     "Star on GitHub": "Estrella en GitHub",
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}: {1} caras, {2}{3}",
+    "Checking the new result for bad spots...": "Comprobando si el nuevo resultado tiene zonas malas...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "Reconstruye las zonas pequeñas donde las caras miran hacia dentro, se pliegan o se cruzan. Añade hasta un minuto; recomendado",
 }
