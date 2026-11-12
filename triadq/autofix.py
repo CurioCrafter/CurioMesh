@@ -31,6 +31,7 @@ STRENGTH_LEAST = 0.02  # a handle below this moves nothing visible: halving ends
 
 FINISHED = "Auto Fix finished: another round found nothing it could make better."
 NOTHING = "Auto Fix found nothing to fix."
+NOTHING_KEPT = "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was."
 
 
 @dataclass
@@ -96,7 +97,10 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
         return "worse"
     if a.poles is not None and b.poles is not None and a.poles > b.poles:
         return "worse"
-    return "" if _fits(proposal, budget) else "look"
+    if not _fits(proposal, budget):
+        return "look"
+    # spots whose own number got better are not enough: the result must be better by what it is judged by
+    return "no better" if proposal.judged and not _round_gained(b, a) else ""
 
 
 def _better(before: float, after: float, least: float) -> bool:
@@ -483,7 +487,7 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
     mesh an earlier round ended on also ends it (the tools went round in a circle). `rnd` and `carried` resume a round a stop cut short: its number, and whether its passes before the
     stop kept something (then another round follows, as it would have)."""
     settings = settings or {}
-    seen, found, first = set(), carried, True
+    seen, found, first, ever = set(), carried, True, carried
     while True:
         kept, gain, carried = carried, carried, False
         first_before = None
@@ -506,7 +510,7 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
             yield Event("left" if p.reason else "kept", rnd, i, trial, p, len(spots), 1.0, p.words)
             first_before = first_before or p.before
             if not p.reason:
-                kept = True
+                kept = ever = True
                 gain = gain or _round_gained(first_before, p.after)
         first = False
         if kept and gain:  # passes that only trade their own numbers back and forth do not start another round
@@ -515,7 +519,7 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
                 seen.add(key)
                 rnd += 1
                 continue
-        yield Event("done", rnd, len(plan), words=FINISHED if found else NOTHING)
+        yield Event("done", rnd, len(plan), words=(FINISHED if ever else NOTHING_KEPT) if found else NOTHING)
         return
 
 

@@ -5,6 +5,10 @@
 - **The verdict is never stale.** After Auto Fix or a Tidy Tool changes the mesh, the verdict, the bad-spot count, Fix Bad Spots
   and the red overlay are looked for again on the new mesh (in the background, so Blender stays usable). Until that is done
   the panel says "Checking the new result for bad spots..." instead of showing the old numbers.
+- **Auto Fix keeps a fix only when the result really gets better.** A fix that made its own spots tidier but left Tidiness, Loop
+  Quality, poles and bad faces as they were is now put back, and crossing faces count as bad faces, so a fix can no longer
+  add faces that cut through each other. Auto Fix stops by itself when a round gains nothing. When it found nothing worth
+  keeping it says so in plain words, and its summary only names the numbers that improved (no more "Tidiness 30 -> 30").
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
 

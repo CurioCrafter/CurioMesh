@@ -2233,5 +2233,6 @@ MESSAGES = {
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}: {1} caras, {2}{3}",
     "Checking the new result for bad spots...": "Comprobando si el nuevo resultado tiene zonas malas...",
+    "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix no encontró nada que valga la pena conservar: ninguno de sus arreglos mejoró los cuadrados, así que el resultado queda como estaba.",
     "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "Reconstruye las zonas pequeñas donde las caras miran hacia dentro, se pliegan o se cruzan. Añade hasta un minuto; recomendado",
 }
