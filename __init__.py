@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CurioMesh",
     "author": "CurioCrafter",
-    "version": (0, 9, 8),
+    "version": (0, 9, 9),
     "blender": (3, 6, 0),
     "location": "3D View > N-panel > CurioMesh",
     "category": "Mesh",
@@ -22,8 +22,12 @@ from .operators import (
     CURIOMESH_OT_compute_metrics,
     CURIOMESH_OT_remesh,
 )
-from . import batch, fix_select, game_export, guided, live, overlay, panel, region
+from . import batch, fix_select, game_export, guided, history, live, overlay, panel, region, tidytools
+from . import agent_mailbox, help, parts_export, parts_import, promptgen  # main-only
+from . import uv_panel  # main-only: uv
 from .ui import CURIOMESH_PG_settings, PANEL_CLASSES, apply_category
+from . import translations
+from .translations import tr
 
 D = overlay.PREF_DEFAULTS
 
@@ -52,7 +56,7 @@ def _color(name: str, label: str, description: str):
 # (property, label) of the optional panels.
 SUBPANEL_TOGGLES = (
     ("show_scan", "Scan"),
-    ("show_atlas", "Smart Solver"),
+    ("show_atlas", "Atlas-Q Solver"),
     ("show_shape", "Features to Keep"),
     ("show_pipeline", "Cleanup & Output"),
     ("show_pairclosure", "PairClosure"),
@@ -68,6 +72,14 @@ SUBPANEL_TOGGLES = (
 class CURIOMESH_AP_preferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
+    language: bpy.props.EnumProperty(
+        name="Language",
+        description=translations.LANGUAGE_TIP,
+        items=translations.LANGUAGE_ITEMS,
+        get=translations.get_language,
+        set=translations.set_language,
+        options={"SKIP_SAVE"},
+    )
     panel_tab: bpy.props.StringProperty(
         name="Sidebar Tab",
         description="Name of the tab in the 3D Viewport sidebar (N panel) that holds CurioMesh",
@@ -81,7 +93,7 @@ class CURIOMESH_AP_preferences(bpy.types.AddonPreferences):
     )
     show_scan: bpy.props.BoolProperty(name="Scan", description="Show the panel that checks your mesh for holes and sharp edges and suggests a method", default=True)
     show_atlas: bpy.props.BoolProperty(
-        name="Smart Solver", description="Show the extra options of the Smart method", default=True
+        name="Atlas-Q Solver", description="Show the extra options of the Atlas-Q method", default=True
     )
     show_shape: bpy.props.BoolProperty(name="Features to Keep", description="Show the features-to-keep panel", default=True)
     show_pipeline: bpy.props.BoolProperty(
@@ -101,16 +113,22 @@ class CURIOMESH_AP_preferences(bpy.types.AddonPreferences):
         description="Shows the CurioMesh Pro tab: every setting and the classic tools. You never need it for a good result",
         default=D["pro_mode"],
     )
+    tools_tried: bpy.props.BoolProperty(
+        name="Tools Tried",
+        description="Off until you keep a change with a Tidy Tool or hide the first-time button. While off, Tools shows its first-time button",
+        default=False,
+    )
     flow_editor: bpy.props.BoolProperty(
         name="Flow Editor (Experimental)",
         description="Experimental: shows Draw on the mesh under Shape the flow. Draw rings, flow lines and edges on a finished result and the quads around each stroke are redone",
         default=D["flow_editor"],
     )
 
-    hud_default: bpy.props.BoolProperty(
-        name="HUD On in New Scenes",
-        description="Whether the viewport dashboard starts on in scenes that have not used CurioMesh yet",
-        default=D["hud_default"],
+    hud_on: bpy.props.BoolProperty(
+        name="HUD On",
+        description="Shows the dashboard in every open scene at once, and in files you open. Off hides it everywhere. Show Dashboard and Hide still work in one scene",
+        default=D["hud_on"],
+        update=lambda self, _context: overlay.set_hud_everywhere(self.hud_on),
     )
     hud_corner: bpy.props.EnumProperty(
         name="Corner",
@@ -192,6 +210,10 @@ class CURIOMESH_AP_preferences(bpy.types.AddonPreferences):
         layout.use_property_decorate = False
 
         box = layout.box()
+        box.label(text="Language", icon="WORLD")
+        box.prop(self, "language")
+
+        box = layout.box()
         box.label(text="Panels", icon="WINDOW")
         col = box.column()
         col.prop(self, "panel_tab")
@@ -203,12 +225,12 @@ class CURIOMESH_AP_preferences(bpy.types.AddonPreferences):
         shown.label(text="Show these panels")
         flow = shown.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
         for name, label in SUBPANEL_TOGGLES:
-            flow.prop(self, name, text=label, toggle=True)
+            flow.prop(self, name, text=tr(label), toggle=True)
 
         box = layout.box()
         box.label(text="Dashboard (HUD)", icon="OVERLAY")
         col = box.column()
-        col.prop(self, "hud_default")
+        col.prop(self, "hud_on")
         col.prop(self, "hud_corner")
         offsets = col.row(align=True)
         offsets.use_property_split = False
@@ -256,6 +278,7 @@ class CURIOMESH_OT_reset_preferences(bpy.types.Operator):
             except Exception:
                 pass
         apply_category()
+        overlay.set_hud_everywhere(prefs.hud_on)  # HUD On back to off hides the dashboard everywhere, as ticking it would
         overlay.tag_redraw()
         return {"FINISHED"}
 
@@ -275,7 +298,15 @@ classes = (
 )
 
 
+_registered = False
+
+
 def register():
+    global _registered
+    if _registered:
+        unregister()  # a second register() (scripts, reloads) starts clean instead of raising "already registered"
+    _registered = True
+    translations.register()
     for cls in classes:
         bpy.utils.register_class(cls)
     bpy.types.Scene.curiomesh_settings = bpy.props.PointerProperty(type=CURIOMESH_PG_settings)
@@ -283,16 +314,36 @@ def register():
     live.register()
     region.register()
     guided.register()
+    history.register()
+    tidytools.register()
     fix_select.register()
     game_export.register()
+    uv_panel.register()  # main-only: uv
+    help.register()  # main-only
+    promptgen.register()  # main-only
     panel.register()
+    agent_mailbox.register()  # main-only
+    parts_export.register()  # main-only
+    parts_import.register()  # main-only
     apply_category()
 
 
 def unregister():
+    global _registered
+    if not _registered:
+        return
+    _registered = False
+    parts_import.unregister()  # main-only
+    parts_export.unregister()  # main-only
+    agent_mailbox.unregister()  # main-only
     panel.unregister()
+    promptgen.unregister()  # main-only
+    help.unregister()  # main-only
+    uv_panel.unregister()  # main-only: uv
     game_export.unregister()
     fix_select.unregister()
+    tidytools.unregister()
+    history.unregister()
     guided.unregister()
     region.unregister()
     live.unregister()
@@ -301,6 +352,7 @@ def unregister():
         del bpy.types.Scene.curiomesh_settings
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
+    translations.unregister()
 
 
 if __name__ == "__main__":

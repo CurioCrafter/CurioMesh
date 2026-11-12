@@ -27,17 +27,21 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
-from . import guides, overlay, region, segments, symmetry, textures
+from . import guides, live, overlay, region, segments, sliced, symmetry, textures
 from . import loops as edgeloops
-from . import autoretopo, blockout, flowedit, hard_surface, hardware, jobpack, ladder, multires, organize, profiles, teach, turbo
+from . import autofix_live, autoretopo, blockout, faceloops, flowedit, hard_surface, hardware, history, jobpack, ladder, multires, organize, profiles, teach, turbo
 from .triadq import areas, detail, fit, patch
+from . import uv_hooks  # main-only: uv
 from .triadq.budget import density_drop
 from .triadq.engine import RemeshOptions, remesh_mesh
 from .triadq.shading import sharp_edges
 from .triadq.types import FlatFaces, MeshData
 from .triadq.uvs import chart_codes
+from . import translations
+from .translations import tip, tr
 
 PREVIEW_NAME = "CurioMesh_GuidedPreview"
+SPARE_MESHES = (PREVIEW_NAME + "_Size", PREVIEW_NAME + "_Organize")  # preview meshes kept for a quick swap, with no users
 REGION_READY = False  # Selected Faces Only: off until it re-stitches its seam (226 of 398 outline vertices joined on a bust). Redo Inside Shapes covers it
 POINT_TAG = "curiomesh_point"
 DEBOUNCE_SECONDS = 0.35
@@ -177,7 +181,7 @@ class CURIOMESH_PG_guided_point(bpy.types.PropertyGroup):
     normal: bpy.props.FloatVectorProperty(name="Normal", description="Surface direction at the point", size=3, default=(0.0, 0.0, 1.0))
     kind: bpy.props.EnumProperty(name="Type", description="What this point asks for", items=KIND_ITEMS, default="DETAIL", update=_on_point_edit)
     radius: bpy.props.FloatProperty(name="Radius", description="How far the point reaches (object-space units)", default=0.1, min=1e-4, soft_max=10.0, subtype="DISTANCE", update=_on_point_edit)
-    strength: bpy.props.FloatProperty(name="Strength", description="How strongly the point changes the quad size: 1 = about three times smaller (or bigger for Calm) at the centre", default=1.0, min=0.1, max=4.0, update=_on_point_edit)
+    strength: bpy.props.FloatProperty(name="Strength", description="How strongly the point changes the quad size: 1 = about three times smaller (or bigger for Calm) at the centre", default=1.0, min=0.1, soft_max=4.0, max=100.0, update=_on_point_edit)
     fill: bpy.props.EnumProperty(name="Fill Style", description="Pattern of the new quads in this area (Work Areas only)", items=region.STRATEGY_ITEMS, default="FLOW", update=_on_point_edit)
     auto: bpy.props.BoolProperty(name="Suggested", description="Placed by Auto-suggest (replaced when you suggest again)", default=False)
 
@@ -259,6 +263,17 @@ def _redraw_update(self, context):
     overlay.tag_redraw()
 
 
+def _search_update(name: str):
+    """A setting the search reads moved (a Fine-tune Tweak slider, Mirror, Symmetrize): its own History step (one drag is
+    one step), which the search it starts fills in, so Ctrl+Z goes back to the setting and its result together."""
+
+    def update(self, context):
+        history.note(context, "search", name)
+        overlay.tag_redraw()
+
+    return update
+
+
 # Stored by number in .blend files: the numbers of these items never change.
 STYLE_ITEMS = [
     ("DETAIL", "Fewest Faces", "The fewest faces that hold the look you asked for. Quads follow the shape, so some can look slanted", 0),
@@ -305,18 +320,19 @@ def _detail_set(self, value: int) -> None:
 
 
 def _cleanup_get(self) -> int:
-    return 2 if self.auto_tidy else 1 if self.auto_redo_rough else 0
+    return 2 if self.auto_tidy else 1 if self.auto_redo_rough or self.auto_fix else 0
 
 
 def _cleanup_set(self, value: int) -> None:
     """Quick, Normal, Thorough over the three tidy switches (still in Pro > Engine one by one)."""
     self.auto_redo_rough = value >= 1
+    self.auto_fix = value >= 1
     self.auto_tidy = value == 2
     self.auto_chords = value == 2 or self.auto_profile in CHORDS_PROFILES
 
 
 def _shape_poll(self, obj) -> bool:
-    return obj.type in {"EMPTY", "LATTICE", "MESH"} and obj.name != PREVIEW_NAME and obj.name != state["source"]
+    return obj.type in {"EMPTY", "LATTICE", "MESH"} and not overlay.is_preview(obj) and obj.name != state["source"]
 
 
 class CURIOMESH_PG_guided_shape(bpy.types.PropertyGroup):
@@ -325,7 +341,7 @@ class CURIOMESH_PG_guided_shape(bpy.types.PropertyGroup):
 
 
 def _guide_poll(self, obj) -> bool:
-    return guides.is_guide_object(obj) and obj.name != PREVIEW_NAME and obj.name != state["source"]
+    return guides.is_guide_object(obj) and not overlay.is_preview(obj) and obj.name != state["source"]
 
 
 class CURIOMESH_PG_guided_guide(bpy.types.PropertyGroup):
@@ -341,25 +357,20 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     base_faces: bpy.props.IntProperty(name="Base Quads", description="Roughly how many quads the whole mesh would get with no points. The points make some areas denser or coarser than this", default=3000, min=50, soft_max=60000)
     new_kind: bpy.props.EnumProperty(name="New Point Type", description="Type of the next point you place (keys 1-4 while placing)", items=KIND_ITEMS, default="DETAIL", update=_redraw_update)
     new_radius: bpy.props.FloatProperty(name="New Radius", description="Reach of the next point (scroll while placing). 0 picks a size from the mesh", default=0.0, min=0.0, soft_max=10.0, subtype="DISTANCE")
-    new_strength: bpy.props.FloatProperty(name="New Strength", description="Strength of the next point (Shift + scroll while placing)", default=1.0, min=0.1, max=4.0)
+    new_strength: bpy.props.FloatProperty(name="New Strength", description="Strength of the next point (Shift + scroll while placing)", default=1.0, min=0.1, soft_max=4.0, max=100.0)
     auto_update: bpy.props.BoolProperty(name="Auto-Update", description="Rebuild the preview shortly after you change a point or a setting", default=True)
     auto_profile: bpy.props.EnumProperty(name="Use", description="What you will do with the result. Each choice sets the Detail, layout and kind of faces for you", items=profiles.PROFILE_ITEMS, default="GAME", update=_profile_update)
-    multires_on: bpy.props.BoolProperty(name="Multires Detail", description="Makes a clean low mesh and, on Apply, Multires levels that bring your shape back. Animate or export level 0; your mesh is only read", default=False, update=_multires_update)
+    multires_on: bpy.props.BoolProperty(name="Multires Detail", description="Make a clean low-poly mesh and, on Apply, add a Multires modifier whose levels bring the detail back. Animate or export level 0; your mesh is only read", default=False, update=_multires_update)
     multires_levels: bpy.props.IntProperty(name="Levels", description="How many Multires levels to add. Each level has four times the faces of the one below it", default=2, min=1, max=5, update=_redraw_update)
     auto_why: bpy.props.StringProperty(name="Why", description="What Auto picked for this mesh and why", default="")
     use_auto: bpy.props.BoolProperty(name="Auto", description="Start looks at your mesh and picks the Use for it, then says what it picked and why. Pick another tile to choose yourself", default=False, update=_redraw_update)
     detail_pick: bpy.props.EnumProperty(name="Detail", description="How close to your mesh the result stays. More detail keeps more faces", items=DETAIL_PICK_ITEMS, get=_detail_get, set=_detail_set, update=_redraw_update)
     cleanup: bpy.props.EnumProperty(name="Cleanup", description="How much tidying runs after the search. More is tidier and takes longer", items=CLEANUP_ITEMS, get=_cleanup_get, set=_cleanup_set, update=_redraw_update)
     ui_setup_open: bpy.props.BoolProperty(name="Settings", description="The settings the result was made with, to change them and start again", default=False)
-    # which fold-outs of the Auto Segments panel are open (Blender 4.1+ draws them as native panels)
-    ui_more_open: bpy.props.BoolProperty(name="More Options", description="Guides, paint, clean-up and output options", default=False)
-    ui_pc_open: bpy.props.BoolProperty(name="This Computer", description="What this computer can do, how hard to work, and sending the job to another computer", default=False)
-    ui_lod_open: bpy.props.BoolProperty(name="LOD Set", description="Make three levels of detail in one go", default=False)
-    ui_teach_open: bpy.props.BoolProperty(name="Show It How", description="Fix a spot by hand and CurioMesh remembers the fix for next time", default=False)
     auto_detail: bpy.props.FloatProperty(name="Detail", description="How close to your mesh the result must look, as the share of the view that may change. Lower keeps more faces; higher gives a rougher, lighter mesh", default=6.0, min=0.1, max=80.0, soft_max=50.0, precision=1, subtype="PERCENTAGE", update=_custom_update)
     auto_gpu: bpy.props.BoolProperty(name="Use Graphics Card", description="Draws the camera checks of big parts on the graphics card when one works. Off uses the processor: almost the same result, a little slower", default=True, update=_redraw_update)
     auto_effort: bpy.props.EnumProperty(name="Effort", description="How hard to work this computer. Light keeps Blender smooth while it works; Full finishes soonest; Auto picks from your cores and free memory", items=hardware.EFFORT_ITEMS, default="AUTO", update=_redraw_update)
-    auto_style: bpy.props.EnumProperty(name="Style", description="How the quads are laid out. Fewest Faces follows the shape; Even Rows makes tidy rows of square quads but changes the look a little more", items=STYLE_ITEMS, default="DETAIL", update=_redraw_update)
+    auto_style: bpy.props.EnumProperty(name="Style", description="What to favour. Fewest Faces keeps the look with the least faces, Balanced has fewer messy points but more faces, and Even Rows makes square quads but changes the look more", items=STYLE_ITEMS, default="DETAIL", update=_redraw_update)
     auto_method: bpy.props.EnumProperty(name="Method", description="How each part's faces are made. Auto suits nearly every mesh; you can give each part its own method after the search", items=profiles.METHOD_ITEMS, default="AUTO", update=_custom_update)
     auto_output: bpy.props.EnumProperty(name="Output", description="Which kind of faces the result has: all triangles, all quads, or quads with the leftover triangles kept", items=profiles.OUTPUT_ITEMS, default="QUADS", update=_custom_update)
     auto_aim: bpy.props.EnumProperty(name="Aim", description="Keep Detail aims for a look; Reduce To aims for a face count and then tells you how much the look changed", items=AIM_ITEMS, default="KEEP", update=_redraw_update)
@@ -372,12 +383,12 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     seg_wire: bpy.props.BoolProperty(name="Wireframe", description="Shows the edges of the result", default=True, update=segments.on_view)
     seg_compare: bpy.props.EnumProperty(name="Original", description="Where your own mesh is shown: next to the result, or under it as a white wireframe", items=[("BESIDE", "Beside", "The result sits next to your mesh"), ("OVER", "Over", "The result sits on your mesh, which is drawn over it as a white wireframe")], default="BESIDE", update=segments.on_view)
     seg_goal: bpy.props.EnumProperty(name="Use", description="What the selected parts are for when you press Redo", items=segments.segment_goals.GOAL_ITEMS, default="ANIMATION")
-    seg_goal_detail: bpy.props.FloatProperty(name="Detail", description="How many faces the selected parts get when you press Redo. The middle keeps the quad size they have now", default=0.5, min=0.0, max=1.0, subtype="FACTOR")
+    seg_goal_detail: bpy.props.FloatProperty(name="Detail", description="How many faces the selected parts get when you press Redo. The middle keeps the quad size they have now", default=0.5, min=-4.0, max=5.0, soft_min=0.0, soft_max=1.0, subtype="FACTOR")
     seg_method: bpy.props.EnumProperty(name="Method", description="How the selected parts' quads are made when their Use is Reduce or Low Poly", items=segments.METHOD_ITEMS, default="AUTO")
     seg_parts: bpy.props.CollectionProperty(type=segments.CURIOMESH_PG_segpart)
     seg_index: bpy.props.IntProperty(default=-1, update=segments.on_index)
-    sym_axis: bpy.props.EnumProperty(name="Mirror", description="Builds one half and mirrors it, so both sides match exactly. Used only when the mesh really is symmetric, unless Symmetrize is on", items=SYMMETRY_ITEMS, default="OFF", update=_redraw_update)
-    sym_force: bpy.props.BoolProperty(name="Symmetrize", description="Mirrors even when the two sides differ, so the result is exactly symmetric. Differences on the other side are lost", default=False, update=_redraw_update)
+    sym_axis: bpy.props.EnumProperty(name="Mirror", description="Builds one half and mirrors it, so both sides match exactly. Used only when the mesh really is symmetric, unless Symmetrize is on", items=SYMMETRY_ITEMS, default="OFF", update=_search_update("Mirror"))
+    sym_force: bpy.props.BoolProperty(name="Symmetrize", description="Mirrors even when the two sides differ, so the result is exactly symmetric. Differences on the other side are lost", default=False, update=_search_update("Symmetrize"))
     sym_side: bpy.props.EnumProperty(name="Keep Side", description="Which half is built and then mirrored", items=(("AUTO", "Auto", "The side with more surface"), ("POS", "+", "The side with larger coordinates"), ("NEG", "-", "The side with smaller coordinates")), default="AUTO", update=_redraw_update)
     sym_offset_use: bpy.props.BoolProperty(name="Set Plane", description="Puts the mirror plane where you say, in object space, instead of finding it", default=False, update=_redraw_update)
     sym_offset: bpy.props.FloatProperty(name="Plane Offset", description="Where the mirror plane crosses the axis, in object space", default=0.0, subtype="DISTANCE", update=_redraw_update)
@@ -386,24 +397,29 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     guide_index: bpy.props.IntProperty(default=0)
     region_use: bpy.props.BoolProperty(name="Selected Faces Only", description="Redoes only the faces selected in Edit Mode and leaves the rest exactly as it is", default=False, update=_redraw_update)
     loop_use: bpy.props.BoolProperty(name="Edge Loops", description="Lines you draw (round an eye or the mouth) become real edge loops with even rows of quads beside them", default=False, update=_redraw_update)
-    loop_count: bpy.props.IntProperty(name="Loops", description="How many parallel loops each drawn line makes: the line itself plus one more on each side is 3", default=3, min=3, max=9, update=_redraw_update)
+    loop_count: bpy.props.IntProperty(name="Loops", description="How many parallel loops each drawn line makes: the line itself plus one more on each side is 3", default=3, min=3, soft_max=9, max=99, update=_redraw_update)
     bend_use: bpy.props.BoolProperty(name="Deformation Lines", description="Lines drawn across a joint (elbow, knee, mouth corner) become evenly spaced loops, so the mesh bends without pinching", default=False, update=_redraw_update)
-    bend_loops: bpy.props.IntProperty(name="Loops", description="How many parallel loops each joint line makes. 3 is the least that bends well; use more across a big joint", default=3, min=3, max=9, update=_redraw_update)
+    bend_loops: bpy.props.IntProperty(name="Loops", description="How many parallel loops each joint line makes. 3 is the least that bends well; use more across a big joint", default=3, min=3, soft_max=9, max=99, update=_redraw_update)
     loop_gap: bpy.props.FloatProperty(name="Loop Gap", description="The distance between two loops of a drawn line, in object units. 0 picks about one quad", default=0.0, min=0.0, soft_max=10.0, subtype="DISTANCE", update=_redraw_update)
     bend_crease: bpy.props.BoolProperty(name="Crease", description="On Apply, marks the middle loop of each joint line with an edge crease, for Subdivision Surface", default=False)
     bend_sharp: bpy.props.BoolProperty(name="Sharp", description="On Apply, marks the middle loop of each joint line as sharp edges", default=False)
     density_use: bpy.props.BoolProperty(name="Detail Markers", description="Keeps more faces where you marked More Detail and fewer where you marked Less Detail. Paint the marks or place marker balls", default=False, update=_redraw_update)
     density_group: bpy.props.StringProperty(name="Group", description="The vertex group of the mesh that holds the More Detail paint", default="CM_Density")
     less_group: bpy.props.StringProperty(name="Less Group", description="The vertex group of the mesh that holds the Less Detail paint", default="CM_LessDetail")
-    density_strength: bpy.props.FloatProperty(name="Strength", description="How strongly the marks move faces. 1 keeps about four times as many faces under More Detail as under Less Detail", default=1.0, min=0.25, max=4.0)
+    density_strength: bpy.props.FloatProperty(name="Strength", description="How strongly the marks move faces. 1 keeps about four times as many faces under More Detail as under Less Detail", default=1.0, min=0.25, soft_max=4.0, max=100.0)
     bool_on: bpy.props.BoolProperty(name="Redo Inside Shapes", description="Redoes the result inside the shapes, live; everything outside stays as it is. Move or resize a shape and the quads follow", default=False, update=_redraw_update)
     bool_shapes: bpy.props.CollectionProperty(type=CURIOMESH_PG_guided_shape)
     bool_index: bpy.props.IntProperty(default=0)
-    quad_size: bpy.props.FloatProperty(name="Quad Size", description="Left: smaller quads that keep more detail. Right: bigger quads and fewer faces. Each stop is a full result, worked out in the background", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=ladder.on_slider)
-    quad_order: bpy.props.FloatProperty(name="Rows", description="Left: fewest faces, quads follow the shape. Right: even rows of square quads, with more faces and a little softer detail", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=ladder.on_slider)
-    organize: bpy.props.FloatProperty(name="Tidy Up", description="Lays out the same faces more tidily: fewer messy spots, straighter rows. Costs a little detail; the line below shows how much", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=organize.on_slider)
-    organize_cap_use: bpy.props.BoolProperty(name="Most Detail Loss", description="Stops Tidy Up before the look changes by more than the amount next to it", default=False, update=organize.on_cap)
-    organize_cap: bpy.props.FloatProperty(name="Most Detail Loss", description="How much more of the look Tidy Up may change, in percent, on top of the result as it was", default=1.0, min=0.1, max=20.0, precision=1, subtype="NONE", update=organize.on_cap)
+    quad_size: bpy.props.FloatProperty(name="Quad Size", description="Left: smaller quads that keep more detail. Right: bigger quads and fewer faces. Each stop is a full result, worked out in the background", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=ladder.on_size)
+    quad_order: bpy.props.FloatProperty(name="Rows", description="Left: fewest faces, quads follow the shape. Right: even rows of square quads, with more faces and a little softer detail", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=ladder.on_rows)
+    organize: bpy.props.FloatProperty(name="Tidy Up", description="How strong one tidying pass is: fewer poles and straighter rows, for a little detail. Again and Keep Tidying run more passes on top of this one", default=0.0, min=0.0, max=1.0, subtype="FACTOR", update=organize.on_slider)
+    organize_cap_use: bpy.props.BoolProperty(name="Most Detail Loss", description="Stops Tidy Up, over all its passes, before the look changes by more than the amount next to it. Off: passes go on while they still make the mesh tidier", default=False, update=organize.on_cap)
+    organize_cap: bpy.props.FloatProperty(name="Most Detail Loss", description="How much more of the look Tidy Up may change, in percent, on top of the result before the first pass. You can type more than the slider shows", default=1.0, min=0.1, soft_max=20.0, max=100.0, precision=1, subtype="NONE", update=organize.on_cap)
+    tidy_poles: bpy.props.BoolProperty(name="Fewer Poles", description="Walks pairs of poles together until they cancel, and redraws messy patches as plain grids. Takes away a few faces where pairs merge", default=True, update=organize.on_options)
+    tidy_rows: bpy.props.BoolProperty(name="Straighter Rows", description="Straightens each edge loop along its own bend and stacks neighbouring loops evenly. Wiggles go, steady curves stay", default=True, update=organize.on_options)
+    tidy_sizes: bpy.props.BoolProperty(name="Even Sizes", description="Moves each corner toward the middle of its neighbours, on your mesh. Quads of similar size sit next to each other", default=True, update=organize.on_options)
+    tidy_square: bpy.props.BoolProperty(name="Square Corners", description="Pulls each quad toward a rectangle of its own size instead of plain evening out. Corners near 90 degrees, at a little more detail loss", default=False, update=organize.on_options)
+    tidy_selected: bpy.props.BoolProperty(name="Selection Only", description="Tidies only the faces of the result you selected in Edit Mode. Everything else, and the edge of the selection, stays exactly as it is", default=False, update=organize.on_options)
     # Hard surface (hard_surface.py): two search switches and the hard-edge finish on Apply
     hs_panels: hard_surface.prop("hs_panels")
     hs_cylinders: hard_surface.prop("hs_cylinders")
@@ -412,13 +428,19 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     hs_hold_unit: hard_surface.prop("hs_hold_unit")
     hs_hold_percent: hard_surface.prop("hs_hold_percent")
     hs_hold_mm: hard_surface.prop("hs_hold_mm")
-    organize_flow: bpy.props.BoolProperty(name="Loop Flow", description="Draws each edge loop of the result in its own colour, and its poles (points where 3 or 5+ edges meet) as dots", default=False, update=_redraw_update)
+    time_limits: bpy.props.EnumProperty(
+        name="Time Limits",
+        description="How long Start may spend on repairs, redrawing messy quads and rough spots before it moves on. Longer and No Limit can take much longer, but keep improving the mesh",
+        items=(("NORMAL", "Normal", "The usual time for each step"), ("LONGER", "Longer", "Four times the usual time for each step"), ("NONE", "No Limit", "Each step runs until it stops finding anything to fix. Same model and settings give the same result every time")),
+        default="NORMAL",
+    )
+    organize_flow: bpy.props.BoolProperty(name="Loop Flow", description="Draws each face loop (a strip of quads, as Alt+click selects) of the result in its own colour, and its poles (points where 3 or 5+ edges meet) as dots", default=False, update=_redraw_update)
     flow_live: bpy.props.BoolProperty(name="Live", description="Flow Editor: redo the quads around each stroke as soon as you draw, move or erase it. Off: strokes are only kept for the next Start", default=True)
     flow_size: bpy.props.FloatProperty(name="Shape Size", description="Flow Editor: how wide a clicked eye ring, mouth ring or nose-to-mouth shape is. 0 picks a size from your mesh", default=0.0, min=0.0, soft_max=10.0, subtype="DISTANCE")
     flow_pair: bpy.props.BoolProperty(name="Both Sides", description="Flow Editor: a clicked eye ring also goes on the other side, mirrored across the middle of your mesh (always on when the result is mirrored)", default=True)
     bool_detail: bpy.props.FloatProperty(name="Organized / Detailed", description="Inside the shapes: left makes fewer, bigger, tidier quads; the middle keeps the quad size; right makes smaller quads with more detail", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_redraw_update)
     show_cage: bpy.props.BoolProperty(name="Show Cage", description="Classic Guided: draws each point's reach and the outline of the area it covers", default=True, update=_redraw_update)
-    blockout_sides: bpy.props.IntProperty(name="Primitive Sides", description="How many sides each cylinder and ball has (small parts get half). More sides look rounder and cost faces", default=12, min=4, max=32, step=2)
+    blockout_sides: bpy.props.IntProperty(name="Primitive Sides", description="How many sides each cylinder and ball has (small parts get half). More sides look rounder and cost faces", default=12, min=4, soft_max=32, max=512, step=2)
     blockout_separate: bpy.props.BoolProperty(name="Each Part Its Own Object", description="On Apply, writes one object per loose part of your mesh instead of one merged mesh", default=False)
     auto_instances: bpy.props.BoolProperty(name="Keep Copies as Instances", description="Repeated parts become linked copies that cost no extra geometry; the copies share UVs. Off makes one merged mesh", default=False)
     apply_mode: bpy.props.EnumProperty(name="Result", description="Where Apply writes the result: a new object, or into your own object (Undo brings yours back)", items=APPLY_ITEMS, default="NEW")
@@ -428,6 +450,7 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     auto_baked: bpy.props.BoolProperty(name="Judge After Baking (Experimental)", description="Experimental, Low Poly on scans you will bake: judges the look after baking, so far fewer faces remain. Can leave thin slivers; check the result", default=False)
     auto_chords: bpy.props.BoolProperty(name="Redraw Messy Quads", description="Redraws messy patches as plain grids of quads. Much tidier loops; adds a minute or two, and can stall on models of many loose pieces", default=False)
     auto_tidy: bpy.props.BoolProperty(name="Tidy Quads", description="Evens out the quads after the search, closer to hand-made. Slow, and the shape changes a little more", default=False)
+    auto_fix: bpy.props.BoolProperty(name="Auto Fix", description="After the search, each tidy tool finds the spots it is made for and fixes them, keeping only fixes that make the quads better within Most Detail Loss. Every fix is a step you can undo", default=True)
     auto_redo_rough: bpy.props.BoolProperty(name="Redo Rough Spots", description="Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended", default=False)
     keep_uvs: bpy.props.BoolProperty(name="Keep UV Seams", description="Keeps quads inside each piece of your UV map so textures stay in place. Can double the faces; for game assets, baking is usually better", default=False)
     lod0_percent: bpy.props.FloatProperty(name="LOD0", description="Faces of the most detailed LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[0], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
@@ -435,15 +458,14 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     lod2_percent: bpy.props.FloatProperty(name="LOD2", description="Faces of the lightest LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[2], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
     bake_detail: bpy.props.EnumProperty(name="Bake Detail", description="On Apply, bakes your mesh's fine detail into textures on the result. Can take minutes", items=BAKE_ITEMS, default="OFF")
     bake_size: bpy.props.EnumProperty(name="Bake Size", description="Width and height of the baked textures. Bigger is sharper and slower", items=BAKE_SIZES, default="2048")
-    bake_sets: bpy.props.IntProperty(name="Texture Sets", description="Normal + Color: bakes onto this many sets of maps, each its own material, so a big model keeps detail", default=1, min=1, max=16)
-    fit_iterations: bpy.props.IntProperty(name="Surface Fit Passes", description="Classic Guided: how many passes settle the new quads onto your surface. More follows it closer, slower", default=2, min=0, max=30)
-    ui_tweak_open: bpy.props.BoolProperty(name="Tweak", description="Sliders that change how the quads are laid out", default=False)
-    tweak_rows: bpy.props.FloatProperty(name="Rows on Round Areas", description="How readily round, smooth areas become rows of quads that follow their curve. Right finds more of them and adds faces. Reruns the search", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_redraw_update)
-    tweak_flat: bpy.props.FloatProperty(name="Flat Area Size", description="How big quads inside flat areas may get. Left makes them smaller and more even; right fewer and longer. Reruns the search", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_redraw_update)
-    tweak_poles: bpy.props.BoolProperty(name="Avoid Poles", description="Turns edges so rows of quads keep going past poles (points where 3 or 5+ edges meet). Off: about a fifth more poles, a touch more detail", default=True, update=_redraw_update)
-    feature_angle: bpy.props.FloatProperty(name="Hard Edge Angle", description="Classic Guided: edges sharper than this angle count as hard edges and are kept", default=40.0, min=5.0, max=170.0)
-    pure_quads: bpy.props.BoolProperty(name="Pure Quads", description="Classic Guided, Whole Mesh: makes every face a quad. Off is faster on big meshes and leaves a few triangles", default=True)
-    suggest_count: bpy.props.IntProperty(name="Suggestions", description="Classic Guided: how many points Auto-suggest places", default=8, min=1, max=40)
+    bake_sets: bpy.props.IntProperty(name="Texture Sets", description="Normal + Color: bakes onto this many sets of maps, each its own material, so a big model keeps detail", default=1, min=1, soft_max=16, max=256)
+    fit_iterations: bpy.props.IntProperty(name="Surface Fit Passes", description="Classic Guided: how many passes settle the new quads onto your surface. More follows it closer, slower", default=2, min=0, soft_max=30, max=1000)
+    tweak_rows: bpy.props.FloatProperty(name="Rows on Round Areas", description="How readily round, smooth areas become rows of quads that follow their curve. Right finds more of them and adds faces. Reruns the search", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_search_update("Rows on Round Areas"))
+    tweak_flat: bpy.props.FloatProperty(name="Flat Area Size", description="How big quads inside flat areas may get. Left makes them smaller and more even; right fewer and longer. Reruns the search", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_search_update("Flat Area Size"))
+    tweak_poles: bpy.props.BoolProperty(name="Avoid Poles", description="Turns edges so rows of quads keep going past poles (points where 3 or 5+ edges meet). Off: about a fifth more poles, a touch more detail", default=True, update=_search_update("Avoid Poles"))
+    feature_angle: bpy.props.FloatProperty(name="Hard Edge Angle", description="Classic Guided: edges sharper than this angle count as hard edges and are kept", default=40.0, min=5.0, max=180.0)
+    pure_quads: bpy.props.BoolProperty(name="All Quads", description="Classic Guided, Whole Mesh: makes every face a quad. Off is faster on big meshes and leaves a few triangles", default=True)
+    suggest_count: bpy.props.IntProperty(name="Suggestions", description="Classic Guided: how many points Auto-suggest places", default=8, min=1, soft_max=40, max=1000)
 
 
 # --------------------------------------------------------------------------- density maths
@@ -637,7 +659,18 @@ def _centroids(co: np.ndarray, faces) -> np.ndarray:
 
 
 def _nearest_tris(bvh: BVHTree, points: np.ndarray) -> np.ndarray:
-    return np.asarray([bvh.find_nearest(p)[2] for p in points.tolist()], dtype=np.int64)
+    return sliced.finish(_nearest_steps(bvh, points, 2))
+
+
+def _nearest_steps(bvh: BVHTree, points: np.ndarray, field: int, dtype=np.int64):
+    """Generator -> field `field` of `bvh.find_nearest` for each point (2: the triangle, 3: the distance), yielding
+    every fit.CHUNK points so an Apply's timer slices stay short (sliced)."""
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    out = np.empty(len(points), dtype=dtype)
+    for i in range(0, len(points), fit.CHUNK):
+        out[i:i + fit.CHUNK] = [bvh.find_nearest(p)[field] for p in points[i:i + fit.CHUNK].tolist()]
+        yield
+    return out
 
 
 def _barycentric(co: np.ndarray, tris: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -655,39 +688,52 @@ def _barycentric(co: np.ndarray, tris: np.ndarray, points: np.ndarray) -> np.nda
 
 def _uv_islands(src: dict, uv: np.ndarray) -> np.ndarray:
     """UV island of each source face: faces that share an edge with the same UVs on both sides belong together."""
-    rows, owner = [], []
-    for i, (face, loops) in enumerate(zip(src["faces"], src["loops"])):
-        for k in range(len(face)):
-            n = (k + 1) % len(face)
-            a, b = (k, n) if face[k] < face[n] else (n, k)
-            rows.append((face[a], face[b], *uv[loops[a]], *uv[loops[b]]))
-            owner.append(i)
-    rows = np.asarray(rows)
+    return sliced.finish(_uv_islands_steps(src, uv))
+
+
+def _uv_islands_steps(src: dict, uv: np.ndarray):
+    """Generator: `_uv_islands` in short steps (sliced). One row per face side: its two points, lower first, and their UVs."""
+    faces, loops = FlatFaces.of(src["faces"]), FlatFaces.of(src["loops"])
+    here = np.arange(len(faces.flat))
+    nxt = here + 1
+    nxt[faces.indptr[1:] - 1] = faces.indptr[:-1]
+    first = faces.flat < faces.flat[nxt]
+    a, b = np.where(first, here, nxt), np.where(first, nxt, here)
+    rows = np.column_stack((faces.flat[a], faces.flat[b], uv[loops.flat[a]], uv[loops.flat[b]])).astype(np.float64)
+    owner = np.repeat(np.arange(len(faces)), np.diff(faces.indptr))
     rows[:, 2:] = np.round(rows[:, 2:], 5)
-    _u, inv = np.unique(rows, axis=0, return_inverse=True)
-    inv = inv.reshape(-1)
-    owner = np.asarray(owner, dtype=np.int64)
-    order = np.argsort(inv, kind="stable")
-    twin = inv[order][1:] == inv[order][:-1]
+    yield
+    order = np.lexsort(rows.T[::-1])  # equal rows side by side, in their first order (as np.unique(axis=0) and a stable sort did)
+    yield
+    rows = rows[order]
+    twin = (rows[1:] == rows[:-1]).all(axis=1)
+    yield
     return patch._labels(len(src["faces"]), owner[order][:-1][twin], owner[order][1:][twin])
 
 
 def _transfer_uvs(mesh, source, src, res) -> None:
     """Copy every UV layer: each corner reads the source at its nearest point on the UV island of its own face."""
+    sliced.finish(_transfer_uvs_steps(mesh, source, src, res))
+
+
+def _transfer_uvs_steps(mesh, source, src, res):
+    """Generator: `_transfer_uvs` in short steps (sliced)."""
     co, faces = res["co"], res["faces"]
     known = res.get("chart")  # Auto Segments remembers each face's island in the active layer
     if known is not None and len(known) != len(faces):
         known = None
     flat = np.fromiter((v for f in faces for v in f), dtype=np.int64)
     bvh = _bvh(src)
-    corner_tri = _nearest_tris(bvh, co)[flat]
-    owner_tri = np.repeat(_nearest_tris(bvh, _centroids(co, faces)), [len(f) for f in faces])
+    yield
+    corner_tri = (yield from _nearest_steps(bvh, co, 2))[flat]
+    owner_tri = np.repeat((yield from _nearest_steps(bvh, _centroids(co, faces), 2)), [len(f) for f in faces])
     points = co[flat]
     for layer in source.data.uv_layers:
         uv = np.empty(len(source.data.loops) * 2, dtype=np.float64)
         layer.data.foreach_get("uv", uv)
         uv = uv.reshape(-1, 2)
-        island = _uv_islands(src, uv)[src["tri_face"]]
+        island = (yield from _uv_islands_steps(src, uv))[src["tri_face"]]
+        yield
         tri = corner_tri.copy()
         owner = island[owner_tri]
         if known is not None and layer.active:
@@ -697,8 +743,9 @@ def _transfer_uvs(mesh, source, src, res) -> None:
             members = np.flatnonzero(island == chart)
             used, local = np.unique(src["tris"][members], return_inverse=True)
             chart_bvh = BVHTree.FromPolygons(src["co"][used].tolist(), local.reshape(-1, 3).tolist())
+            yield
             here = off[owner[off] == chart]
-            tri[here] = members[_nearest_tris(chart_bvh, points[here])]
+            tri[here] = members[(yield from _nearest_steps(chart_bvh, points[here], 2))]
         out = np.einsum("ijk,ij->ik", uv[src["tri_loops"][tri]], _barycentric(src["co"], src["tris"][tri], points))
         target = mesh.uv_layers.new(name=layer.name)
         target.data.foreach_set("uv", out.astype(np.float32).ravel())
@@ -709,17 +756,26 @@ def _transfer_uvs(mesh, source, src, res) -> None:
 
 def _transfer_normals(mesh, src, res) -> None:
     """Shade the result like the source: each face corner gets its normal from the source samples around it."""
+    sliced.finish(_transfer_normals_steps(mesh, src, res))
+
+
+def _transfer_normals_steps(mesh, src, res):
+    """Generator: `_transfer_normals` in short steps (sliced)."""
     points, faces = res["co"], res["faces"]
     keep = src["tri_area"] > 0.0
     tree = KDTree(int(keep.sum()))
     for index, point in enumerate(src["tri_cent"][keep].tolist()):
         tree.insert(point, index)
+        if index % (4 * fit.CHUNK) == 4 * fit.CHUNK - 1:
+            yield
     tree.balance()
+    yield
     normals, area = _tri_normals(src["co"], src["tris"])[keep], src["tri_area"][keep]
     fa, fb = patch.face_adjacency(src["faces"])
     sample_part = np.unique(patch._labels(len(src["faces"]), fa, fb), return_inverse=True)[1][src["tri_face"]][keep]
-    part, source_of = fit.vertex_parts(points, faces, sample_part, lambda at: np.fromiter((tree.find(p)[1] for p in at.tolist()), dtype=np.int64, count=len(at)))
-    out = fit.corner_normals(points, faces, normals, area, sample_part, source_of[part], tree.find_n)
+    yield
+    part, source_of = yield from fit.vertex_parts_steps(points, faces, sample_part, lambda at: np.fromiter((tree.find(p)[1] for p in at.tolist()), dtype=np.int64, count=len(at)))
+    out = yield from fit.corner_normals_steps(points, faces, normals, area, sample_part, source_of[part], tree.find_n)
     mesh.normals_split_custom_set(out.tolist())
 
 
@@ -1012,7 +1068,7 @@ def gather(obj, gs=None) -> list[Pt]:
             continue
         local = inv @ o.matrix_world.translation
         kind = str(o.get("curiomesh_kind", default)).upper()
-        ok, _loc, normal, _i = obj.closest_point_on_mesh(local)
+        ok, _loc, normal = _closest(obj, local)
         pts.append(
             Pt(
                 kind if kind in KIND_KEYS else default,
@@ -1082,7 +1138,7 @@ def suggest(obj, gs) -> list[dict]:
             out.append({"kind": kind, "co": co[v], "r": radius})
             taken.append(co[v])
     for o in out:
-        ok, loc, normal, _i = obj.closest_point_on_mesh(Vector(o["co"]))
+        ok, loc, normal = _closest(obj, Vector(o["co"]))
         o["co"] = np.asarray(loc if ok else o["co"], float)
         o["normal"] = np.asarray(normal if ok else (0, 0, 1), float)
     return out[: gs.suggest_count]
@@ -1118,14 +1174,25 @@ def next_spot(res, project, L0):
 
 def state_source():
     obj = bpy.data.objects.get(state["source"]) if state["source"] else None
-    return obj if obj is not None and obj.type == "MESH" else None
+    return obj if obj is not None and obj.type == "MESH" and len(obj.data.polygons) else None
 
 
 def _source_mesh(context):
+    """The mesh to work on: the active one, else the last one used. A mesh without faces has nothing to work on."""
     o = context.object
-    if o is not None and o.type == "MESH" and o.name != PREVIEW_NAME:
+    if o is not None and o.type == "MESH" and not overlay.is_preview(o) and len(o.data.polygons):
         return o
     return state_source()
+
+
+def _closest(obj, local):
+    """(found, location, normal) on the object's mesh, in its own space. Also in Edit Mode, where Blender's
+    closest_point_on_mesh can't build its lookup."""
+    if obj.mode != "EDIT":
+        return obj.closest_point_on_mesh(local)[:3]
+    obj.update_from_editmode()
+    loc, normal, _index, _dist = _bvh(_source_data(obj)).find_nearest(local)
+    return loc is not None, loc, normal
 
 
 def _signature(context, src_obj) -> tuple:
@@ -1158,8 +1225,13 @@ def _signature(context, src_obj) -> tuple:
     return tuple(parts)
 
 
+def preview_object():
+    """The Auto Segments / Guided preview object, or None. Found by the add-on's mark, never by its name."""
+    return overlay.preview_object(overlay.GUIDED)
+
+
 def remove_preview() -> None:
-    obj = bpy.data.objects.get(PREVIEW_NAME)
+    obj = preview_object()
     if obj is not None:
         mesh = obj.data
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -1174,7 +1246,7 @@ def remove_preview() -> None:
 class _PreviewOp:
     @classmethod
     def poll(cls, context):
-        return bpy.data.objects.get(PREVIEW_NAME) is not None and state["res"] is not None
+        return preview_object() is not None and state["res"] is not None
 
 
 def library_path() -> str | None:
@@ -1299,12 +1371,12 @@ def _restore_kept(context, source) -> None:
 class CURIOMESH_OT_teach_remember(_PreviewOp, bpy.types.Operator):
     bl_idname = "curiomesh.teach_remember"
     bl_label = "Remember This Fix"
-    bl_description = "Remember the area you fixed by hand on the preview, and offer the same fix where the pattern shows up again. Kept on this PC only; nothing is uploaded"
+    bl_description = "Remember the area you fixed by hand on the preview, and offer the same fix where the pattern shows up again. Kept on this mesh (custom property curiomesh_kept, saved in the .blend) and in the add-on's user folder; nothing is uploaded"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         source, res = state_source(), state["res"]
-        preview = bpy.data.objects[PREVIEW_NAME]
+        preview = preview_object()
         if preview.mode == "EDIT":
             preview.update_from_editmode()
         mesh = preview.data
@@ -1317,11 +1389,11 @@ class CURIOMESH_OT_teach_remember(_PreviewOp, bpy.types.Operator):
         size = float(np.linalg.norm(res["co"].max(axis=0) - res["co"].min(axis=0))) or 1.0
         gone, new = teach.changed(res["co"], res["faces"], co, faces, size)
         if not gone and not new:
-            self.report({"WARNING"}, "Nothing changed on the preview: fix an area in Edit Mode first")
+            self.report({"WARNING"}, tr("Nothing changed on the preview: fix an area in Edit Mode first"))
             return {"CANCELLED"}
         fix = teach.make_fix(res["co"], res["faces"], gone, co, faces, new, size)
         if isinstance(fix, str):
-            self.report({"WARNING"}, fix)
+            self.report({"WARNING"}, tr(fix))
             return {"CANCELLED"}
         ring = np.asarray(res["co"])[teach.outline(res["faces"], gone)]
         edge = float(np.mean(np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)))
@@ -1332,7 +1404,7 @@ class CURIOMESH_OT_teach_remember(_PreviewOp, bpy.types.Operator):
         _adopt(context, source, co, faces, mat)
         _scan(state["res"])
         state["message"] = f"Remembered: {len(fix['before'])} faces became {len(fix['after'])}. It is kept on this mesh, and offered on others that look like it"
-        self.report({"INFO"}, state["message"])
+        self.report({"INFO"}, tr(state["message"]))
         return {"FINISHED"}
 
 
@@ -1372,7 +1444,7 @@ class CURIOMESH_OT_teach_apply(_PreviewOp, bpy.types.Operator):
         if not _camera_accepts(src, (co, faces), (new_co, new_faces), centre, half):
             state["found"] = state["found"][1:]
             state["message"] = "The camera says that fix would make the spot look worse: left alone"
-            self.report({"WARNING"}, state["message"])
+            self.report({"WARNING"}, tr(state["message"]))
             return {"CANCELLED"}
         mat = np.asarray(res["mat"])
         style = int(mat[match["faces"][0]]) if len(mat) else 0
@@ -1380,7 +1452,7 @@ class CURIOMESH_OT_teach_apply(_PreviewOp, bpy.types.Operator):
         _adopt(context, source, new_co, new_faces, mat)
         _scan(state["res"])
         state["message"] = f"Put in a fix you made before. {len(state['found'])} more place(s) look like it"
-        self.report({"INFO"}, state["message"])
+        self.report({"INFO"}, tr(state["message"]))
         return {"FINISHED"}
 
 
@@ -1407,7 +1479,7 @@ class CURIOMESH_OT_teach_import(bpy.types.Operator, ImportHelper):
         mine = _library()
         both = teach.merge(mine, teach.load(self.filepath))
         _keep_library(both)
-        self.report({"INFO"}, f"{len(both) - len(mine)} fix(es) added")
+        self.report({"INFO"}, tr(f"{len(both) - len(mine)} fix(es) added"))
         return {"FINISHED"}
 
 
@@ -1472,6 +1544,11 @@ def _mark_edges(mesh, edges, crease: bool, sharp: bool) -> None:
 
 
 def _make_mesh(name, source, res, uvs=True):
+    return sliced.finish(_make_mesh_steps(name, source, res, uvs))
+
+
+def _make_mesh_steps(name, source, res, uvs=True):
+    """Generator -> the result's new mesh (`_make_mesh` in short steps, sliced)."""
     mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(res["co"].tolist(), [], res["faces"])
     mesh.update()
@@ -1480,7 +1557,10 @@ def _make_mesh(name, source, res, uvs=True):
     if res.get("mat") is not None and len(mesh.polygons) == len(res["mat"]):
         mesh.polygons.foreach_set("material_index", np.asarray(res["mat"], dtype=np.int32))
     if uvs:
-        _transfer_uvs(mesh, source, _source_data(source), res)
+        yield
+        src = _source_data(source)
+        yield
+        yield from _transfer_uvs_steps(mesh, source, src, res)
     return mesh
 
 
@@ -1505,15 +1585,16 @@ def _shade_by_angle(mesh) -> None:
 
 def _build_preview(context, source, res, uvs=True, mesh=None) -> None:
     """Show `res` as the preview object. `mesh`: one already made for it (the size ladder keeps one per size)."""
-    obj = bpy.data.objects.get(PREVIEW_NAME)
+    obj = preview_object()
     mesh = _make_mesh(PREVIEW_NAME + "_Mesh", source, res, uvs) if mesh is None else mesh
     if obj is None:
         obj = bpy.data.objects.new(PREVIEW_NAME, mesh)
+        overlay.tag_preview(obj, overlay.GUIDED)
         (source.users_collection[0] if source.users_collection else context.scene.collection).objects.link(obj)
     else:
         old = obj.data
         obj.data = mesh
-        if old.users == 0:
+        if old.users == 0 and old.get(overlay.PREVIEW_TAG) not in SPARE_MESHES:  # spares go when their size ladder or Tidy Up forgets them
             bpy.data.meshes.remove(old)
     gs = context.scene.curiomesh_guided
     segments.place(obj, source, gs)
@@ -1580,6 +1661,17 @@ def auto_target(gs, faces: int) -> int:
     if gs.auto_aim != "REDUCE":
         return 0
     return max(12, int(round(gs.auto_reduce_percent / 100.0 * faces)) if gs.auto_reduce_by == "PERCENT" else int(gs.auto_reduce_count))
+
+
+def short_of_target(asked: int, got: int) -> str:
+    """Words for a Reduce To / LOD size that landed well above the faces asked for, when loose pieces are why. "" otherwise."""
+    src = state.get("src")
+    if not asked or got <= asked * 1.25 or src is None:
+        return ""
+    pieces = loose_pieces(src)
+    if pieces < 20:
+        return ""
+    return f"Could not reach {asked:,} faces. This mesh is {pieces:,} loose pieces, and each piece keeps a few faces of its own"
 
 
 def _mirror_half(gs, src, codes):
@@ -1696,7 +1788,9 @@ def _painted(source, gs, src) -> np.ndarray | None:
     for marker in markers(bpy.context.scene):
         centre = np.asarray(inverse @ marker.matrix_world.translation)
         radius = marker.empty_display_size * max(marker.matrix_world.to_scale()) / scale
-        np.maximum(more if marker[MARKER_KEY] > 0 else less, marker_weights(src["co"], centre, radius), out=more if marker[MARKER_KEY] > 0 else less)
+        into = more if marker[MARKER_KEY] > 0 else less
+        how = min(abs(float(marker[MARKER_KEY])), 1.0)  # a ball's own strength: 1 for balls made before it had one
+        np.maximum(into, how * marker_weights(src["co"], centre, radius), out=into)
     marked = more - less
     return marked if np.abs(marked).max(initial=0.0) > 0.0 else None
 
@@ -1782,11 +1876,11 @@ def _start_segments(context, gs, src, target: int | None = None) -> bool:
     drawn = {kind: _guide_lines(context, gs, src, kind) for kind in ("LOOP", "BEND")}
     paint = _painted(state_source(), gs, src)
     # Each kind of face is one material and UV island: quads don't cross between kinds, and borders are reduced last.
-    charts = _uv_charts(state_source(), src) if gs.keep_uvs and gs.bake_detail != "NORMAL_COLOR" else None
+    charts = uv_hooks.kinds(_uv_charts, state_source(), src, gs)  # main-only: uv
     codes = src["mat"] if charts is None else charts[0]
     settings = effort_settings(gs)
     baked = gs.auto_baked and gs.auto_profile == "LOW_POLY"
-    chords = gs.auto_chords and not baked and loose_pieces(src) <= CHORDS_MOST_PIECES
+    chords = gs.auto_chords and not baked and (gs.time_limits == "NONE" or loose_pieces(src) <= CHORDS_MOST_PIECES)
     key = (src["sig"], "AUTO", settings.name, round(gs.auto_detail, 3), target, gs.sym_axis, gs.sym_force, gs.sym_side, gs.sym_offset_use and round(gs.sym_offset, 6), tuple(tweaks(gs).values()), hash(b"".join(line.tobytes() for line in lines)), None if paint is None else (hash(paint.tobytes()), gs.density_strength), charts is None, gs.auto_tidy, gs.auto_redo_rough, chords, gs.auto_method, gs.auto_output, gs.auto_style, gs.auto_rough, gs.auto_drop_hidden, baked, gs.region_use and state["region"] is not None and hash(state["region"].tobytes()), hash(b"".join(line.tobytes() for found in drawn.values() for line in found)), gs.loop_count, gs.bend_loops, gs.loop_gap, tuple(hard_surface.job_flags(gs).values()))
     state["curve_sig"], state["curve_at"] = _curve_sig(gs), 0.0
     if state["work"] is not None and state["work"]["key"] == key:
@@ -1840,11 +1934,12 @@ def make_job(context, gs, src, inputs, detail: float | None = None, style: str |
     saved = None if quiet else hardware.checkpoint_dir(co, len(faces))
     resume = len(list(saved.glob("*.npz"))) if saved is not None else 0
     turbo.set_gpu(gs.auto_gpu)
+    autoretopo.set_time_limits(gs.time_limits)
     if not turbo.limit_threads(settings.threads) and settings.threads:
         note = (note + " | " if note else "") + "Turbo's thread limit applies after Blender restarts"
     job = autoretopo.AutoJob(context, co, faces, mat, detail, target // 2 if mirror and target else target, state["auto_cache"][1], mirror, note, lines, lambda p: bvh.find_nearest(Vector(p))[0], None if paint is None else density_drop(paint, gs.density_strength), tidy=gs.auto_tidy, chords=chords, method="AUTO" if baked else gs.auto_method, output="QUADS" if baked else gs.auto_output, strips=strips, outside=outside, style=style or gs.auto_style, settings=settings, checkpoint=saved, rough=gs.auto_rough, drop_hidden=gs.auto_drop_hidden, baked=baked, parallel=gs.auto_parallel and not quiet, redo_rough=gs.auto_redo_rough, tweak=tweaks(gs), hard=hard_surface.job_flags(gs))
     if gs.auto_chords and not chords and not baked:
-        job.note = (job.note + " | " if job.note else "") + f"Redraw Messy Quads was left off: {loose_pieces(src):,} loose pieces, where it stalls"
+        job.note = (job.note + " | " if job.note else "") + f"Redraw Messy Quads was left off: {loose_pieces(src):,} loose pieces, where it can take very long. Time Limits: No Limit runs it anyway"
     if resume:
         job.note = (job.note + " | " if job.note else "") + f"{resume} finished parts from an earlier run will be reused"
     return job
@@ -1887,7 +1982,7 @@ def _shape_mask(context, source, base, shapes) -> np.ndarray:
     """Faces of the base result inside the shapes. A shape works over the result and over your original mesh alike."""
     depsgraph = context.evaluated_depsgraph_get()
     frames = [source.matrix_world]
-    preview = bpy.data.objects.get(PREVIEW_NAME)
+    preview = preview_object()
     if preview is not None:
         frames.append(preview.matrix_world)
     local = _centroids(base["out"]["co"], base["out"]["faces"])
@@ -1990,12 +2085,14 @@ def _collect_work(context) -> None:
         state["message"] = runner.warnings[0] if runner.warnings else runner.status()
         base = state["auto_base"]
         if not runner.busy and runner.report is not None and runner.output is not None and (base is None or base["job"] is not runner):
+            history.before(context)  # what was on screen before this result stays one Ctrl+Z away
             state["auto_base"] = {"id": time.perf_counter_ns(), "sig": work["key"][0], "key": work["key"], "out": _real_materials(runner.output, work.get("charts")), "charts": work.get("charts"), "report": runner.report, "job": runner, "summary": state["message"]}
             if state["lod"] is not None:
                 _lod_finished(context, source, runner.report)
                 overlay.tag_redraw()
                 return
             if isinstance(runner, blockout.BlockoutJob):  # solids: no hand fixes to put back, no segments to find on them
+                history.record(context, "New result", f"{len(runner.output['faces']):,} faces", push=True)
                 overlay.tag_redraw()
                 return
             segments.ensure()
@@ -2005,6 +2102,10 @@ def _collect_work(context) -> None:
             segments.ensure()
             segments.segment_goals.start_find(context)
             ladder.start(context)
+            autofix_live.start(context)  # Auto Fix, when it is on: a timer fixes spots one pass at a time
+            words = f"{len(state['res']['faces']):,} faces" if state["res"] is not None else ""
+            if not history.settled("search", words):  # a Tweak slider or a Detail Marker asked for this search: it is that step
+                history.record(context, "New result", words, push=True)
         elif not runner.busy and runner.report is None and state["lod"] is not None:  # the search failed: nothing more to come
             state["lod"] = None
         overlay.tag_redraw()
@@ -2042,6 +2143,9 @@ def run_update(context, force: bool = False) -> bool:
     state["source"] = source.name
     if source.mode == "EDIT":
         source.update_from_editmode()
+    if not len(source.data.polygons):
+        state["message"] = "This mesh has no faces yet. Select a mesh with faces, then press Start."
+        return False
     if gs.scope == "AUTO":
         if state["auto_base"] is not None:  # the search is done: this update is step 4, redoing parts inside the shapes
             return _start_boolean(context, gs, source, _source_data(source))
@@ -2087,14 +2191,16 @@ def run_update(context, force: bool = False) -> bool:
                 notes = warns[0] if warns else ""
         if res is None:
             qe = float(np.sum(src["tri_area"] / (L0 * multiplier(src["tri_cent"], pts)) ** 2))
-            if qe > HARD_QUAD_CAP:
-                state["message"] = f"Would make {int(qe):,} quads: lower Base Quads or the Detail strength"
+            if qe > HARD_QUAD_CAP:  # safety: Classic Guided builds on Blender's main thread, so more would freeze it (or run out of memory)
+                state["message"] = f"Would make {int(qe):,} quads, too many to build without freezing Blender: lower Base Quads or the Detail strength, or use Start, which works in the background"
                 return False
             if not force and (qe > LIVE_QUAD_CAP or len(src["faces"]) > LIVE_SOURCE_FACES):
                 state["message"] = f"About {int(qe):,} quads: press Update"
                 return False
             res, extra = _whole_mesh(context, source, src, pts, gs, L0, project)
             notes = notes or extra
+            if res is not None and len(res["faces"]) > 1.5 * qe + 50 and loose_pieces(src) >= 20:
+                notes = (notes + " | " if notes else "") + f"Base Quads can't go this low: this mesh is {loose_pieces(src):,} loose pieces, and each keeps a few quads of its own"
     if res is None:
         state["message"] = notes or "Nothing could be remeshed"
         return False
@@ -2120,7 +2226,7 @@ def run_update(context, force: bool = False) -> bool:
 
 def _start(context) -> None:
     obj = context.object
-    if obj is not None and obj.type == "MESH" and obj.name != PREVIEW_NAME:
+    if obj is not None and obj.type == "MESH" and not overlay.is_preview(obj):
         state["source"] = obj.name
     state.update(sig=None, dirty=True, changed_at=0.0)
     gs = context.scene.curiomesh_guided
@@ -2135,12 +2241,68 @@ def _start(context) -> None:
 def _stop() -> None:
     if bpy.app.timers.is_registered(_poll):
         bpy.app.timers.unregister(_poll)
+    drop_prepare()  # main-only: uv
     stop_work()
-    ladder.cancel()  # its preview meshes have fake users: left, they would be saved in the file
+    ladder.cancel()  # and its spare preview meshes
     remove_preview()
     state.update(sig=None, message="", lock=None, hover=None, auto_base=None, auto_cache=(None, {}), lod=None)
     segments.reset()
     overlay.tag_redraw()
+
+
+# main-only: uv begin prepare
+PREPARE = {"res": None, "sig": None, "steps": None}  # Seam Fit Light: what Apply of the result on show writes, worked out ahead
+
+
+def _prepare_sig(gs):
+    return (state["source"], repr(uv_hooks.uvkeep.settings_of(gs)))  # main-only: uv
+
+
+def drop_prepare() -> None:
+    """End the work-ahead (Apply came first, the result or a UV setting changed, the preview closed)."""
+    steps = PREPARE["steps"]
+    PREPARE.update(res=None, sig=None, steps=None)
+    if steps is not None:
+        steps.close()  # its FitStage stops; nothing is kept
+
+
+def _prepare_start(gs) -> None:
+    """A Seam Fit Light result is on show and the search is done: work out Apply's UVs for it in timer slices
+    (uv_hooks.prepare_steps), so Apply writes them at once. Once per result and settings."""
+    res, work = state["res"], state["work"]
+    if res is None or gs.scope != "AUTO" or (work is not None and work["runner"].busy) or uv_hooks.uvkeep.mode_of(gs) != "light":  # main-only: uv
+        return
+    sig = _prepare_sig(gs)
+    if PREPARE["res"] is res and PREPARE["sig"] == sig:
+        return  # started, or done, for this one
+    source = state_source()
+    if source is None:
+        return
+    drop_prepare()
+    PREPARE.update(res=res, sig=sig, steps=uv_hooks.prepare_steps(source, res, gs))  # main-only: uv
+    if not bpy.app.timers.is_registered(_prepare_tick):
+        bpy.app.timers.register(_prepare_tick, first_interval=sliced.GAP_S)
+
+
+def _prepare_tick():
+    """Timer: one slice (sliced.run_slice) of the work-ahead while its result is still the one on show."""
+    try:
+        gs = getattr(bpy.context.scene, "curiomesh_guided", None)
+        if PREPARE["steps"] is None or gs is None or not gs.enabled or state["res"] is not PREPARE["res"] or _prepare_sig(gs) != PREPARE["sig"]:
+            drop_prepare()
+            return None
+        if sliced.JOB is not None:  # another job's slices first
+            return POLL_SECONDS
+        done, _value = sliced.run_slice(PREPARE["steps"])
+        if done:
+            PREPARE["steps"] = None  # kept in uv_hooks.TRANSFERS for this result
+            return None
+        return sliced.GAP_S
+    except Exception as exc:
+        drop_prepare()
+        state["message"] = f"Guided error: {exc}"[:120]
+        return None
+# main-only: uv end prepare
 
 
 def _poll():
@@ -2149,17 +2311,20 @@ def _poll():
         gs = getattr(context.scene, "curiomesh_guided", None)
         if gs is None or not gs.enabled:
             return None
+        if sliced.JOB is not None:  # an Apply is writing its UVs in slices: nothing here may change the result under it
+            return POLL_SECONDS
         active = context.object
-        if active is not None and active.type == "MESH" and active.name not in (PREVIEW_NAME, state["source"]) and active.mode == "OBJECT":
+        if active is not None and active.type == "MESH" and not overlay.is_preview(active) and active.name != state["source"] and active.mode == "OBJECT":
             state.update(source=active.name, lock=None, sig=None, auto_base=None)
             stop_work()
             ladder.cancel()
             remove_preview()
         source = state_source()
-        preview = bpy.data.objects.get(PREVIEW_NAME)
+        preview = preview_object()
         if source is None or source.mode != "OBJECT" or (preview is not None and preview.mode != "OBJECT"):
             return POLL_SECONDS
         _collect_work(context)
+        _prepare_start(gs)  # main-only: uv
         if gs.scope != "AUTO":
             state["auto_base"] = None
         elif gs.auto_update and state["curve_sig"] is not None:  # a curve was moved, redrawn or deleted: the search starts again, quickly (what was measured is kept)
@@ -2262,7 +2427,7 @@ def _world(matrix, arr):
 def _draw_data(source, gs):
     global _SPHERE
     pts = gather(source, gs)
-    preview = bpy.data.objects.get(PREVIEW_NAME)
+    preview = preview_object()
     key = (state["sig"], id(state["res"]), id(state["spot"]), gs.scope, gs.show_cage)
     if state["draw_key"] == key and state["draw"] is not None:
         return state["draw"]
@@ -2354,7 +2519,7 @@ def _draw() -> None:
             gpu.state.line_width_set(2.5)
             shader.uniform_float("color", colors[hv["kind"]])
             batch("LINES", _world(source.matrix_world, _ring(hv["co"], hv["nrm"], hv["r"])).astype(np.float32)).draw(shader)
-            preview = bpy.data.objects.get(PREVIEW_NAME)
+            preview = preview_object()
             if preview is not None:
                 batch("LINES", _world(preview.matrix_world, _ring(hv["co"], hv["nrm"], hv["r"])).astype(np.float32)).draw(shader)
         work = state["work"]
@@ -2364,7 +2529,7 @@ def _draw() -> None:
             gpu.state.depth_test_set("ALWAYS")
             gpu.state.line_width_set(4.0)
             shader.uniform_float("color", (*spot_color[:3], pulse))
-            preview = bpy.data.objects.get(PREVIEW_NAME)
+            preview = preview_object()
             for i in running:
                 if i < len(work["areas"]):
                     p = work["areas"][i]
@@ -2409,7 +2574,7 @@ class _SurfaceTool:
     @classmethod
     def poll(cls, context):
         o = context.object
-        return o is not None and o.type == "MESH" and o.name != PREVIEW_NAME and o.mode == "OBJECT" and context.area is not None and context.area.type == "VIEW_3D"
+        return o is not None and o.type == "MESH" and not overlay.is_preview(o) and o.mode == "OBJECT" and context.area is not None and context.area.type == "VIEW_3D"
 
     def invoke(self, context, event):
         gs = _gs(context)
@@ -2426,8 +2591,8 @@ class _SurfaceTool:
     def _status(self, context):
         gs = _gs(context)
         context.workspace.status_text_set(
-            f"Place Points [{gs.new_kind.title()}]  Click: add  Ctrl+Click: remove  Scroll: radius {gs.new_radius:.3g}  "
-            f"Shift+Scroll: strength {gs.new_strength:.1f}  1-4: type  Enter/Esc: done"
+            tr(f"Place Points [{gs.new_kind.title()}]  Click: add  Ctrl+Click: remove  Scroll: radius {gs.new_radius:.3g}  "
+            f"Shift+Scroll: strength {gs.new_strength:.1f}  1-4: type  Enter/Esc: done")
         )
 
     def _view_region(self, context, event):
@@ -2537,8 +2702,8 @@ class CURIOMESH_OT_guided_work(_SurfaceTool, bpy.types.Operator):
         kind, strength, fill, radius = (p.kind, p.strength, p.fill, p.radius) if p else (gs.new_kind, gs.new_strength, gs.strategy, gs.new_radius)
         head = f"Area {self.under + 1}" if p else "New area"
         context.workspace.status_text_set(
-            f"{head}: {kind.title()} {strength:.2f}, {fill.title()}, size {radius:.3g}  |  Click/Drag: add  Ctrl+Click: remove  "
-            "Scroll: size  Shift+Scroll: density  F: fill style  Enter/Esc: done"
+            tr(f"{head}: {kind.title()} {strength:.2f}, {fill.title()}, size {radius:.3g}  |  Click/Drag: add  Ctrl+Click: remove  "
+            "Scroll: size  Shift+Scroll: density  F: fill style  Enter/Esc: done")
         )
 
     def _area(self):
@@ -2547,7 +2712,7 @@ class CURIOMESH_OT_guided_work(_SurfaceTool, bpy.types.Operator):
 
     def _ray(self, region_, event):
         hit = super()._ray(region_, event)
-        preview = bpy.data.objects.get(PREVIEW_NAME)
+        preview = preview_object()
         if hit is not None or preview is None:
             return hit
         from bpy_extras import view3d_utils
@@ -2662,9 +2827,9 @@ class CURIOMESH_OT_guided_add_point(bpy.types.Operator):
         obj = _source_mesh(context)
         gs = _gs(context)
         world = Vector(self.location) if any(self.location) else context.scene.cursor.location
-        ok, loc, normal, _i = obj.closest_point_on_mesh(obj.matrix_world.inverted() @ world)
+        ok, loc, normal = _closest(obj, obj.matrix_world.inverted() @ world)
         if not ok:
-            self.report({"ERROR"}, "No surface found")
+            self.report({"ERROR"}, tr("No surface found"))
             return {"CANCELLED"}
         radius = self.radius or gs.new_radius or PRESETS[gs.preset]["radius"] * _source_data(obj)["diag"]
         add_point(obj, loc, normal, self.kind, radius, gs.new_strength)
@@ -2749,7 +2914,7 @@ class CURIOMESH_OT_guided_suggest(bpy.types.Operator):
         for f in found:
             add_point(obj, f["co"], f["normal"], f["kind"], f["r"], gs.new_strength, auto=True)
         state["source"] = obj.name
-        self.report({"INFO"}, f"Placed {len(found)} point(s). Edit them in the list or with Place Points")
+        self.report({"INFO"}, tr(f"Placed {len(found)} point(s). Edit them in the list or with Place Points"))
         return {"FINISHED"}
 
 
@@ -2775,7 +2940,7 @@ class CURIOMESH_OT_guided_update(bpy.types.Operator):
         state["sig"] = _signature(context, obj)
         state["dirty"] = False
         if not ok:
-            self.report({"WARNING"}, state["message"])
+            self.report({"WARNING"}, tr(state["message"]))
         return {"FINISHED"} if ok else {"CANCELLED"}
 
 
@@ -2786,7 +2951,7 @@ class CURIOMESH_OT_guided_edit_preview(_PreviewOp, bpy.types.Operator):
     bl_options = {"INTERNAL"}
 
     def execute(self, context):
-        preview = bpy.data.objects[PREVIEW_NAME]
+        preview = preview_object()
         if context.object is not None and context.object.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
         bpy.ops.object.select_all(action="DESELECT")
@@ -2799,7 +2964,7 @@ class CURIOMESH_OT_guided_edit_preview(_PreviewOp, bpy.types.Operator):
 
 
 def _preview_selection():
-    preview = bpy.data.objects[PREVIEW_NAME]
+    preview = preview_object()
     if preview.mode == "EDIT":
         preview.update_from_editmode()
     sel = np.zeros(len(preview.data.polygons), dtype=bool)
@@ -2832,14 +2997,14 @@ class CURIOMESH_OT_guided_lock(_PreviewOp, bpy.types.Operator):
         sel = _preview_selection()
         res = state["res"]
         if len(sel) != len(res["faces"]) or not sel.any():
-            self.report({"WARNING"}, "Select some preview faces in Edit Mode first")
+            self.report({"WARNING"}, tr("Select some preview faces in Edit Mode first"))
             return {"CANCELLED"}
         _leave_preview(context)
         _set_lock(res, res["locked"] | sel, state["lock"]["free_all"] if state["lock"] else False)
         ok = run_update(context, force=True)
         state["sig"] = _signature(context, state_source())
         state["dirty"] = False
-        self.report({"INFO"} if ok else {"WARNING"}, f"{int(state['lock']['locked'].sum()):,} faces locked. {state['message']}")
+        self.report({"INFO"} if ok else {"WARNING"}, tr(f"{int(state['lock']['locked'].sum()):,} faces locked. {state['message']}"))
         return {"FINISHED"}
 
 
@@ -2871,7 +3036,7 @@ class CURIOMESH_OT_guided_redraw_strip(_PreviewOp, bpy.types.Operator):
         res = state["res"]
         gs = _gs(context)
         if len(sel) != len(res["faces"]) or not sel.any():
-            self.report({"WARNING"}, "Select the strip of preview faces in Edit Mode first")
+            self.report({"WARNING"}, tr("Select the strip of preview faces in Edit Mode first"))
             return {"CANCELLED"}
         _leave_preview(context)
         source = state_source()
@@ -2879,7 +3044,7 @@ class CURIOMESH_OT_guided_redraw_strip(_PreviewOp, bpy.types.Operator):
         edge = float(np.mean([np.linalg.norm(co[f[k]] - co[f[(k + 1) % len(f)]]) for i, f in enumerate(faces) if sel[i] for k in range(len(f))]))
         new, warns = _region_pass(co, faces, sel, [], state["L0"], gs, region._projector(_bvh(_source_data(source))), res["locked"], res.get("mat"), fixed_target=edge)
         if new is None:
-            self.report({"WARNING"}, warns[0] if warns else "Could not redraw that strip")
+            self.report({"WARNING"}, tr(warns[0] if warns else "Could not redraw that strip"))
             return {"CANCELLED"}
         _set_lock(new, ~new["new"], free_all=True)
         new["locked"] = state["lock"]["locked"]
@@ -2900,25 +3065,32 @@ class CURIOMESH_OT_guided_frame(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return state["spot"] is not None and bpy.data.objects.get(PREVIEW_NAME) is not None
+        return state["spot"] is not None and preview_object() is not None
 
     def execute(self, context):
         rv3d = getattr(context.space_data, "region_3d", None) or context.region_data
         if rv3d is None:
             return {"CANCELLED"}
-        preview = bpy.data.objects[PREVIEW_NAME]
+        preview = preview_object()
         rv3d.view_location = preview.matrix_world @ Vector(state["spot"]["pos"])
         rv3d.view_distance = max(12.0 * state["L0"] * float(np.mean(preview.matrix_world.to_scale())), 1e-3)
         return {"FINISHED"}
 
 
 def _bake_result(source, out, gs, new_uvs: bool) -> str:
-    """Bake on Apply. A failed bake leaves the result as it was: the quads are still good. Returns text for the report."""
+    return sliced.finish(_bake_result_steps(source, out, gs, new_uvs))
+
+
+def _bake_result_steps(source, out, gs, new_uvs: bool):
+    """Bake on Apply, as timer steps (`sliced`: the unwrap runs in short pieces). A failed bake leaves the result as it
+    was: the quads are still good. Returns text for the report."""
     src = _source_data(source)
     co = np.empty(len(out.data.vertices) * 3, dtype=np.float64)
     out.data.vertices.foreach_get("co", co)
+    yield
     bvh = _bvh(src)
-    gaps = np.asarray([bvh.find_nearest(p)[3] for p in co.reshape(-1, 3).tolist()])
+    yield
+    gaps = yield from _nearest_steps(bvh, co, 3, np.float64)
     # The rays must start outside both surfaces: past the widest gap between them, measured on this mesh.
     cage = (1.5 * float(np.percentile(gaps, 99)) + 0.002 * src["diag"]) * max(source.matrix_world.to_scale())
     for slot in out.material_slots:  # baking works on the mesh's own material list
@@ -2931,13 +3103,14 @@ def _bake_result(source, out, gs, new_uvs: bool) -> str:
         if color and gs.bake_sets > 1:
             piece = segments.seg["piece"]
             labels = piece if piece is not None and len(piece) == len(out.data.polygons) else None
-            images = textures.bake_texture_sets(source, out, count=gs.bake_sets, labels=labels, resolution=int(gs.bake_size), cage=cage)
+            images = yield from textures.bake_texture_sets_steps(source, out, count=gs.bake_sets, labels=labels, resolution=int(gs.bake_size), cage=cage)
         else:
-            images = textures.bake_detail(source, out, with_color=color, resolution=int(gs.bake_size), cage=cage, new_uvs=new_uvs)
+            images = yield from textures.bake_detail_steps(source, out, with_color=color, resolution=int(gs.bake_size), cage=cage, new_uvs=new_uvs)
     except Exception as exc:  # the bake has its own rollback, and the quads are worth keeping
         return f". Bake failed: {exc}"
     sets = f" in {len(images) // 2} texture sets" if color and len(images) > 2 else ""
-    return f", {len(images)} textures baked at {gs.bake_size}{sets} (a Triangulate modifier keeps the bake's triangles on export)"
+    done = f", {len(images)} textures baked at {gs.bake_size}{sets} (a Triangulate modifier keeps the bake's triangles on export)"
+    return done + (" | Stopped: Smart Project made the bake UVs" if sliced.stopped() else "")
 
 
 def _write_instances(out, source, instances) -> int:
@@ -2968,11 +3141,19 @@ def _blockout_result() -> bool:
 
 
 def _write_result(context, source, res, gs, name: str):
-    """A new object from a result, with UVs, normals, shading and materials as your mesh has them. Returns (object, bake text)."""
-    mesh = _make_mesh(name, source, res)
+    return sliced.finish(_write_result_steps(context, source, res, gs, name))
+
+
+def _write_result_steps(context, source, res, gs, name: str):
+    """A new object from a result, with UVs, normals, shading and materials as your mesh has them, as timer steps
+    (`sliced`). Returns (object, bake text)."""
+    mesh = yield from _make_mesh_steps(name, source, res)
+    yield
+    yield from uv_hooks.after_apply_steps(mesh, source, res, gs)  # main-only: uv
     _shade_by_angle(mesh)
+    yield
     if not _blockout_result():
-        _transfer_normals(mesh, _source_data(source), res)
+        yield from _transfer_normals_steps(mesh, _source_data(source), res)
     if gs.bend_crease or gs.bend_sharp:
         _mark_edges(mesh, _bend_edges(state["auto_base"], res), gs.bend_crease, gs.bend_sharp)
     hard_surface.finish(mesh, gs, context.scene.unit_settings.scale_length)
@@ -2985,7 +3166,7 @@ def _write_result(context, source, res, gs, name: str):
             copy.material = slot.material
     baked = ""
     if gs.bake_detail != "OFF":
-        baked = _bake_result(source, out, gs, res.get("chart") is None)  # without seams kept, the old UVs can stretch
+        baked = yield from _bake_result_steps(source, out, gs, res.get("chart") is None)  # without seams kept, the old UVs can stretch
     return out, baked
 
 
@@ -3004,10 +3185,7 @@ def _lod_finished(context, source, report) -> None:
     gs = context.scene.curiomesh_guided
     lod = state["lod"]
     level = len(lod["made"])
-    name = profiles.lod_name(source.name, level)
-    old = bpy.data.objects.get(name)
-    if old is not None and "curiomesh_lod" in old:  # made by this button before: the name must stay free for the engine's import
-        bpy.data.objects.remove(old)
+    name = profiles.lod_name(source.name, level)  # old LODs were removed by the operator, so the name is free unless the user took it
     out, baked = _write_result(context, source, state["res"], gs, name)
     out["curiomesh_lod"] = level
     out["curiomesh_view_change"] = report["loss"]
@@ -3017,11 +3195,16 @@ def _lod_finished(context, source, report) -> None:
         return
     made = lod["made"]
     gs.enabled = False  # removes the preview, stops the timer
+    wanted = profiles.lod_targets((gs.lod0_percent, gs.lod1_percent, gs.lod2_percent), len(state["src"]["faces"])) if state.get("src") is not None else [0] * len(made)
+    notes = [short_of_target(want, faces) for want, (_n, faces, _l, _b) in zip(wanted, made)]
     state["lod_report"] = " | ".join(f"{name}: {faces:,} faces, view changed by {loss:.1f}%{bake}" for name, faces, loss, bake in made)
+    if any(notes):
+        state["lod_report"] += " | " + next(n for n in notes if n) + (" (the smaller sizes share this limit)" if sum(map(bool, notes)) > 1 else "")
     bpy.ops.object.select_all(action="DESELECT")
-    first = bpy.data.objects[made[0][0]]
-    first.select_set(True)
-    context.view_layer.objects.active = first
+    first = bpy.data.objects.get(made[0][0])  # the user may have renamed or deleted it while the set was made
+    if first is not None:
+        first.select_set(True)
+        context.view_layer.objects.active = first
 
 
 class _AskFirst:
@@ -3034,6 +3217,7 @@ class _AskFirst:
         return []
 
     def invoke(self, context, event):
+        self._invoked = True  # a sliced Apply runs in timer slices from here, after the dialog too (sliced.SlicedOp)
         machine_info()
         lines = [] if state["no_ask"] or bpy.app.background else self._question(context)
         if not lines:
@@ -3065,8 +3249,8 @@ def _ask_lines(context, bakes: int = 1, applying: bool = False) -> list[str]:
 class CURIOMESH_OT_guided_make_lods(_AskFirst, bpy.types.Operator):
     bl_idname = "curiomesh.guided_make_lods"
     bl_label = "Make LOD Set"
-    bl_description = "Make three new objects named for game engines (_LOD0, _LOD1, _LOD2), each a Reduce To of your mesh at the percents here. Blender stays usable, and only the first needs the full search. Uses your UV and bake settings"
-    bl_options = {"INTERNAL"}
+    bl_description = "Make three new objects named for game engines (_LOD0, _LOD1, _LOD2), each a Reduce To of your mesh at the percents here. LODs this button made before for this mesh are replaced (Ctrl+Z brings them back). Blender stays usable, and only the first needs the full search. Uses your UV and bake settings"
+    bl_options = {"UNDO", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
@@ -3084,6 +3268,14 @@ class CURIOMESH_OT_guided_make_lods(_AskFirst, bpy.types.Operator):
         state["source"] = source.name
         stop_work()
         remove_preview()
+        old = [obj for level in range(profiles.LOD_LEVELS) if (obj := bpy.data.objects.get(profiles.lod_name(source.name, level))) is not None and "curiomesh_lod" in obj]
+        for obj in old:  # made by this button before: the names must stay free for the engine's import
+            mesh = obj.data
+            bpy.data.objects.remove(obj)
+            if mesh is not None and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+        if old:
+            self.report({"INFO"}, tr(f"Replacing {len(old)} old LOD object(s); Ctrl+Z brings them back"))
         state.update(region=None, lod_report="", lod=None)
         gs["bool_on"] = False
         gs.scope = "AUTO"
@@ -3096,7 +3288,7 @@ class CURIOMESH_OT_guided_make_lods(_AskFirst, bpy.types.Operator):
         return {"FINISHED"}
 
 
-class CURIOMESH_OT_guided_apply(_AskFirst, bpy.types.Operator):
+class CURIOMESH_OT_guided_apply(_AskFirst, sliced.SlicedOp, bpy.types.Operator):
     bl_idname = "curiomesh.guided_apply"
     bl_label = "Apply"
     bl_description = "Write the preview as <name>_Retopo (or into your object, see Result). Undo restores"
@@ -3106,11 +3298,15 @@ class CURIOMESH_OT_guided_apply(_AskFirst, bpy.types.Operator):
     def poll(cls, context):
         return state["res"] is not None and state_source() is not None
 
+    job_name = "Writing the result"
+
     def _question(self, context):
         return _ask_lines(context, applying=True)
 
-    def execute(self, context):
+    def steps(self, context):
+        """Apply: the result is made at once, its UV work then runs in timer slices from a button (sliced.SlicedOp)."""
         self._remember()
+        drop_prepare()  # main-only: uv. What it worked out so far is not kept: Apply finishes the job itself
         gs = _gs(context)
         source = state_source()
         res = state["res"]
@@ -3119,27 +3315,34 @@ class CURIOMESH_OT_guided_apply(_AskFirst, bpy.types.Operator):
         finish_work(context)
         res = state["res"]
         if res is None:
-            self.report({"WARNING"}, "Nothing to apply")
+            self.report({"WARNING"}, tr("Nothing to apply"))
             return {"CANCELLED"}
         if gs.scope == "AUTO" and gs.blockout_separate and _blockout_result():
-            made = [_write_result(context, source, part, gs, f"{source.name}_Part")[0] for part in blockout.split_result(res)]
+            made = []
+            for part in blockout.split_result(res):
+                made.append((yield from _write_result_steps(context, source, part, gs, f"{source.name}_Part"))[0])
             gs.enabled = False  # removes the preview, stops the timer
             bpy.ops.object.select_all(action="DESELECT")
             for obj in made:
                 obj.select_set(True)
             context.view_layer.objects.active = made[0]
             state["applied"] = f"{len(res['faces']):,} faces written to {len(made):,} objects named {source.name}_Part"
-            self.report({"INFO"}, state["applied"])
+            self.report({"INFO"}, tr(state["applied"]))
             return {"FINISHED"}
         # Keep Copies as Instances: one mesh per repeated part. Not with a bake or kept UV seams, which work on one mesh.
         instances = res.get("instances") if gs.scope == "AUTO" and gs.auto_instances and gs.bake_detail == "OFF" and res.get("chart") is None and not gs.multires_on else None
         if gs.auto_instances and gs.scope == "AUTO" and instances is None:
-            self.report({"INFO"}, "Keep Copies as Instances was not used: this result has no exact copies, or it is baked, mirrored, tidied or repaired")
+            self.report({"INFO"}, tr("Keep Copies as Instances was not used: this result has no exact copies, or it is baked, mirrored, tidied or repaired"))
         written = instances["rest"] if instances else res
-        mesh = _make_mesh(source.name + "_Retopo", source, written)
+        mesh = yield from _make_mesh_steps(source.name + "_Retopo", source, written)
+        yield
+        yield from uv_hooks.after_apply_steps(mesh, source, written, gs)  # main-only: uv
+        uv_stop = " | Stopped: the UVs are a plain copy from your mesh" if sliced.stopped() else ""
         _shade_by_angle(mesh)
+        yield
         if not _blockout_result():
-            _transfer_normals(mesh, _source_data(source), written)
+            yield from _transfer_normals_steps(mesh, _source_data(source), written)
+        yield
         if gs.bend_crease or gs.bend_sharp:
             _mark_edges(mesh, _bend_edges(state["auto_base"], res), gs.bend_crease, gs.bend_sharp)
         if not (gs.multires_on and gs.scope == "AUTO"):  # Multires creases its own cage
@@ -3159,7 +3362,7 @@ class CURIOMESH_OT_guided_apply(_AskFirst, bpy.types.Operator):
             _mark_edges(mesh, multires.hard_edges(mesh), True, False)
             flat_faces = segments.segment_goals.faces_without_detail(res)
         if gs.bake_detail != "OFF":  # first, while level 0 is all there is: a bake reads the levels too
-            baked = _bake_result(source, out, gs, res.get("chart") is None)  # without seams kept, the old UVs can stretch
+            baked = yield from _bake_result_steps(source, out, gs, res.get("chart") is None)  # without seams kept, the old UVs can stretch
         flag = res.get("flag")
         if flag is not None and len(flag) == len(mesh.polygons) and flag.any():
             mesh.polygons.foreach_set("select", flag)  # the faces that could not be repaired, ready in Edit Mode
@@ -3186,7 +3389,8 @@ class CURIOMESH_OT_guided_apply(_AskFirst, bpy.types.Operator):
             count += sum(len(group["faces"]) for group in instances["groups"])
             baked = f", in {placed + 1} objects sharing {len(instances['groups']) + 1} meshes"
         state["applied"] = f"{count:,} faces written to {out.name}{baked}{levels}"
-        self.report({"WARNING"} if baked.startswith("Bake failed") else {"INFO"}, state["applied"])
+        state["applied"] += uv_stop
+        self.report({"WARNING"} if baked.startswith("Bake failed") or sliced.stopped() else {"INFO"}, tr(state["applied"]))
         return {"FINISHED"}
 
 
@@ -3226,7 +3430,7 @@ class CURIOMESH_OT_guided_auto_start(_AskFirst, bpy.types.Operator):
         remove_preview()
         state["auto_base"] = None
         state["region"] = None
-        if gs.region_use:
+        if gs.region_use and REGION_READY:
             picked = np.zeros(len(obj.data.polygons), dtype=bool)
             obj.data.polygons.foreach_get("select", picked)
             state["region"] = picked[_source_data(obj)["keep"]] if picked.any() else None
@@ -3280,7 +3484,7 @@ class CURIOMESH_OT_guided_export_job(bpy.types.Operator):
         try:
             folder = jobpack.job_folder(self.directory, obj.name)
         except ValueError as exc:
-            self.report({"ERROR"}, str(exc))
+            self.report({"ERROR"}, tr(str(exc)))
             return {"CANCELLED"}
         target = auto_target(gs, len(src["faces"]))
         co, faces, mat, mirror, lines, paint, _note = _solve_inputs(gs, src, _guide_lines(context, gs, src), _painted(obj, gs, src))
@@ -3289,7 +3493,7 @@ class CURIOMESH_OT_guided_export_job(bpy.types.Operator):
             mirror=mirror, lines=lines, drop=None if paint is None else density_drop(paint, gs.density_strength), source=(len(src["faces"]), len(src["co"])),
         )
         state["message"] = f"Job written to {folder}. Copy the folder to the other computer and follow README.txt in it"
-        self.report({"INFO"}, state["message"])
+        self.report({"INFO"}, tr(state["message"]))
         return {"FINISHED"}
 
 
@@ -3317,7 +3521,7 @@ class CURIOMESH_OT_guided_import_result(bpy.types.Operator):
         try:
             res, report = jobpack.load_result(self.filepath, len(src["faces"]), len(src["co"]))
         except (ValueError, OSError, KeyError) as exc:
-            self.report({"ERROR"}, str(exc))
+            self.report({"ERROR"}, tr(str(exc)))
             return {"CANCELLED"}
         stop_work()
         state["source"] = obj.name
@@ -3342,7 +3546,9 @@ class CURIOMESH_OT_guided_stop_work(bpy.types.Operator):
     def execute(self, context):
         gs = _gs(context)
         work = state["work"]
-        if work is not None and isinstance(work["runner"], segments.PartJob) and state["auto_base"] is not None:
+        if sliced.JOB is not None:  # an Apply writing its UVs: it ends with what it has (sliced.SlicedOp)
+            sliced.JOB.stop()
+        elif work is not None and isinstance(work["runner"], segments.PartJob) and state["auto_base"] is not None:
             _show_base(context, state_source())
             state["message"] = "Stopped. The parts are as they were"
         elif work is not None and work["key"][1] == "BOOL" and state["auto_base"] is not None:
@@ -3370,11 +3576,11 @@ class CURIOMESH_OT_guided_add_shape(bpy.types.Operator):
     def execute(self, context):
         gs = _gs(context)
         source = state_source()
-        preview = bpy.data.objects.get(PREVIEW_NAME)
+        preview = preview_object()
         if self.kind == "SELECTED":
             picked = [o for o in context.selected_objects if o != source and _shape_poll(None, o)]
             if not picked:
-                self.report({"WARNING"}, "Select a box, lattice or closed mesh first (not the source mesh)")
+                self.report({"WARNING"}, tr("Select a box, lattice or closed mesh first (not the source mesh)"))
                 return {"CANCELLED"}
             for obj in picked:
                 item = gs.bool_shapes.add()
@@ -3395,6 +3601,7 @@ class CURIOMESH_OT_guided_add_shape(bpy.types.Operator):
                 bm.free()
                 shape = bpy.data.objects.new("CurioBool_Sphere", mesh)
                 shape.display_type = "WIRE"
+            shape[MADE_KEY] = True
             shape.scale = (size, size, size)
             if anchor is not None:
                 shape.location = anchor.matrix_world.translation
@@ -3423,11 +3630,7 @@ class CURIOMESH_OT_guided_remove_shape(bpy.types.Operator):
         obj = gs.bool_shapes[gs.bool_index].obj
         gs.bool_shapes.remove(gs.bool_index)
         gs.bool_index = max(0, min(gs.bool_index, len(gs.bool_shapes) - 1))
-        if obj is not None and obj.name.startswith("CurioBool_"):
-            data = obj.data
-            bpy.data.objects.remove(obj, do_unlink=True)
-            if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
-                bpy.data.meshes.remove(data)
+        _remove_made(obj)
         return {"FINISHED"}
 
 
@@ -3444,7 +3647,7 @@ class CURIOMESH_OT_guided_add_guide(bpy.types.Operator):
         have = {g.obj for g in gs.guide_curves}
         picked = [o for o in context.selected_objects if _guide_poll(None, o) and o not in have]
         if not picked:
-            self.report({"WARNING"}, "Select a curve, a Grease Pencil drawing or an edge-only mesh first")
+            self.report({"WARNING"}, tr("Select a curve, a Grease Pencil drawing or an edge-only mesh first"))
             return {"CANCELLED"}
         for obj in picked:
             item = gs.guide_curves.add()
@@ -3469,12 +3672,24 @@ class CURIOMESH_OT_guided_remove_guide(bpy.types.Operator):
         obj = gs.guide_curves[gs.guide_index].obj
         gs.guide_curves.remove(gs.guide_index)
         gs.guide_index = max(0, min(gs.guide_index, len(gs.guide_curves) - 1))
-        if obj is not None and obj.name.startswith(("CM_Guide", "CM_Loop", "CM_Bend")):
-            data = obj.data
-            bpy.data.objects.remove(obj, do_unlink=True)
-            if data is not None and data.users == 0 and isinstance(data, bpy.types.Curve):
-                bpy.data.curves.remove(data)
+        _remove_made(obj)
         return {"FINISHED"}
+
+
+MADE_KEY = "curiomesh_made"  # custom property on a box, sphere or curve this add-on made; only those are ever deleted
+
+
+def _remove_made(obj) -> None:
+    """Delete `obj` and its unused data, but only when the add-on made it (it carries MADE_KEY). Anything else is yours."""
+    if obj is None or not obj.get(MADE_KEY):
+        return
+    data = obj.data
+    bpy.data.objects.remove(obj, do_unlink=True)
+    if data is not None and data.users == 0:
+        if isinstance(data, bpy.types.Mesh):
+            bpy.data.meshes.remove(data)
+        elif isinstance(data, bpy.types.Curve):
+            bpy.data.curves.remove(data)
 
 
 def new_curve(context, source, kind: str, points, normals=None, name: str | None = None):
@@ -3493,6 +3708,7 @@ def new_curve(context, source, kind: str, points, normals=None, name: str | None
         w = matrix @ Vector(co)
         p.co = (w.x, w.y, w.z, 1.0)
     obj = bpy.data.objects.new(name, curve)
+    obj[MADE_KEY] = True
     obj.show_in_front = True
     (context.collection or context.scene.collection).objects.link(obj)
     return obj
@@ -3520,7 +3736,7 @@ class CURIOMESH_OT_guided_draw_guide(_SurfaceTool, bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def _status(self, context):
-        context.workspace.status_text_set("Draw " + {"GUIDE": "Guide", "LOOP": "Edge Loop", "BEND": "Deformation Line"}[self.kind] + "  Hold left mouse and drag over the mesh: one curve per stroke  Right click/Enter/Esc: done")
+        context.workspace.status_text_set(tr("Draw " + {"GUIDE": "Guide", "LOOP": "Edge Loop", "BEND": "Deformation Line"}[self.kind] + "  Hold left mouse and drag over the mesh: one curve per stroke  Right click/Enter/Esc: done"))
 
     def _make_curve(self, context):
         points = self.stroke
@@ -3531,12 +3747,7 @@ class CURIOMESH_OT_guided_draw_guide(_SurfaceTool, bpy.types.Operator):
         obj = new_curve(context, self.obj, self.kind, [co for co, _n in points], [n for _c, n in points])
         if self.replace and 0 <= gs.guide_index < len(gs.guide_curves):
             item = gs.guide_curves[gs.guide_index]
-            old = item.obj
-            if old is not None and old.name.startswith(("CM_Guide", "CM_Loop", "CM_Bend")):
-                data = old.data
-                bpy.data.objects.remove(old, do_unlink=True)
-                if data is not None and data.users == 0 and isinstance(data, bpy.types.Curve):
-                    bpy.data.curves.remove(data)
+            _remove_made(item.obj)
             item.obj = obj
             self.done = True
             return
@@ -3605,7 +3816,7 @@ class CURIOMESH_OT_guided_edit_guide(bpy.types.Operator):
 class CURIOMESH_OT_guided_paint_density(bpy.types.Operator):
     bl_idname = "curiomesh.guided_paint_density"
     bl_label = "Paint"
-    bl_description = "Go to Weight Paint on the mesh with a vertex group for the markers. Paint red where you want more (or fewer) quads, then leave Weight Paint (Tab) and press Start"
+    bl_description = "Go to Weight Paint on the mesh with a vertex group for the markers. Paint red where you want more (or fewer) quads, then leave Weight Paint (Tab) and press Start. Turns on unified weight in the tool settings and sets the brush weight to 1"
     bl_options = {"REGISTER", "UNDO"}
 
     less: bpy.props.BoolProperty(name="Less Detail", description="On: bigger quads there (Less Detail). Off: smaller quads there (More Detail)", default=False, options={"SKIP_SAVE"})
@@ -3613,8 +3824,8 @@ class CURIOMESH_OT_guided_paint_density(bpy.types.Operator):
     @classmethod
     def description(cls, context, properties):
         if properties.less:
-            return "Weight Paint the Less Detail group: red areas get bigger quads, so the faces go elsewhere. Leave Weight Paint (Tab) and press Start"
-        return "Weight Paint the More Detail group: red areas keep more, smaller quads at every Quad Size. Leave Weight Paint (Tab) and press Start"
+            return tip("Weight Paint the Less Detail group: red areas get bigger quads, so the faces go elsewhere. Leave Weight Paint (Tab) and press Start. Turns on unified weight in the tool settings and sets the brush weight to 1")
+        return tip("Weight Paint the More Detail group: red areas keep more, smaller quads at every Quad Size. Leave Weight Paint (Tab) and press Start. Turns on unified weight in the tool settings and sets the brush weight to 1")
 
     @classmethod
     def poll(cls, context):
@@ -3668,28 +3879,49 @@ class CURIOMESH_OT_guided_clear_density(bpy.types.Operator):
 class CURIOMESH_OT_guided_add_marker(bpy.types.Operator):
     bl_idname = "curiomesh.guided_add_marker"
     bl_label = "Add Detail Marker"
-    bl_description = "A marker ball at the 3D cursor. Scale it to change its reach"
+    bl_description = "Add a ball at the 3D cursor that asks for smaller quads inside it (or bigger ones, for Less Detail). Scale it to change how far it reaches"
     bl_options = {"REGISTER", "UNDO"}
 
     less: bpy.props.BoolProperty(name="Less Detail", description="On: bigger quads there (Less Detail). Off: smaller quads there (More Detail)", default=False, options={"SKIP_SAVE"})
 
+    strength: bpy.props.FloatProperty(name="Strength", description="How strongly this ball asks for smaller (or bigger) quads. 1 is the most; the Strength under Detail Markers scales every ball", default=1.0, min=0.05, max=1.0, subtype="FACTOR")
+    reach: bpy.props.FloatProperty(name="Reach", description="How far the ball reaches, as its radius. 0 uses a tenth of your mesh's size", default=0.0, min=0.0, soft_max=10.0, subtype="DISTANCE")
+    place: bpy.props.FloatVectorProperty(name="Place", description="Where the ball goes, when it was clicked on the mesh", subtype="TRANSLATION", options={"SKIP_SAVE", "HIDDEN"})
+    placed: bpy.props.BoolProperty(name="Placed", description="On: the ball goes to Place. Off: to the 3D cursor", default=False, options={"SKIP_SAVE", "HIDDEN"})
+
     @classmethod
     def description(cls, context, properties):
         if properties.less:
-            return "A Less Detail ball at the 3D cursor: bigger quads inside it, at every Quad Size. Scale it to change its reach"
-        return "A More Detail ball at the 3D cursor: more, smaller quads inside it, kept even at low face counts. Scale it to change its reach"
+            return tip("Click your mesh to place a ball that asks for bigger quads inside it; you see their size before keeping it. Drag the ring to change how far it reaches")
+        return tip("Click your mesh to place a ball that asks for smaller quads inside it; you see their size before keeping it. Drag the ring to change how far it reaches")
 
     @classmethod
     def poll(cls, context):
         return _source_mesh(context) is not None
 
+    def invoke(self, context, event):
+        from . import tidytools
+
+        return tidytools.marker_invoke(self, context, event)
+
+    def modal(self, context, event):
+        from . import tidytools
+
+        return tidytools.marker_modal(self, context, event)
+
+    def cancel(self, context):
+        from . import tidytools
+
+        tidytools.marker_finish(self, context)
+
     def execute(self, context):
         gs, obj = _gs(context), _source_mesh(context)
+        history.note(context, "search", "Detail Marker")  # its own Ctrl+Z step, which the search it starts fills in
         ball = bpy.data.objects.new("CM_LessDetail" if self.less else "CM_MoreDetail", None)
         ball.empty_display_type = "SPHERE"
-        ball.empty_display_size = 0.1 * max(obj.dimensions)
-        ball.location = context.scene.cursor.location
-        ball[MARKER_KEY] = -1.0 if self.less else 1.0
+        ball.empty_display_size = self.reach if self.reach > 0.0 else 0.1 * max(obj.dimensions)
+        ball.location = self.place if self.placed else context.scene.cursor.location
+        ball[MARKER_KEY] = -self.strength if self.less else self.strength
         ball.color = (0.2, 0.4, 1.0, 1.0) if self.less else (1.0, 0.2, 0.1, 1.0)
         context.scene.collection.objects.link(ball)
         gs.density_use = True
@@ -3698,14 +3930,14 @@ class CURIOMESH_OT_guided_add_marker(bpy.types.Operator):
 
 class CURIOMESH_UL_guided_guides(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        layout.label(text=item.obj.name if item.obj is not None else "(removed)", icon={"GUIDE": "CURVE_DATA", "LOOP": "MESH_CIRCLE", "BEND": "MOD_SIMPLEDEFORM"}[item.kind] if item.obj is not None else "ERROR")
+        layout.label(text=tr(item.obj.name if item.obj is not None else "(removed)"), icon={"GUIDE": "CURVE_DATA", "LOOP": "MESH_CIRCLE", "BEND": "MOD_SIMPLEDEFORM"}[item.kind] if item.obj is not None else "ERROR")
 
 
 class CURIOMESH_UL_guided_shapes(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
         row.prop(item, "operation", text="")
-        row.label(text=item.obj.name if item.obj is not None else "(removed)", icon="MESH_CUBE" if item.obj is not None else "ERROR")
+        row.label(text=tr(item.obj.name if item.obj is not None else "(removed)"), icon="MESH_CUBE" if item.obj is not None else "ERROR")
 
 
 # --------------------------------------------------------------------------- progress
@@ -3717,7 +3949,10 @@ def _clock(seconds: float) -> str:
 
 
 def progress_info(kind: str | None = None):
-    """(fraction 0 to 1, words) for the job running now, or None. kind: "AUTO", "BOOL", or None for either."""
+    """(fraction 0 to 1, words) for the job running now, or None. kind: "AUTO", "BOOL", or None for either (or an Apply
+    writing its UVs in slices)."""
+    if sliced.JOB is not None:
+        return None if kind else (sliced.JOB.fraction, sliced.JOB.stage)
     work = state["work"]
     if work is None or not work["runner"].busy:
         return None
@@ -3744,10 +3979,10 @@ def fold(layout, data, prop: str, text: str):
     """A fold-out section: a native panel on Blender 4.1+, a disclosure toggle before. Returns the body, or None when closed."""
     if hasattr(layout, "panel_prop"):
         header, body = layout.panel_prop(data, prop)
-        header.label(text=text)
+        header.label(text=tr(text))
         return body
     is_open = getattr(data, prop)
-    layout.prop(data, prop, text=text, icon="DOWNARROW_HLT" if is_open else "RIGHTARROW", emboss=False)
+    layout.prop(data, prop, text=tr(text), icon="DOWNARROW_HLT" if is_open else "RIGHTARROW", emboss=False)
     return layout.column() if is_open else None
 
 
@@ -3763,14 +3998,15 @@ def turbo_words(line: str) -> str:
 def draw_progress(layout, fraction: float, text: str) -> None:
     """A real progress bar on Blender 4.0 and later, a text bar before that."""
     fraction = min(max(float(fraction), 0.0), 1.0)
+    text = tr(text)
     if hasattr(layout, "progress"):
-        short = len(text) <= 30  # a bar can't wrap: a longer stage goes in full on the lines under it, not cut to "Laying rows of q..."
-        layout.progress(factor=fraction, type="BAR", text=text if short else f"{fraction * 100:.0f}%")
+        short = translations.text_width(text) <= 30  # a bar can't wrap: a longer stage goes in full on the lines under it, not cut to "Laying rows of q..."
+        layout.progress(factor=fraction, type="BAR", text=tr(text if short else f"{fraction * 100:.0f}%"))
         if not short:
             overlay.wrap_label(layout, text, width=36, limit=3)
     else:
         filled = int(round(fraction * 20))
-        layout.label(text=f"[{'#' * filled}{'-' * (20 - filled)}] {fraction * 100:.0f}%")
+        layout.label(text=tr(f"[{'#' * filled}{'-' * (20 - filled)}] {fraction * 100:.0f}%"))
         overlay.wrap_label(layout, text, width=36, limit=2)
 
 
@@ -3806,7 +4042,7 @@ class CURIOMESH_OT_multires_detail(bpy.types.Operator):
         source = next(o for o in context.selected_objects if o is not cage and o.type == "MESH")
         tree = multires.source_tree(source, cage.matrix_world.inverted() @ source.matrix_world)
         words = multires.add_to_result(context, cage, tree, _gs(context).multires_levels)
-        self.report({"WARNING"} if "failed" in words else {"INFO"}, f"{cage.name}{words}, read from {source.name}")
+        self.report({"WARNING"} if "failed" in words else {"INFO"}, tr(f"{cage.name}{words}, read from {source.name}"))
         return {"FINISHED"}
 
 
@@ -3842,7 +4078,7 @@ class CURIOMESH_OT_guided_auto_all(bpy.types.Operator):
 def _tag(layout, line: tuple[str, bool], suffix: str = "") -> None:
     """A one-line cost tag under an option: nothing when the option is cheap."""
     if line[0]:
-        layout.label(text=line[0] + suffix, icon="ERROR" if line[1] else "TIME")
+        layout.label(text=tr(line[0] + suffix), icon="ERROR" if line[1] else "TIME")
 
 
 def _bake_tag(layout, gs) -> None:
@@ -3937,9 +4173,14 @@ _draw_handles: list = []
 def _on_load_post(*_args):
     segments.seglive.add_handlers()  # Blender drops the add-on's other handlers when a file loads
     stop_work()
+    remove_preview()  # a preview saved with the file: nothing can apply it after a load
+    overlay.remove_saved_previews()  # the Live and Region ones too (only objects carrying the add-on's mark)
+    live.on_load()
+    region.on_load()
     ladder.cancel()
     segments.reset()
     flowedit.cancel()
+    faceloops.cancel()
     state.update(source="", sig=None, src=None, res=None, lock=None, spot=None, draw=None, draw_key=None, batches=None, message="", auto_base=None, curve_sig=None, region=None, found=[])
     for sc in bpy.data.scenes:
         gs = getattr(sc, "curiomesh_guided", None)
@@ -3948,7 +4189,7 @@ def _on_load_post(*_args):
 
 
 def register() -> None:
-    for cls in (*segments.PRE_CLASSES, *CLASSES, *segments.CLASSES, *ladder.CLASSES, *flowedit.classes()):
+    for cls in (*segments.PRE_CLASSES, *CLASSES, *segments.CLASSES, *ladder.CLASSES, *flowedit.classes(), *faceloops.CLASSES):
         bpy.utils.register_class(cls)
     bpy.types.Scene.curiomesh_guided = bpy.props.PointerProperty(type=CURIOMESH_PG_guided)
     bpy.types.Object.curiomesh_points = bpy.props.CollectionProperty(type=CURIOMESH_PG_guided_point)
@@ -3957,7 +4198,9 @@ def register() -> None:
     segments.register()
     organize.register()
     flowedit.register()
-    bpy.app.handlers.load_post.append(_on_load_post)
+    faceloops.register()
+    if _on_load_post not in bpy.app.handlers.load_post:  # registering twice must not run it twice
+        bpy.app.handlers.load_post.append(_on_load_post)
 
 
 def unregister() -> None:
@@ -3969,6 +4212,7 @@ def unregister() -> None:
     segments.unregister()
     organize.unregister()
     flowedit.unregister()
+    faceloops.unregister()
     if _on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load_post)
     for timer in (_poll, _auto_slice):
@@ -3982,8 +4226,15 @@ def unregister() -> None:
     except Exception:
         pass
     state.update(source="", sig=None, src=None, res=None, lock=None, spot=None, hover=None, message="")
+    try:  # its timer is gone: a scene left on would keep Start from starting it again after a re-enable
+        for sc in bpy.data.scenes:
+            gs = getattr(sc, "curiomesh_guided", None)
+            if gs is not None and gs.enabled:
+                gs["enabled"] = False
+    except AttributeError:  # Blender's data is not readable while it starts or quits
+        pass
     for owner, name in ((bpy.types.Scene, "curiomesh_guided"), (bpy.types.Object, "curiomesh_points"), (bpy.types.Object, "curiomesh_point_index")):
         if hasattr(owner, name):
             delattr(owner, name)
-    for cls in reversed((*segments.PRE_CLASSES, *CLASSES, *segments.CLASSES, *ladder.CLASSES, *flowedit.classes())):
+    for cls in reversed((*segments.PRE_CLASSES, *CLASSES, *segments.CLASSES, *ladder.CLASSES, *flowedit.classes(), *faceloops.CLASSES)):
         bpy.utils.unregister_class(cls)

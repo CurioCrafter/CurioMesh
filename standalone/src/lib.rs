@@ -29,6 +29,24 @@ pub mod pairing;
 pub mod qem;
 #[path = "../../native/src/topo.rs"]
 pub mod topo;
+#[path = "../../native/src/uvchart.rs"]
+pub mod uvchart;
+#[path = "../../native/src/uvflat.rs"]
+pub mod uvflat;
+#[path = "../../native/src/uvhide.rs"]
+pub mod uvhide;
+#[path = "../../native/src/uvpack.rs"]
+pub mod uvpack;
+#[path = "../../native/src/uvqem.rs"]
+pub mod uvqem;
+#[path = "../../native/src/uvscore.rs"]
+pub mod uvscore;
+#[path = "../../native/src/uvseam.rs"]
+pub mod uvseam;
+#[path = "../../native/src/uvsight.rs"]
+pub mod uvsight;
+#[path = "../../native/src/uvsnap.rs"]
+pub mod uvsnap;
 
 pub mod bake;
 pub mod batch;

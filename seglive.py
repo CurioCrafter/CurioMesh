@@ -27,6 +27,7 @@ from . import overlay, parallel
 from . import segments as view
 from .triadq import segment as S
 from .triadq import tasks
+from .translations import tr
 
 SIZE_GROUP = "CM_SegmentSize"
 PREVIEW_WAIT = 0.03  # quiet before a preview: a drag sends many changes a second
@@ -266,7 +267,7 @@ def _on_undo(*_args) -> None:
 class CURIOMESH_OT_seg_paint_size(bpy.types.Operator):
     bl_idname = "curiomesh.seg_paint_size"
     bl_label = "Paint Size"
-    bl_description = f"Go to Weight Paint on your mesh with the '{SIZE_GROUP}' group: red makes smaller segments there, blue larger ones. The colours follow each stroke. Tab back when done"
+    bl_description = f"Go to Weight Paint on your mesh with the '{SIZE_GROUP}' group: red makes smaller segments there, blue larger ones. The colours follow each stroke. Tab back when done. Turns on unified weight in the tool settings and sets the brush weight to 1"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -304,7 +305,7 @@ def draw(layout, source) -> None:
     count = view.seg.get("live_count") if view.seg.get("live") is not None else len(view.seg["parts"])
     busy = live["task"] is not None or live["preview"].asked is not None or live["keep"].asked is not None
     text = f"{count:,} parts" + (f"  ({live['ms']:.0f} ms)" if live["ms"] is not None and view.seg.get("live") is not None else "") + ("  ..." if busy else "")
-    col.label(text=text, icon="MESH_GRID")
+    col.label(text=tr(text), icon="MESH_GRID")
     col.prop(st, "detail", slider=True)
     col.prop(st, "largest", slider=True)
     col.prop(st, "smallest", slider=True)

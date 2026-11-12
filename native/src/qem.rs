@@ -19,6 +19,8 @@ const STEP_TURN: f64 = 0.5; // a face may turn at most 60 degrees in one collaps
 const SOURCE_TURN: f64 = 0.0; // nor ever end up more than 90 degrees from where it faced in the source
 const NEAREST_TURN: f64 = -0.5; // nor face more than 120 degrees from the source nearest its middle (triadq.checks.FACING)
 const FOLD: f64 = -0.866; // two faces around the new point more than 150 degrees apart fold over each other (triadq.checks.FOLD)
+const THIN_REACH: f64 = 0.03; // of the piece's size: a surface facing the other way this near makes a spot thin
+const THIN_DIRECTIONS: usize = 12; // ways the triangles of one cell face, kept to tell
 
 type Q = [f64; 10]; // the upper triangle of the symmetric 4x4 matrix, row by row
 
@@ -59,6 +61,108 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[derive(Default)]
+struct Mix(u64); // a small multiply-rotate hash for grid cells: the std one is many times slower on three integers
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.write_u64(n as u64);
+    }
+}
+
+type Cells = std::collections::HashMap<[i64; 3], Vec<u32>, std::hash::BuildHasherDefault<Mix>>;
+
+/// The live triangles by where they are, so a collapse can ask which ones its new triangles might pass through. A
+/// loose grid in levels: a triangle sits in one cell, at its lowest corner, of the level whose cells are at least as big
+/// as it, so it reaches at most into the next cell along each axis. Triangles grow as the piece shrinks and move up.
+struct Grid {
+    base: f64,
+    levels: Vec<Cells>,
+    home: Vec<(usize, [i64; 3])>,
+}
+
+impl Grid {
+    const NOWHERE: usize = usize::MAX;
+
+    fn insert(&mut self, t: u32, low: [f64; 3], high: [f64; 3]) {
+        let extent = (0..3).map(|k| high[k] - low[k]).fold(0.0, f64::max);
+        let (mut level, mut size) = (0, self.base);
+        while size < extent && level < 60 {
+            size *= 2.0;
+            level += 1;
+        }
+        let key = [(low[0] / size).floor() as i64, (low[1] / size).floor() as i64, (low[2] / size).floor() as i64];
+        while self.levels.len() <= level {
+            self.levels.push(Cells::default());
+        }
+        self.levels[level].entry(key).or_default().push(t);
+        self.home[t as usize] = (level, key);
+    }
+
+    fn remove(&mut self, t: u32) {
+        let (level, key) = self.home[t as usize];
+        if level == Self::NOWHERE {
+            return;
+        }
+        let cells = &mut self.levels[level];
+        if let Some(cell) = cells.get_mut(&key) {
+            if let Some(at) = cell.iter().position(|&x| x == t) {
+                cell.swap_remove(at);
+            }
+            if cell.is_empty() {
+                cells.remove(&key);
+            }
+        }
+        self.home[t as usize] = (Self::NOWHERE, key);
+    }
+
+    /// Calls `each` with every triangle that may reach into this box.
+    fn visit(&self, low: [f64; 3], high: [f64; 3], mut each: impl FnMut(u32)) {
+        let mut size = self.base;
+        for cells in &self.levels {
+            if !cells.is_empty() {
+                let from = [(low[0] / size).floor() as i64 - 1, (low[1] / size).floor() as i64 - 1, (low[2] / size).floor() as i64 - 1];
+                let to = [(high[0] / size).floor() as i64, (high[1] / size).floor() as i64, (high[2] / size).floor() as i64];
+                let span = (0..3).map(|k| (to[k] - from[k] + 1) as f64).product::<f64>();
+                if span > cells.len() as f64 {
+                    for (key, cell) in cells {
+                        if (0..3).all(|k| from[k] <= key[k] && key[k] <= to[k]) {
+                            cell.iter().for_each(|&t| each(t));
+                        }
+                    }
+                } else {
+                    for x in from[0]..=to[0] {
+                        for y in from[1]..=to[1] {
+                            for z in from[2]..=to[2] {
+                                if let Some(cell) = cells.get(&[x, y, z]) {
+                                    cell.iter().for_each(|&t| each(t));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            size *= 2.0;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +206,7 @@ pub struct Run {
     tris: Vec<u32>,
     collapses: Vec<Collapse>,
     faces: u32,
+    seams: Option<crate::uvqem::Seams>,
 }
 
 struct State {
@@ -120,10 +225,17 @@ struct State {
     scale: f64,
     mark: Vec<u32>, // scratch: neighbour marks by generation
     generation: u32,
+    grid: Grid,          // the live triangles by place, for the crossing test
+    tri_mark: Vec<u32>,  // scratch: the triangles a collapse changes, by generation
+    thin: Vec<bool>,     // near a surface facing the other way: only here can a collapse push through the piece
+    seams: Option<crate::uvqem::Seams>, // UV seams to keep (None: none given, the run is exactly as before)
 }
 
 impl State {
     fn target(&self, a: u32, b: u32, way: u8) -> Option<[f64; 3]> {
+        if self.seams.as_ref().is_some_and(|m| !m.way_ok(a, b, way)) {
+            return None;
+        }
         let (pa, pb) = (self.p[a as usize], self.p[b as usize]);
         let middle = || [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5];
         if self.locked[a as usize] {
@@ -263,9 +375,104 @@ impl State {
         })
     }
 
+    fn bounds(corners: &[[f64; 3]; 3]) -> ([f64; 3], [f64; 3]) {
+        let mut low = corners[0];
+        let mut high = corners[0];
+        for c in &corners[1..] {
+            for k in 0..3 {
+                low[k] = low[k].min(c[k]);
+                high[k] = high[k].max(c[k]);
+            }
+        }
+        (low, high)
+    }
+
+    fn corners(&self, t: u32) -> [[f64; 3]; 3] {
+        let tri = self.tris[t as usize];
+        [self.p[tri[0] as usize], self.p[tri[1] as usize], self.p[tri[2] as usize]]
+    }
+
+    /// How many of the `near` triangles (with their corners in single precision and boxes) this one passes through,
+    /// leaving out those sharing a corner with it.
+    fn crossings(&self, corners: &[[f64; 3]; 3], ends: [u32; 2], near: &[(u32, [[f32; 3]; 3], [f64; 3], [f64; 3])]) -> usize {
+        let (low, high) = Self::bounds(corners);
+        let small = corners.map(|c| c.map(|x| x as f32));
+        near.iter()
+            .filter(|(t, other, o_low, o_high)| {
+                let tri = self.tris[*t as usize];
+                (0..3).all(|k| low[k] <= o_high[k] && o_low[k] <= high[k]) && !tri.contains(&ends[0]) && !tri.contains(&ends[1]) && crate::near::triangles_cross(&small, other)
+            })
+            .count()
+    }
+
+    /// The triangles around a and b, with a moved to `at` (or left, for None), as (corners, far ends), and the box round them.
+    fn fan(&self, a: u32, b: u32, at: Option<[f64; 3]>) -> (Vec<([[f64; 3]; 3], [u32; 2])>, [f64; 3], [f64; 3]) {
+        let mut out = Vec::with_capacity(self.around[a as usize].len() + self.around[b as usize].len());
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for (v, other) in [(a, b), (b, a)] {
+            for &t in &self.around[v as usize] {
+                let tri = self.tris[t as usize];
+                if tri.contains(&other) && (at.is_some() || v == b) {
+                    continue; // moved, it goes away; left, it counts once
+                }
+                let k = tri.iter().position(|&x| x == v).unwrap();
+                let mut corners = self.corners(t);
+                if let Some(p) = at {
+                    corners[k] = p;
+                }
+                let (l, h) = Self::bounds(&corners);
+                for c in 0..3 {
+                    low[c] = low[c].min(l[c]);
+                    high[c] = high[c].max(h[c]);
+                }
+                out.push((corners, [tri[(k + 1) % 3], tri[(k + 2) % 3]]));
+            }
+        }
+        (out, low, high)
+    }
+
+    /// Would moving these two to `at` make more crossings with the rest of the piece than their triangles have now? QEM
+    /// alone collapses a thin ring or flange right through the tube it sits on, and the repair later spends its whole
+    /// time limit on those spots (the crane's ringed posts, the drill press flange).
+    fn crosses(&mut self, a: u32, b: u32, at: [f64; 3]) -> bool {
+        self.generation += 1;
+        let now = self.generation;
+        for v in [a, b] {
+            for &t in &self.around[v as usize] {
+                self.tri_mark[t as usize] = now;
+            }
+        }
+        let count = |s: &Self, fan: &[([[f64; 3]; 3], [u32; 2])], low: [f64; 3], high: [f64; 3]| -> usize {
+            let mut near = Vec::new();
+            s.grid.visit(low, high, |t| {
+                if s.tri_mark[t as usize] != now {
+                    let corners = s.corners(t);
+                    let (l, h) = Self::bounds(&corners);
+                    near.push((t, corners.map(|c| c.map(|x| x as f32)), l, h));
+                }
+            });
+            if near.is_empty() {
+                return 0;
+            }
+            fan.iter().map(|(corners, ends)| s.crossings(corners, *ends, &near)).sum()
+        };
+        let (moved, low, high) = self.fan(a, b, Some(at));
+        let after = count(self, &moved, low, high);
+        if after == 0 {
+            return false;
+        }
+        let (left, low, high) = self.fan(a, b, None); // only asked when needed: most collapses cross nothing
+        after > count(self, &left, low, high)
+    }
+
     fn apply(&mut self, a: u32, b: u32, at: [f64; 3], collapses: &mut Vec<Collapse>, alive: &mut u32, shared: usize) {
         let (au, bu) = (a as usize, b as usize);
         let held = self.locked[au]; // a locked vertex stays exactly where it was, to the last digit: chunks join on them
+        for v in [au, bu] {
+            for &t in &self.around[v] {
+                self.grid.remove(t);
+            }
+        }
         let moved = std::mem::take(&mut self.around[bu]);
         let mut gone: [u32; 2] = [u32::MAX; 2];
         let mut count = 0;
@@ -298,10 +505,16 @@ impl State {
         q_add(&mut self.q[au], &qb);
         self.p[au] = at;
         self.border[au] |= self.border[bu];
+        self.thin[au] |= self.thin[bu];
         self.locked[au] |= self.locked[bu];
         self.dead[bu] = true;
         self.stamp[au] += 1;
         self.stamp[bu] += 1;
+        for i in 0..self.around[au].len() {
+            let t = self.around[au][i];
+            let (low, high) = Self::bounds(&self.corners(t));
+            self.grid.insert(t, low, high);
+        }
         collapses.push(Collapse {
             keep: a,
             drop: b,
@@ -337,8 +550,77 @@ impl State {
     }
 }
 
+/// Vertices with a surface facing the other way within THIN_REACH of the piece's size: thin rods, rings, flanges and
+/// plates, and parts close to each other. Elsewhere a collapse can't reach through the piece, so the crossing test is
+/// skipped there; on a big smooth scan that is nearly everywhere. Each cell keeps a few directions its triangles face.
+fn thin_vertices(p: &[[f64; 3]], tris: &[[u32; 3]]) -> Vec<bool> {
+    let mut cells: std::collections::HashMap<[i64; 3], Vec<[f64; 3]>, std::hash::BuildHasherDefault<Mix>> = Default::default();
+    let mut placed: Vec<Option<([i64; 3], [f64; 3])>> = Vec::with_capacity(tris.len());
+    for t in tris {
+        let (a, b, c) = (p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        let l = dot(n, n).sqrt();
+        if l <= 0.0 {
+            placed.push(None);
+            continue;
+        }
+        let n = [n[0] / l, n[1] / l, n[2] / l];
+        let key = [0, 1, 2].map(|k| (((a[k] + b[k] + c[k]) / 3.0) / THIN_REACH).floor() as i64);
+        let row = cells.entry(key).or_default();
+        if row.len() < THIN_DIRECTIONS && !row.iter().any(|&m| dot(m, n) > 0.9) {
+            row.push(n);
+        }
+        placed.push(Some((key, n)));
+    }
+    let mut thin = vec![false; p.len()];
+    for (t, at) in tris.iter().zip(&placed) {
+        let Some((key, n)) = at else { continue };
+        let mut found = false;
+        'look: for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    if let Some(row) = cells.get(&[key[0] + x, key[1] + y, key[2] + z]) {
+                        if row.iter().any(|&m| dot(m, *n) < -0.5) {
+                            found = true;
+                            break 'look;
+                        }
+                    }
+                }
+            }
+        }
+        if found {
+            for &v in t {
+                thin[v as usize] = true;
+            }
+        }
+    }
+    thin
+}
+
+/// The heavy plane through edge x-y square to triangle t (Decimate's border constraint).
+fn edge_plane(s: &mut State, x: usize, y: usize, t: u32) {
+    let tri = s.tris[t as usize];
+    let (pa, pb, pc) = (s.p[tri[0] as usize], s.p[tri[1] as usize], s.p[tri[2] as usize]);
+    let normal = cross(sub(pb, pa), sub(pc, pa));
+    let along = sub(s.p[y], s.p[x]);
+    let side = cross(along, normal);
+    let length = dot(side, side).sqrt();
+    if length > 0.0 {
+        let unit = [side[0] / length, side[1] / length, side[2] / length];
+        let plane = q_plane(unit, -dot(unit, s.p[x]), BORDER_WEIGHT * dot(along, along));
+        q_add(&mut s.q[x], &plane);
+        q_add(&mut s.q[y], &plane);
+    }
+}
+
 /// Run everything down to `least` triangles. `locked` vertices (may be empty) never move or go.
 pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
+    run_seams(points, tris, locked, &[], None, crate::uvqem::SEAM_PX, least)
+}
+
+/// `run` keeping UV seams (`seam_pairs`, 2 vertex ids per edge; `seam_uv` K1's runs for the UV-side check, within
+/// `seam_px`): the rules live in `uvqem`. With no seams it is `run`, bit for bit.
+pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u32], seam_uv: Option<&crate::uvseam::SeamUv>, seam_px: f64, least: u32) -> Run {
     let watch = crate::near::Watch::now(); // from the moment the call starts
     let nv = points.len() / 3;
     let nf = tris.len() / 3;
@@ -374,7 +656,19 @@ pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
         scale: 1.0,
         mark: vec![0; nv],
         generation: 0,
+        grid: Grid { base: 1.0, levels: Vec::new(), home: vec![(Grid::NOWHERE, [0; 3]); nf] },
+        tri_mark: vec![0; nf],
+        thin: Vec::new(),
+        seams: crate::uvqem::Seams::new(points, seam_pairs, seam_uv, seam_px),
     };
+    // Cells about as big as the piece's triangles are at the start.
+    let edge: f64 = s.tris.iter().map(|t| dot(sub(s.p[t[1] as usize], s.p[t[0] as usize]), sub(s.p[t[1] as usize], s.p[t[0] as usize])).sqrt()).sum::<f64>() / nf.max(1) as f64;
+    s.grid.base = edge.max(1e-9);
+    for t in 0..nf as u32 {
+        let (low, high) = State::bounds(&s.corners(t));
+        s.grid.insert(t, low, high);
+    }
+    s.thin = thin_vertices(&s.p, &s.tris);
     s.facing = s
         .tris
         .iter()
@@ -414,18 +708,11 @@ pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
             1 => {
                 s.border[x] = true;
                 s.border[y] = true;
-                let tri = s.tris[edges[i].2 as usize];
-                let (pa, pb, pc) = (s.p[tri[0] as usize], s.p[tri[1] as usize], s.p[tri[2] as usize]);
-                let normal = cross(sub(pb, pa), sub(pc, pa));
-                let along = sub(s.p[y], s.p[x]);
-                let side = cross(along, normal);
-                let length = dot(side, side).sqrt();
-                if length > 0.0 {
-                    let unit = [side[0] / length, side[1] / length, side[2] / length];
-                    let plane = q_plane(unit, -dot(unit, s.p[x]), BORDER_WEIGHT * dot(along, along));
-                    q_add(&mut s.q[x], &plane);
-                    q_add(&mut s.q[y], &plane);
-                }
+                edge_plane(&mut s, x, y, edges[i].2);
+            }
+            2 if s.seams.as_ref().is_some_and(|m| m.is_edge(x as u32, y as u32)) => {
+                edge_plane(&mut s, x, y, edges[i].2); // a UV seam holds its 3D line like a border, from both sides
+                edge_plane(&mut s, x, y, edges[i + 1].2);
             }
             2 => {}
             _ => {
@@ -434,6 +721,9 @@ pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
             }
         }
         i = j;
+    }
+    if let Some(m) = &s.seams {
+        m.lock(&mut s.locked, &s.border);
     }
     let mut start = Vec::with_capacity(edges.len() / 2);
     let mut i = 0;
@@ -469,7 +759,7 @@ pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
         let Some(at) = s.target(a, b, entry.way) else {
             continue;
         };
-        if s.flips(a, b, at) {
+        if s.seams.as_ref().is_some_and(|m| !m.uv_ok(a, b, entry.way)) || s.flips(a, b, at) || ((s.thin[a as usize] || s.thin[b as usize]) && s.crosses(a, b, at)) {
             match s.entry(a, b, entry.way + 1) {
                 Some(next) if entry.way < 3 => s.heap.push(next),
                 _ => {
@@ -478,15 +768,22 @@ pub fn run(points: &[f64], tris: &[u32], locked: &[bool], least: u32) -> Run {
             }
             continue;
         }
-        // Stay on the kept end when it is locked.
-        let (keep, gone) = if s.locked[b as usize] { (b, a) } else { (a, b) };
+        // Stay on the kept end when it is locked (with seams, also when it is the end whose place is taken).
+        let (keep, gone) = if s.locked[b as usize] || (entry.way == 3 && s.seams.is_some()) { (b, a) } else { (a, b) };
         s.apply(keep, gone, at, &mut collapses, &mut alive, shared);
+        if let Some(m) = &mut s.seams {
+            m.collapse(keep, gone);
+            if entry.way >= 2 {
+                collapses.last_mut().unwrap().at = [f64::NAN; 3]; // half-edge: the kept point stays exactly, UVs and all
+            }
+        }
     }
     Run {
         points: points.to_vec(),
         tris: tris.to_vec(),
         collapses,
         faces: nf as u32,
+        seams: s.seams,
     }
     .with_span(low, span)
 }
@@ -505,6 +802,12 @@ impl Run {
 
     /// The first collapses that bring the piece down to `wanted` triangles: (points, triangles, the source triangle each is).
     pub fn level(&self, wanted: u32) -> (Vec<f64>, Vec<i64>, Vec<i64>) {
+        let (points, tris, owner, _) = self.level_seams(wanted);
+        (points, tris, owner)
+    }
+
+    /// `level`, plus the seam edges left (pairs of its point ids; empty without seams).
+    pub fn level_seams(&self, wanted: u32) -> (Vec<f64>, Vec<i64>, Vec<i64>, Vec<i64>) {
         let nv = self.points.len() / 3;
         let mut parent: Vec<u32> = (0..nv as u32).collect();
         let mut points = self.points.clone();
@@ -551,6 +854,64 @@ impl Run {
         for v in &mut flat {
             *v = number[*v as usize];
         }
-        (out, flat, owner)
+        let seams = self.seams.as_ref().map_or_else(Vec::new, |m| m.reduced(|v| number[root(&mut parent, v) as usize]));
+        (out, flat, owner, seams)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A bumpy 24x24 grid with a second sheet close under part of it (so the thin-spot rules run too).
+    fn bumpy() -> (Vec<f64>, Vec<u32>) {
+        let n = 24u32;
+        let mut points = Vec::new();
+        let mut tris = Vec::new();
+        for sheet in 0..2u32 {
+            let base = (points.len() / 3) as u32;
+            for j in 0..=n {
+                for i in 0..=n {
+                    let (x, y) = (i as f64 / n as f64, j as f64 / n as f64);
+                    let z = 0.05 * (7.0 * x).sin() * (5.0 * y).cos() + 0.003 * ((i * 7 + j * 13) % 5) as f64;
+                    points.extend_from_slice(&if sheet == 0 { [x, y, z] } else { [x * 0.5 + 0.25, y * 0.5 + 0.25, z * 0.2 - 0.02] });
+                }
+            }
+            for j in 0..n {
+                for i in 0..n {
+                    let v = base + j * (n + 1) + i;
+                    let (a, b, c, d) = (v, v + 1, v + n + 2, v + n + 1);
+                    if sheet == 0 { tris.extend_from_slice(&[a, b, c, a, c, d]) } else { tris.extend_from_slice(&[a, c, b, a, d, c]) }
+                }
+            }
+        }
+        (points, tris)
+    }
+
+    /// FNV-1a over every collapse and the 10 % level.
+    fn fingerprint(run: &super::Run) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut eat = |x: u64| h = (h ^ x).wrapping_mul(0x100000001b3);
+        for c in &run.collapses {
+            eat(c.keep as u64);
+            eat(c.drop as u64);
+            c.at.iter().for_each(|x| eat(x.to_bits()));
+            eat(c.faces_left as u64);
+        }
+        let (p, t, o) = run.level(run.faces / 10);
+        p.iter().for_each(|x| eat(x.to_bits()));
+        t.iter().chain(&o).for_each(|&x| eat(x as u64));
+        h
+    }
+
+    const GOLDEN: u64 = 0x13d0_2a2b_d9a8_55e1; // this branch's copy (main); measured on the code before K2
+
+    /// Golden: the reduction as it was before UV seams came in (K2), bit for bit; `run_seams` with no seams is `run`.
+    #[test]
+    fn golden_without_seams() {
+        let (points, tris) = bumpy();
+        let run = super::run(&points, &tris, &[], 4);
+        assert_eq!(fingerprint(&run), GOLDEN);
+        let again = super::run_seams(&points, &tris, &[], &[], None, 0.5, 4);
+        assert_eq!(fingerprint(&again), GOLDEN);
+    }
+}
+

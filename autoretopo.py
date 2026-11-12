@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import atexit
 import dataclasses
-from itertools import chain
+from itertools import chain, count as counting
 import math
 import os
 import shutil
@@ -34,7 +34,7 @@ from mathutils.kdtree import KDTree
 from .triadq import tasks
 from .triadq import bakescore, cases, checks, detail, hardsurf, issues, parts, patch, patterns, redo, repair, special, views
 from .triadq.chords import ChordReducer, PictureJudge
-from .triadq.budget import Level, allocate, allocate_to_faces, best_levels, hottest, next_ask, vertex_heat
+from .triadq.budget import Level, allocate, allocate_to_faces, best_levels, hottest, next_ask, run_steps, vertex_heat, vertex_heat_steps
 from .triadq.fit import fit_vertices, vertex_parts
 from .triadq.flatquad import FlatQuadOptions, _close_pieces, _face_frames, flat_quad_remesh, flatten_regions, pair_and_close
 from .triadq.flow import faces_that_gain, seek_features, snap_new_vertices, snap_rows, split_faces, unfold
@@ -45,7 +45,8 @@ from .triadq.fieldmesh import MOST_TARGET, field_quads, is_clean
 from .triadq.smoothgrid import GridOptions, GridReport, crease_areas, grid_areas, smooth_areas
 from . import guides, hardware, loops, parallel, symmetry, turbo
 from .triadq.types import Cancelled, FlatFaces, MeshData
-from .triadq.uvs import simplify_borders
+from .triadq.uvs import simplify_borders_steps
+from .triadq import uvauto  # main-only: uv
 
 VIEW_PIXELS = 2048  # the whole object's size in the camera's pixels: sets the smallest detail that counts
 MAX_PIXELS = 192  # a side of one picture, so one huge piece can't take minutes per look
@@ -141,7 +142,8 @@ UNTANGLE_SECONDS = 60.0  # safety net only: turning folded faces back ends after
 REPAIR_SECONDS = 30.0  # time for clearing crossings per run; what's left is selected on Apply (the crane spent 215 s for 71 spots)
 REPAIR_GROWTH = 1.03  # a repair may not add more than this share of faces to the whole result
 REDO_SECONDS = 60.0  # Redo Rough Spots: time per run; the spots not reached stay as they are
-REDO_ROUNDS = 2  # the second round goes back to spots still rough, in a region one ring wider
+REDO_ROUNDS = 2  # rounds that always run; after them a round runs only while the round before cut the bad faces (each one ring wider)
+AUTOFIX_SECONDS = 180.0  # Auto Fix after Start: time for all its passes; when it runs out it says so and offers Keep going
 REDO_SPOTS = 200  # spots looked at per round, worst first
 REDO_RINGS = 2  # faces round a spot taken into its region, in rings of neighbours
 REDO_MOST_FACES = 600  # a region never gets bigger than this
@@ -149,7 +151,24 @@ REDO_SHARES = (0.5, 1.0, 0.25)  # per region: how far its inner corners are put 
 if os.environ.get("CURIOMESH_NO_TIME_LIMITS", "").strip().lower() in {"1", "true", "on", "yes"}:
     # The limits above end work by the clock, so a slower or busier computer stops at another point and the result differs a little.
     # Set this to run to the end instead: the same model and settings then give the same result every time.
-    FIELD_SECONDS = CHORDS_SECONDS = UNTANGLE_SECONDS = REPAIR_SECONDS = REDO_SECONDS = float("inf")
+    FIELD_SECONDS = CHORDS_SECONDS = UNTANGLE_SECONDS = REPAIR_SECONDS = REDO_SECONDS = AUTOFIX_SECONDS = float("inf")
+TIME_NAMES = ("FIELD_SECONDS", "CHORDS_SECONDS", "UNTANGLE_SECONDS", "REPAIR_SECONDS", "REDO_SECONDS", "AUTOFIX_SECONDS")
+TIME_BASE = {name: globals()[name] for name in TIME_NAMES}
+TIME_SCALES = {"NORMAL": 1.0, "LONGER": 4.0, "NONE": float("inf")}  # the panel's Time Limits
+_time_kind = "NORMAL"
+
+
+def set_time_limits(kind: str) -> None:
+    """The panel's Time Limits: each time budget above times 1, 4 or without end. Only a change is applied, so a script
+    that set a budget itself keeps it while the panel stays on Normal."""
+    global _time_kind
+    if kind == _time_kind or kind not in TIME_SCALES:
+        return
+    _time_kind = kind
+    for name, seconds in TIME_BASE.items():
+        globals()[name] = seconds * TIME_SCALES[kind]
+
+
 SOURCE_BACK = 3000  # faces: only a part this small is put back as the source's own faces; a bigger one is left and selected
 INLINE = ("QUADRIFLOW", "GRID", "FLOW")  # methods that must run on the main thread
 STEP = 0.8  # each size made in steps is this share of the size before it
@@ -417,14 +436,21 @@ DENSITY_STEPS = 24  # painted weights are rounded to this many levels, so a vert
 
 
 def _decimate(context, points, polys, kinds, ratio, drop=None, keep=None) -> tuple[np.ndarray, list[tuple[int, ...]], list[str]]:
-    """Reduce to `ratio`. `drop` is the painted density per vertex; vertices in the mask `keep` are locked, as are UV borders."""
+    """`_decimate_steps` in one go."""
+    return run_steps(_decimate_steps(context, points, polys, kinds, ratio, drop, keep))
+
+
+def _decimate_steps(context, points, polys, kinds, ratio, drop=None, keep=None):
+    """Generator: reduce to `ratio`. `drop` is the painted density per vertex; vertices in the mask `keep` are locked, as are UV borders.
+    Straightening the UV borders yields as it goes; Blender's own Decimate is one call."""
+    context = bpy.context  # read at slice time: the operator's context a job was made with does not outlive the operator
 
     free = None if keep is None else np.flatnonzero(~keep)
     if len(set(kinds)) > 1:  # borders stay where they are, so no face ends up across two UV islands
         triangles = sum(len(p) - 2 for p in polys)
         wanted = max(ratio * triangles, 1.0)
         triangle = float(_face_areas(points, polys).sum()) / wanted
-        points, polys, kinds, unbound, used = simplify_borders(points, polys, kinds, BORDER_TOLERANCE * math.sqrt(triangle), () if keep is None else np.flatnonzero(keep).tolist())
+        points, polys, kinds, unbound, used = yield from simplify_borders_steps(points, polys, kinds, BORDER_TOLERANCE * math.sqrt(triangle), () if keep is None else np.flatnonzero(keep).tolist())
         drop = None if drop is None else drop[used]
         unbound = np.asarray(unbound, dtype=np.int64)
         free = unbound if keep is None else np.intersect1d(unbound, np.flatnonzero(~keep[used]))
@@ -691,6 +717,7 @@ class AutoJob:
         self.parallel = bool(parallel)  # measure parts in helper processes when the job and the computer suit it (parallel.py)
         self.threaded = False  # every slow Python step on a worker thread, however small the job (the size ladder runs while you work)
         self._pool = None
+        self._helper_note = ""
         self._copy_plan: dict | None = None  # with helpers: part -> (the part it copies, how to move onto it) or None, found ahead of time
         self._plan_reps: list = []
         self._plan_kinds: dict[int, str] = {}
@@ -800,6 +827,7 @@ class AutoJob:
         self.looks = 0  # sizes of pieces the camera looked at
         self.part_cases: dict[int, tuple] = {}  # piece -> (case, sizes skipped, sizes looked at), for `explain_piece`
         self.table = cases.load_table() if USE_CASES else None
+        self.uv = uvauto.attach(self)  # main-only: uv
         self._search = self._run_rows() if style == "ROWS" else self._run()
 
     def seconds_left(self) -> float | None:
@@ -892,7 +920,7 @@ class AutoJob:
 
                 out = yield from self._background(level)
         if out is None:
-            out = _decimate(self.context, points, polys, kinds, ratio, drop, keep)
+            out = yield from _decimate_steps(self.context, points, polys, kinds, ratio, drop, keep)
         self.timings["decimate"] = self.timings.get("decimate", 0.0) + time.perf_counter() - started
         return out
 
@@ -1177,7 +1205,11 @@ class AutoJob:
                 # Density where the camera saw it go wrong: hold those spots while the rest goes further, then let go.
                 for k in () if painted else (upper - 1, upper, len(levels) - 1):
                     yield
-                    keep = yield from self._off(lambda: hottest(vertex_heat(points, spots[k], 3.0 * pixel), LOCKED_SHARE * levels[k].faces / 2.0))
+                    if len(self.faces) < OFF_MAIN_FROM and not self.threaded:  # in steps here; a big job does it on its worker thread
+                        heat = yield from vertex_heat_steps(points, spots[k], 3.0 * pixel)
+                    else:
+                        heat = yield from self._off(lambda: vertex_heat(points, spots[k], 3.0 * pixel))
+                    keep = hottest(heat, LOCKED_SHARE * levels[k].faces / 2.0)
                     held = yield from self._reduced(points, polys, kinds, HELD_SIZE * levels[k].faces / triangles, keep=keep if lock is None else keep | lock, one_off=True)
                     border = None if lock is None else (yield from self._off(lambda: _same_points(held[0], points[lock])))  # a region's border never moved
                     reduced = yield from self._reduced(held[0], held[1], held[2], levels[k].faces / max(len(held[1]), 1), keep=border, one_off=True)
@@ -1247,7 +1279,7 @@ class AutoJob:
         setup = yield from self._off(lambda: parallel.setup_of(self))
         self._pool = parallel.Pool(command, count, setup, env)
         self._copy_plan = {}
-        self.notes.append(f"Parts were measured {count} at a time, in helper processes")
+        self._helper_note = f"Parts were measured {count} at a time, in helper processes"  # noted once a helper's result is in
 
     def _close_pool(self) -> None:
         if self._pool is not None:
@@ -1309,6 +1341,9 @@ class AutoJob:
                 return None
             result = pool.take(task)
             if result is not None:
+                if self._helper_note:
+                    self.notes.append(self._helper_note)
+                    self._helper_note = ""
                 return result
             ahead = sum(float(self._done_share[k + 1] - self._done_share[k]) for k in pool.ready if isinstance(k, int))
             self.fraction = MEASURE_SHARE * min(float(self._done_share[index]) + ahead, 1.0)
@@ -1613,6 +1648,7 @@ class AutoJob:
                     coarse = smooth_grids(self.co, self.faces, co, faces, kinds, self._labels, grid)[0]
                 if flat is not None and len(coarse.faces) <= EVEN_FLAT_UP_TO:
                     coarse = flatten_regions(coarse, flat)[0]
+            self.guide_edges = uvauto.remap(self, coarse)  # main-only: uv
             if self.style == "BALANCED" and method == "AUTO" and self.output_kind == "QUADS":  # quads split only where that gains shape
                 self._paired = self._balanced(coarse)
                 self.timings["pairing"] = self.timings.get("pairing", 0.0) + time.perf_counter() - started
@@ -2027,6 +2063,12 @@ class AutoJob:
             return same
         return moved, kept, seen, now, count
 
+    def _serious(self, points, faces, after):
+        """Generator: per face, turned inward, folded over or crossing (the Issue Finder's serious kinds). Kept for reuse."""
+        found = yield from self._background(lambda: checks.defects(points, faces, self.co, self.faces, pairs=after.pairs))
+        self._defects = (points, faces, found)
+        return found.inward | found.folded_over | found.crossing
+
     def _affordable(self, bad: list[int], start_faces: int) -> list[int]:
         """As many of these parts as can go one size up inside REPAIR_GROWTH, so one big part does not stop the small ones."""
         room = (REPAIR_GROWTH - 1.0) * start_faces
@@ -2042,7 +2084,6 @@ class AutoJob:
     def _check(self, points, faces, mats, piece, view):
         """Generator: measure the result against the source, repair the parts that got new problems, say what happened."""
         began = time.perf_counter()
-        self._repair_until = began + REPAIR_SECONDS
         self.stage = "Checking for broken topology"
         yield
         if self._src_check is None:
@@ -2055,13 +2096,21 @@ class AutoJob:
         after = yield from self._inspected(points, faces, piece)
         keys = ("nm_edges", "nm_verts", "flipped", "dups", "holes", "selfx", "folded")
         first = {k: getattr(after, k) for k in keys}
+        self._repair_until = time.perf_counter() + REPAIR_SECONDS  # from here: checking the source first must not use it up
         start_faces = len(faces)
         points, faces, view, after, _turned = yield from self._untangle(points, faces, piece, view, after)
-        points, faces, mats, piece, view, after, fixed = yield from self._fix_locally(points, faces, mats, piece, view, after)
+        # Parts one size up first, then the crossings left filled spot by spot. A size up costs a pairing and a look, a
+        # filled spot about a second, and the fills used to eat the whole time before any part was remade: the chess
+        # knight's crossings took 30 s of fills and stayed, one size up cleared them. Parts still turned inward or
+        # folded over after untangling go too: their size is too coarse for how thin they are.
+        fixed, stuck, serious = 0, set(), None
         for attempt in range(0 if self.chunks else FIX_TRIES):  # a cut piece's parts are one surface: they can't be remade alone
             spots = checks.new_spots(before, after)
             bent = set(np.unique(piece[after.bent]).tolist()) if len(after.bent) == len(piece) else set()
             spots = sorted(spots, key=lambda p: p not in bent)  # folded quads first: small thin parts, cheap to remake a size up
+            if serious is None:
+                serious = yield from self._serious(points, faces, after)
+            spots += [p for p in checks.worst_parts(piece, serious) if p not in stuck and p not in spots]
             bad = self._affordable([p for p in spots[:MOST_REPAIRED] if len(self.pieces[p]) <= REPAIR_MOST_FACES and not self._cut(self.pieces[p])], start_faces)
             if not bad or self._stopped or time.perf_counter() > self._repair_until:
                 break
@@ -2074,12 +2123,20 @@ class AutoJob:
             if seen[0] > max(1.1 * self.detail, 1.02 * view[0]) or len(tried[1]) > REPAIR_GROWTH * start_faces:  # worse than what it repairs
                 self.picked, self.tuned = picked, tuned
                 break
+            now = yield from self._inspected(tried[0], tried[1], tried[3])
+            better = yield from self._serious(tried[0], tried[1], now)
+            if better.sum() > serious.sum():  # a size up that leaves more broken faces is no repair
+                self.picked, self.tuned = picked, tuned
+                stuck |= set(bad)
+                continue
+            stuck |= {p for p in bad if better[tried[3] == p].sum() >= serious[piece == p].sum()}  # one size up didn't help: try others next
+            fixed += max(0, len(checks.new_spots(before, after)) - len(checks.new_spots(before, now)))
             points, faces, mats, piece = tried
-            view = seen
-            after = yield from self._inspected(points, faces, piece)
-            fixed += len(bad) - len(checks.new_spots(before, after))
-            points, faces, mats, piece, view, after, spots = yield from self._fix_locally(points, faces, mats, piece, view, after)
-            fixed += spots
+            view, after, serious = seen, now, better
+        # The fills have what the remakes left of the time. More does not help: at 55 to 120 s instead of 30 they cleared
+        # no more parts on four of six test models, as the spots left are ones a fill can't clear.
+        points, faces, mats, piece, view, after, spots = yield from self._fix_locally(points, faces, mats, piece, view, after)
+        fixed += spots
         points, faces, mats, piece, view, after = yield from self._redo_rough(points, faces, mats, piece, view, after)
         left = checks.new_spots(before, after)
         flag = np.zeros(len(faces), bool)
@@ -2100,7 +2157,7 @@ class AutoJob:
             self.notes.append(f"Redo Rough Spots redid {spots} spot{'s' if spots != 1 else ''}: {max(bad_before - int(self.bad.sum()), 0):,} bad face(s) fewer")
         self.timings["check and repair"] = self.timings.get("check and repair", 0.0) + time.perf_counter() - began
         if left and time.perf_counter() > self._repair_until:
-            self.notes.append(f"Repair stopped at its {REPAIR_SECONDS:.0f} s limit: {len(left)} part(s) with crossings are selected on Apply")
+            self.notes.append(f"Repair stopped at its {REPAIR_SECONDS:.0f} s limit: {len(left)} part(s) with crossings are selected on Apply. Time Limits: Longer or No Limit keeps going")
         check = {"first": first, "text": checks.describe(before, after, max(fixed, 0), len(left), int(found.overlap.sum())), "result": {k: getattr(after, k) for k in keys}, "source": {k: getattr(before, k) for k in keys}, "fixed": max(fixed, 0), "unfixed": len(left), "bad": int(self.bad.sum())}
         return points, faces, mats, view, check
 
@@ -2114,9 +2171,12 @@ class AutoJob:
         began = time.perf_counter()
         until = began + REDO_SECONDS
         keys = ("nm_edges", "nm_verts", "flipped", "dups", "holes", "selfx", "folded")
-        redone, bad_before = 0, None
-        for round_index in range(REDO_ROUNDS):
-            if self._stopped or time.perf_counter() > until:
+        redone, bad_before, last_bad = 0, None, None
+        for round_index in counting():  # on while a round still cuts the bad faces
+            if self._stopped:
+                break
+            if time.perf_counter() > until:
+                self.notes.append(f"Redo Rough Spots stopped at its {REDO_SECONDS:.0f} s limit. Time Limits: Longer or No Limit keeps going")
                 break
             self.stage = f"Redoing rough spots, round {round_index + 1}"
             yield
@@ -2124,9 +2184,10 @@ class AutoJob:
             bad = found.any()
             if bad_before is None:
                 bad_before = int(bad.sum())
-            if not bad.any():
+            if not bad.any() or (round_index >= REDO_ROUNDS and last_bad is not None and int(bad.sum()) >= last_bad):
                 break
-            spots = issues.find_spots(points, faces, {k: getattr(found, k) for k in checks.Defects.KINDS}, piece, REDO_SPOTS)
+            last_bad = int(bad.sum())
+            spots = issues.find_spots(points, faces, {k: getattr(found, k) for k in checks.Defects.BROKEN}, piece, REDO_SPOTS)
             rings = REDO_RINGS + round_index
             moved, regions = yield from self._background(lambda: self._redo_spots(points, faces, piece, spots, rings, until))
             if not regions:
@@ -2217,12 +2278,11 @@ class AutoJob:
             return 0, 0
         src_co, src_faces, _kinds = self._piece_arrays(ids)
         found = checks.defects(points, faces, src_co, src_faces)
-        return int(sum(getattr(found, k) for k in checks.Defects.KINDS if k != "sunk").sum()), int(found.bent.sum())
+        return int(sum(getattr(found, k) for k in checks.Defects.BROKEN if k != "sunk").sum()), int(found.bent.sum())
 
     def _kill_worker(self) -> None:
         if self._worker is not None:
-            self._worker.kill()
-            self._worker.wait()
+            parallel._kill(self._worker)  # the same bounded wait as the Use Several Cores helpers
             self._worker = None
 
     def _rows_once(self, areas, target: int):
@@ -2230,8 +2290,12 @@ class AutoJob:
 
         total = float(areas.sum()) or 1.0
         folder = tempfile.mkdtemp(prefix="curiomesh_rows_")
-        atexit.register(shutil.rmtree, folder, True)  # Blender quit in the middle
-        atexit.register(self._kill_worker)
+
+        def clean_up():  # also run if Blender quits in the middle
+            self._kill_worker()
+            shutil.rmtree(folder, ignore_errors=True)
+
+        atexit.register(clean_up)
         try:
             sizes = np.asarray([len(ids) for ids in self.pieces], dtype=np.float64)
             wants = (target * 0.5 * (areas / total + sizes / sizes.sum())).astype(np.int64)  # a small part with many faces is usually detail
@@ -2323,8 +2387,8 @@ class AutoJob:
                 offset += len(moved)
                 yield
         finally:
-            self._kill_worker()
-            shutil.rmtree(folder, ignore_errors=True)
+            atexit.unregister(clean_up)  # a finished job is not kept alive by an exit hook
+            clean_up()
         if leftovers:
             pts, fcs, knd, cursor = [], [], [], 0
             for points, polys, kinds in leftovers:
@@ -2433,7 +2497,7 @@ class AutoJob:
         try:
             return (yield from tasks.run(work, "CurioMeshRows", stopped=lambda: self._stopped))
         except Exception as exc:
-            self.warnings = [f"Clean Rows: {exc}"]
+            self.warnings = [f"Even Rows: {exc}"]
             return None
 
     def _drop_hidden_pieces(self):
@@ -2587,6 +2651,7 @@ class AutoJob:
             co, faces, kinds, from_part = yield from self._off(lambda: self._combined(False, join=True, firsts=True))
             rco, rfaces, rkinds, rebuilt_part = yield from self._off(lambda: self._combined(True, firsts=True))  # rebuilt parts are already quads
             input_co, input_faces = co, faces
+            co, faces, kinds = yield from self._off(lambda: uvauto.cut(self, co, faces, kinds))  # main-only: uv
             if self.guide_lines or self.strips:
                 self.stage = f"Cutting the guide curves in, try {round_index + 1}"
                 yield
@@ -2700,6 +2765,7 @@ class AutoJob:
                 break
         piece = yield from self._off(lambda: self._vote(points, out_faces))
         points, out_faces, materials, (loss, shading, soft), check = yield from self._check(points, out_faces, materials, piece, (loss, shading, soft))
+        points, (loss, shading, soft) = yield from uvauto.fix(self, points, out_faces, (loss, shading, soft))  # main-only: uv
         if out_faces is not plain_faces:  # tidied or repaired: copies are no longer alike
             self.instances = None
         self.stage = "Scoring the quads"

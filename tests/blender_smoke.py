@@ -964,7 +964,7 @@ def _draw_all_panels(label):
             continue
         log: list = []
         helpers = {name: getattr(cls, name) for name in dir(cls) if name.startswith("_") and not name.startswith("__") and callable(getattr(cls, name, None))}
-        holder = type("Holder", (), {**helpers, "layout": _MockLayout(log)})()  # the panel's own _helpers, bound to the mock
+        holder = type("Holder", (), {**helpers, "help_topic": getattr(cls, "help_topic", ""), "layout": _MockLayout(log)})()  # the panel's own _helpers, bound to the mock
         for hook in ("draw_header", "draw_header_preset", "draw"):
             fn = getattr(cls, hook, None)
             if fn is None or (hook != "draw" and fn is getattr(bpy.types.Panel, hook, None)):
@@ -1066,20 +1066,18 @@ def run_ui_prefs_case(module):
     if any(abs(a - b) > 1e-5 for a, b in zip(region.SEAM_COLOR, overlay.pref_color(overlay.get_prefs(), "region_seam_color"))):
         raise AssertionError("ui prefs: region seam colour default mismatch")
 
-    # HUD default applies once per scene and only ever turns the HUD off.
+    # The dashboard starts off, and the once-per-scene default only ever switches it off.
     scene = bpy.context.scene
     if "curiomesh_hud_init" in scene.keys():
         del scene["curiomesh_hud_init"]
     settings.hud_enabled = True
-    prefs.hud_default = False
     overlay.apply_hud_default(scene)
     if settings.hud_enabled:
-        raise AssertionError("ui prefs: hud_default False did not switch the HUD off")
+        raise AssertionError("ui prefs: the dashboard default did not switch it off")
     settings.hud_enabled = True
     overlay.apply_hud_default(scene)
     if not settings.hud_enabled:
         raise AssertionError("ui prefs: hud default applied twice")
-    prefs.hud_default = True
 
     # Every panel draws, in several states, with no unknown icon / property / operator.
     states = []
@@ -1124,6 +1122,7 @@ def run_ui_prefs_case(module):
     source.select_set(True)
     ghost = bpy.data.objects.new(region.PREVIEW_NAME, bpy.data.meshes.new("CurioSmoke_GhostMesh"))
     bpy.context.scene.collection.objects.link(ghost)
+    overlay.tag_preview(ghost, overlay.REGION)  # previews are found by the add-on's mark, not by name
     region.state["message"] = "Select faces first"
     _draw_all_panels("previewing")
     region.state["message"] = ""
@@ -1652,7 +1651,8 @@ def run_guided_case(module):
         guided.finish_work(bpy.context)
         made = guided.state["auto_base"]["out"]
         record = segments.seg["parts"][0]
-        if record["method"] != use or SEG.open_edges(made["faces"]) != start_open:
+        refused = record["method"] != use and "would lose its shape" in guided.status()  # the shape guard keeping the part is a pass
+        if (record["method"] != use and not refused) or SEG.open_edges(made["faces"]) != start_open:
             raise AssertionError(f"segments: {use} left {SEG.open_edges(made['faces'])} open edges, method {record['method']}: {guided.status()}")
     other = segments.seg["parts"][1]["after"]
     if "FINISHED" not in bpy.ops.curiomesh.seg_try(index=0):

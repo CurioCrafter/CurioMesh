@@ -1,4 +1,4 @@
-# CurioMesh: free auto retopology and quad remesh add-on for Blender
+# CurioMesh: free automatic retopology add-on for Blender
 
 **A free, open source Blender retopology add-on. It turns a dense sculpt, scan or high-poly game asset into a clean all-quad, low-poly mesh.**
 
@@ -8,6 +8,10 @@
 [![Latest release](https://img.shields.io/github/v/release/CurioCrafter/CurioMesh?label=release)](https://github.com/CurioCrafter/CurioMesh/releases/latest)
 [![Blender 3.6 to 5.2](https://img.shields.io/badge/Blender-3.6%20to%205.2-orange?logo=blender&logoColor=white)](https://www.blender.org/download/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
+
+https://github.com/user-attachments/assets/c179d207-bdbc-4a29-8034-f48eb624de02
+
+*The 0.9.9 tutorial, 4:32, from install to export. [Watch it in HD on YouTube](https://youtu.be/44xpJT_bTnY) with captions in five languages, or [jump to a chapter](#video-tutorial).*
 
 <p align="center"><img src="docs/images/choice.webp" alt="A marble bust retopologised by CurioMesh: a slider moves from Keep Detail (2,508 quads, fewest faces) through Balanced (3,920) to Clean Rows (14,147 quads in even rows), all keeping the same shape" width="800"></p>
 
@@ -20,21 +24,57 @@ changed. Then you redo only the part that still looks wrong. It runs on your PC 
 **Who it is for:** 3D artists, technical artists and game developers who need a lower-poly, all-quad version of a high-poly
 model, a sculpt or a photogrammetry scan, and want to fix single parts instead of redoing the whole mesh.
 
-**[Download the add-on](https://github.com/CurioCrafter/CurioMesh/releases/latest)** · [Install it](#install) · [Try it in four steps](#quick-start)
+**Why this one:** most retopology tools remesh the whole model in one go and leave you to judge it. CurioMesh splits the model into parts, measures every part against your original by camera, and lets you (or your AI agent) redo just the parts that came out wrong. **Help it get better everywhere:** send the spots it gets wrong, or your fixes, with one button in the add-on ([how](CONTRIBUTING.md)). Each one becomes a test case that agentic AI such as Claude Opus 5.5 helps turn into a fix for everyone.
+
+**[Download the add-on](https://github.com/CurioCrafter/CurioMesh/releases/latest)** · [Install it](#install) · [Watch the tutorial (4:32)](#video-tutorial) · [Try it in four steps](#quick-start)
 
 **If CurioMesh saved you time, please [star it on GitHub](https://github.com/CurioCrafter/CurioMesh/stargazers).** It is free and made by one person, and stars are how other artists find it. Something broke? [Open an issue](https://github.com/CurioCrafter/CurioMesh/issues/new) (the add-on's **Report a Problem** button fills in your versions).
 
 <p align="center"><img src="docs/trailer/trailer.webp" alt="CurioMesh trailer: Clean Rows retopology of a bust and a scan, the three layout styles, a game asset with a baked normal map lit in Godot, and export to Unreal, Unity, Godot and Roblox" width="800"></p>
 
+## Video tutorial
+
+The tutorial plays at the [top of this page](#curiomesh-free-automatic-retopology-add-on-for-blender). The [YouTube copy](https://youtu.be/44xpJT_bTnY) is in HD with captions in English, Spanish, Portuguese (Brazil), Japanese and Simplified Chinese. Each chapter below opens there:
+
+| Time | Chapter |
+|---|---|
+| [0:00](https://youtu.be/44xpJT_bTnY?t=0) | What it does |
+| [0:22](https://youtu.be/44xpJT_bTnY?t=22) | Install and first click |
+| [0:46](https://youtu.be/44xpJT_bTnY?t=46) | What is it for, and Start |
+| [1:15](https://youtu.be/44xpJT_bTnY?t=75) | Reading the result |
+| [1:39](https://youtu.be/44xpJT_bTnY?t=99) | Fixing only the bad spots |
+| [2:26](https://youtu.be/44xpJT_bTnY?t=146) | Tidy Up, Auto Fix and History |
+| [2:56](https://youtu.be/44xpJT_bTnY?t=176) | UVs |
+| [3:25](https://youtu.be/44xpJT_bTnY?t=205) | Bake, LODs and export |
+| [3:46](https://youtu.be/44xpJT_bTnY?t=226) | Let your AI do it |
+| [4:10](https://youtu.be/44xpJT_bTnY?t=250) | Help make it better |
+
+## Which CurioMesh?
+
+There are three builds. They share the same ideas, but not the same features.
+
+| | **GitHub add-on** (this page) | **Blender Extensions build** | **Standalone** |
+|---|---|---|---|
+| Where to get it | [GitHub Releases](https://github.com/CurioCrafter/CurioMesh/releases/latest) only | extensions.blender.org | [Standalone releases](https://github.com/CurioCrafter/CurioMesh/releases?q=standalone) on GitHub |
+| Blender needed | ✓ 3.6 to 5.2 | ✓ 4.2 and newer | ✗ |
+| Native speed core (Rust) | ✓ | ✗ Python only | ✓ same reducer as the add-on |
+| Background helpers and threads | ✓ | ✗ no threads; optional background Blenders, off by default | not needed |
+| Agent tools | ✓ new in 0.9.9 | ✗ | ✗ command line only (`curiomesh batch`, `curiomesh measure`) |
+| History and Tidy Tools | ✓ new in 0.9.9 | ✗ not in 0.9.8 | ✗ (Redo this spot and Put back only) |
+| Parts exchange | ✓ new in 0.9.9 | ✗ | ✗ |
+| Released | ✓ 0.9.9 | each version goes through the site's review | ✓ 0.4.1 |
+
+The GitHub add-on is the fastest build inside Blender and has every feature. The Blender Extensions build follows that site's rules, so it is the most limited. Standalone has no Blender in the loop, so it can be faster; that is not measured yet. It has fewer tools.
+
 ## Contents
 
 | | |
 |---|---|
-| **Get started** | [Install](#install) · [Quick start](#quick-start) · [Choose a use and a style](#choose-a-use-and-a-style) |
-| **The panel, in order** | [Adjust](#adjust) · [Fix](#fix) · [Finish](#finish) |
+| **Get started** | [Video tutorial](#video-tutorial) · [Install](#install) · [Quick start](#quick-start) · [Choose a use and a style](#choose-a-use-and-a-style) |
+| **The panel, in order** | [Adjust](#adjust) · [Tidy Tools, Auto Fix and History](#tidy-tools-auto-fix-and-history) · [Fix](#fix) · [UVs](#uvs) · [Finish](#finish) |
 | **Going further** | [Hard Surface](#hard-surface) · [Shape the flow](#shape-the-flow) · [Parts](#parts) · [Blockout and Hulls](#blockout-and-hulls) · [Pro tab and classic tools](#pro-tab-and-classic-tools) |
 | **Trust and speed** | [How it checks results](#how-it-checks-results) · [Results](#results) · [Big scans and small PCs](#big-scans-and-small-pcs) |
-| **Around the add-on** | [Without Blender](#without-blender) · [Agent skills](#agent-skills) · [FAQ](#faq) · [Known limits](#known-limits) · [Contributing](#contributing) · [Credits](#credits) · [License](#license) |
+| **Around the add-on** | [Which CurioMesh?](#which-curiomesh) · [Without Blender](#without-blender) · [Agent skills](#agent-skills) · [FAQ](#faq) · [Known limits](#known-limits) · [Contributing](#contributing) · [Credits](#credits) · [License](#license) |
 
 **Honest limits up front:** quads can look slanted on smooth surfaces, fine ornaments go jagged at high reduction, it does not find edge
 loops for faces and joints on its own, and big scans take minutes, sometimes tens of minutes. See [Known limits](#known-limits).
@@ -69,7 +109,7 @@ was done on 5.2. The viewport overlays draw with Blender's GPU module. If a buil
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Quick start
 
@@ -82,10 +122,9 @@ The CurioMesh panel shows only what your current step needs: pick a mesh, say wh
 3. Select a mesh and open `3D View > N-panel > CurioMesh`.
 4. Under **What is it for?** click a tile (**Game** for most models, or **Auto** to let CurioMesh pick), then press **Start**.
 
-![The CurioMesh panel after a run: the verdict, then Adjust, Fix and Finish](docs/images/releases/v098_panel_result.jpg)
+![The CurioMesh panel after a run: the step strip with a ? on each step, the verdict and the red Fix Bad Spots button](docs/images/releases/v099_panel.jpg)
 
-The panel then says how the result turned out and what to do next. A coloured verdict shows whether the result is ready ("Good for game asset", "Check 2 spots" or "5 spots with bad faces left"), with the numbers in grey under it. Drag the sliders under [Adjust](#adjust), fix any bad
-spots under [Fix](#fix), and press **Apply** under [Finish](#finish). Nothing changes in your scene until Apply. Every other
+The panel then says how the result turned out and what to do next. A step strip at the top shows where you are, and the small **?** next to each step explains it in plain words. A coloured verdict shows whether the result is ready ("Good for game asset", "Check 2 spots" or "5 spots with bad faces left"), with the numbers in grey under it. Drag the sliders under [Adjust](#adjust), press the red **Fix Bad Spots** button when it shows a count ([Fix](#fix)), and press **Apply** under [Finish](#finish). Nothing changes in your scene until Apply. Every other
 setting and the older tools are in the [CurioMesh Pro tab](#pro-tab-and-classic-tools) (the **Pro** button in the panel header).
 
 | Feature | What it does |
@@ -94,8 +133,15 @@ setting and the older tools are in the [CurioMesh Pro tab](#pro-tab-and-classic-
 | **Presets by use** | Low Poly, Game Asset, Animation, Subdivision, Scan Cleanup, Sculpt Base. |
 | **Three layout styles** | Keep Detail (fewest faces), Balanced, Clean Rows (even quads in rows). |
 | **Know the cost first** | The time on your PC before you press Start, Slow/Heavy tags on heavy options, and a question before long jobs. |
+| **Go back any time** | Every step is one Ctrl+Z, and the [History](#tidy-tools-auto-fix-and-history) list jumps back to any earlier step of the result. |
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+### Your language
+
+CurioMesh comes in **Spanish, Portuguese (Brazil), Japanese and Simplified Chinese** as well as English. It follows Blender's interface language; the switch is in the add-on preferences and the Options popover, and it changes all of Blender. The classic Pro tools, and a few lines worked out while it runs, are still in English.
+
+![The CurioMesh panel with Blender set to Spanish](docs/images/releases/v099_language.jpg)
+
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Choose a use and a style
 
@@ -149,7 +195,7 @@ Pick what comes first when the two disagree:
 
 ![Blender quad retopology with the Keep Detail style on a marble bust, wireframe before and after](docs/images/marble_bust_01.jpg)
 ![Quad retopology with the Balanced style on a marble bust, wireframe before and after](docs/images/bust_balanced.jpg)
-![Quad remesh with the Clean Rows style on a marble bust, even quads in rows, wireframe before and after](docs/images/bust_rows.jpg)
+![Retopology with the Clean Rows style on a marble bust, even quads in rows, wireframe before and after](docs/images/bust_rows.jpg)
 
 | Style | Model | CurioMesh quads | View changed | Tidiness | Wire pictures |
 |---|---|---:|---:|---:|---|
@@ -163,7 +209,7 @@ Pick what comes first when the two disagree:
 *Tidiness* is a number from 0 to 100 for how close the quads' layout is to hand-made meshes. Higher is tidier. Credits and limits are in
 [`docs/PATTERN_SOURCES.md`](docs/PATTERN_SOURCES.md). Read it next to View changed, because a tidy grid can still miss the surface.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Adjust
 
@@ -176,8 +222,9 @@ Dragging one is a live preview: the mesh on screen changes at once and Blender s
 |---|---|
 | **Quad Size** | Smaller quads to the left, bigger to the right. Each step is a full result of the search at another Detail, so it keeps the shape and puts its faces where the shape needs them. The other sizes are worked out in the background while you look; until one is ready, the nearest finished size is shown. |
 | **Rows** (called Organization before 0.9.8) | Fewest faces (Keep Detail) to the left, Balanced in the middle, even rows (Clean Rows) to the right. On models of many loose pieces, the pieces change over one at a time, so the change is gradual. |
-| **Tidy Up** | About the same faces, laid out tidier: messy spots round poles redrawn as grids, then the quads settled into straighter, more even rows. A line under it shows Tidiness, Loop Quality, poles and how much more of the view changed. |
-| **Loop Flow** | A view switch that draws each edge loop in its own colour, and its poles as dots (blue: three edges, red: five or more). |
+| **Tidy Up** | About the same faces, laid out tidier: messy spots round poles redrawn as grids, then the quads settled into straighter, more even rows. A line under it shows Tidiness, Loop Quality, poles and how much more of the view changed. **Again** tidies the result once more, and **Keep Tidying** repeats until a pass gains nothing. |
+| **Loop Flow** | A view switch that draws each strip of quads as a line in its own colour, and the poles as dots (blue: three edges, red: five or more). A strip stops where it meets a pole. |
+| **Face Loops** | Under Tidy Up. **Pick a Strip** lights the strip under the mouse and says how many faces it has, whether it closes and how even its width is. |
 | **Bigger Quads / Smaller Quads** | Change only the parts you select in [Review Segments](#parts). |
 | **Fine-tune...** | The three Tweak sliders and Most Detail Loss. Rows on Round Areas (how readily round, smooth areas become rows), Flat Area Size (how big the quads inside flat areas may get) and Avoid Poles (Keep Detail). Each reruns the search with Auto-Update and takes seconds on a bust. |
 
@@ -212,17 +259,32 @@ with 11.2% of the view changed.
 
 ![Reduce polygon count in Blender: marble bust reduced to about 1,500 quad faces, wireframe before and after](docs/images/bust_reduce.jpg)
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
+
+## Tidy Tools, Auto Fix and History
+
+New in 0.9.9 (GitHub add-on). Between Adjust and Fix, the **Tools** section holds hand tools for the result, and Auto Fix runs the same tools for you.
+
+- **Look first.** Every tool draws its change on the mesh before anything is kept: the new edges over the old wire, a tint for how far corners move, and a card with the numbers. Drag the ring for strength. Enter applies, Esc cancels, B shows before and after. Each Apply is one Ctrl+Z.
+- **The tools.** Relax (Source Relax, Keep Lines Relax, Square Up, Relax Toward Detail), Loops & Strips (Even the Band), Poles (Cancel Pole Pair, Open Up Poles), Cleanup (Preview Tidy, Seal the Middle) and Hard Surface (True Up Edges, Press Panels Flat). Pick **Work on**: Selection, Part or Whole Result.
+- **Again and Keep going.** A tool can run again on its own result, and Keep going repeats it until a pass gains nothing. Stop works any time. **Most Detail Loss** holds every tool back when it would change the look too much.
+- **Auto Fix** (on by default; Cleanup Quick turns it off). After the search, each tool finds the spots it is made for and fixes them, in rounds that stop by themselves. A fix is kept only when its spots get better, no bad face is added, and Tidiness, Loop Quality and poles are no worse. A readout says what was fixed and what was left, and why. **Undo Auto Fix** takes it all back in one step.
+- **History.** A list under the result shows every step with its numbers. Click one to go back to it; Ctrl+Z takes the jump back again.
+
+On the marble bust, Tidy Up at full strength now leaves 525 poles where 0.9.8 left 722, with Tidiness up from 56 to 65. The full list of tools and measurements is in the [CHANGELOG](CHANGELOG.md).
+
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Fix
 
-The result can have bad spots: faces turned inward, folded over or crossing. Fix walks through them one at a time. Use it when the verdict says "Check 2 spots" or similar.
+The result can have bad spots: faces turned inward, folded over or crossing. **Fix Bad Spots** is the main button after a result: red with the count when there are bad spots, greyed out when there are none. It walks through them worst first.
 
 ![The Issue Finder: bad faces counted and shown in red on the result](docs/images/releases/v093_issue_finder.jpg)
 
 - **Issue Finder** counts faces turned inward, folded over or crossing, and shows them in red. Bad faces are not rare on hard-surface models: on the drill press 203 inward, 180 folded and 14 crossing among 16,809 faces. Models of many small parts have about 6 to 22 such faces per 1,000, smooth sculpts 0.1 to 0.8.
-- **Redo this spot** remakes the part under the spot with smaller quads.
-- **Keep original here** puts the original faces back at that spot. It shows the faces it adds and asks first. **Put reduced back** undoes it. Keep Original on all parts also shows its cost and asks.
+- **Redo this spot** remakes the part under the spot with smaller quads. The new faces are drawn over the old ones first, with the face count and look change on a card; Enter keeps it.
+- **Keep original here** puts the original faces back at that spot. The card shows the faces it adds before you keep it. **Put reduced back** undoes it. Keep Original on all parts also shows its cost and asks.
+- **Try Every Method** runs every method on a part, as one Ctrl+Z step.
 - The part list, a short part card, and the hand tools and part finder are in two popovers.
 
 ![Keep Original Where Bad: the original faces kept at a bad spot, with the face cost shown](docs/images/releases/v093_keep_original.jpg)
@@ -239,7 +301,26 @@ A redo is refused when it would make more faces than it replaces, and the panel 
 
 Fix a spot by hand, press **Remember This Fix**, and CurioMesh can find the same quad pattern in later results. It is stored on your PC.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
+
+## UVs
+
+The **UVs** row (beside Bake in Finish) says where the result's UVs come from: **Auto** keeps your mesh's UVs, or makes new ones when it has none; **Keep source** puts the result's UVs where your mesh's were; **New** makes a fresh unwrap; **Off** leaves things as they were before 0.9.9 (a bake unwraps with Blender's Smart UV Project). **Look** opens the tool that fits, and the dots open the settings. Every UV tool shows its change on the mesh first: Enter keeps it, Esc cancels, B shows before and after, and Ctrl+Z undoes it. A History jump back over a UV step also brings back the UVs and the baked pixels.
+
+- **New UVs** makes few cuts, puts them where the camera check sees least, and keeps the quad rows straight. **Stretch allowed** is its dial, and Keep going repeats while the page fills better. On the 13 test models at a 1024 px page it made 0 overlaps and 0 flipped faces, never more than half as many pieces as Blender's Smart UV Project, and used the page better than Smart UV Project by at least 10 points on 12 of 13 (44 % to 70 % of the page used). The cuts you can see from the camera were at or under half as long on 12 of 13.
+- **Page layout.** Pieces are packed in whole pixels with a gap that keeps them apart down to the mip size you pick (**Texture size**, **Gap: clean down to**). **Fill the page** gives them as many pixels as fit, or set a **Pixel density**. **Hidden parts get** gives surfaces the camera never sees fewer pixels. **New page layout** packs the islands you already have again.
+- **Cut here / Join here.** Click an edge to cut the UVs there, click it again to join it back. New UVs follow your cuts.
+- **Seam Fit** (when the result keeps your mesh's UVs): **Light** follows the seams that matter within an extra-faces allowance and says what it could not fit; Keep going or a higher allowance fixes more. Apply writes the fit you saw, and it works the fit out ahead while the result is on screen.
+<!-- main-only: uv begin -->
+- **Seam Fit Exact** keeps every seam as a border and can cost several times the faces. **Keep UV Seams** under Finish is the old name for it.
+<!-- main-only: uv end -->
+- **Bake those spots** gives each face that still crosses a seam a small island of its own and bakes just those from your original mesh. The rest of the texture is untouched, and Ctrl+Z gives the old pixels back.
+<!-- main-only: uv begin -->
+- **Auto Fix** has a **UV seams** group that moves edges onto your mesh's UV seams, runs Seam Fit and, on a mesh with UVs and a texture, runs Bake those spots. Auto itself also snaps edges onto the seams after its repairs.
+<!-- main-only: uv end -->
+- Without the compiled fast core, every UV feature still runs in plain Python in short steps, and the page is packed in boxes instead of outlines.
+
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Finish
 
@@ -250,7 +331,7 @@ Apply writes the result to your scene. Bake, LOD sets and export are here too, f
 - **Bake Detail** sits next to Apply. Choose Off, **Normal Map** or **Normal + Color**, at 512 to 4096 pixels. Your mesh is only read. Normal + Color makes one new material with new UVs and is the recommended route for textured game assets.
 - **Texture Sets** (next to Bake Size, with Normal + Color): bake onto 1 to 16 sets of maps, each its own material, so a big model keeps its detail. Whole parts go together, in sets of about equal area. Faces on a set's border are split, as on any UV seam.
 - **Make LOD Set** makes three new objects named `_LOD0`, `_LOD1` and `_LOD2` for game engines, each a Reduce To of your mesh at percents you choose (50, 25 and 12.5% by default). Only the first runs the full search.
-- **Keep UV Seams** keeps each quad inside one UV island. It is off by default, because a model cut into many islands can need up to about twice the faces.
+- **Keep UV Seams** keeps each quad inside one UV island. It is off by default, because a model cut into many islands can need up to about twice the faces. See [UVs](#uvs) for Seam Fit Light, which adds far fewer faces.
 - **Hard edges.** Apply marks edges sharper than 60 degrees as hard, and the result takes its shading from the nearest source points, so flat sides stay flat. Under Options, **Hard Edges** can instead be Leave, **Mark Sharp + Crease** (no extra faces, a Subdivision Surface keeps the edge) or **Holding Edges** (a loop on both sides of every hard edge, at a % of the next face or in millimetres).
 - **Export for Game Engine** (File > Export > CurioMesh Game Asset, or the button after Apply) writes the selected meshes and their maps for the engine you pick. It keeps the bake's triangles, and your objects and images in Blender are not changed.
 
@@ -297,7 +378,7 @@ Reshape. Animate or export level 0, and sculpt or bake from the levels above it.
 Level 0 keeps its own rough outline, so a normal map changes its shading only. For any cage you made yourself, select it and your source mesh and press
 **Add Multires Detail**.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Hard Surface
 
@@ -323,7 +404,7 @@ The camera keeps a layout only where the view holds. The two rebuilds are also s
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Shape the flow
 
@@ -348,7 +429,7 @@ Turn on **Flow Editor (Experimental)** in the add-on preferences and **Draw on t
 - **Flow**, **Ring** and **Edge** force a kind; **Place Circle** (drag to size, Shift for an ellipse); **Eye**, **Mouth** and **Nose-Mouth** place those shapes where you click; **Erase** and **Erase All**. Strokes are curves in the guide list, saved with the .blend and used by Start too; with a mirrored result they work on both sides.
 - Not yet measured inside Blender. On the bust outside Blender, a ring round the forehead redid 268 faces into 417 in 1.6 s with five closed loops round it, and a flow line redid 79 faces in 0.5 s, both with clean seams.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Parts
 
@@ -368,7 +449,7 @@ you can merge, split with a drawn line or in two along the segment's own border,
 rename and lock them. Edited segments are locked, so later size changes keep them, and the next run uses them. Part kinds (tube, flat plate, rough scan) are a rough guess from the shape, and the guess can be wrong.
 The [CHANGELOG](CHANGELOG.md) has the full list.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Blockout and Hulls
 
@@ -383,7 +464,7 @@ Two Uses for fast, faceted stand-ins: Blockout for solids that fit each part, Hu
 
 ![Blockout on a fire hydrant](docs/images/releases/v094_blockout_hydrant.jpg)
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Pro tab and classic tools
 
@@ -415,7 +496,7 @@ are in [docs/ATLAS_Q_REFERENCE.md](docs/ATLAS_Q_REFERENCE.md). Release notes are
 | **Texture Sets, Export for Game Engine** | Bake big models onto several sets of maps; write FBX, .glb or OBJ for your engine with meshes split under its triangle limit. |
 | **Show it how** | Fix a spot by hand once, and CurioMesh finds the same pattern in later results. |
 | **Redo inside shapes (Live Boolean)** | Union, Subtract or Intersect boxes and spheres, and only what is inside is redone, live. |
-| **UV and shading care** | Keep UV Seams, hard edges past 60 degrees, shading read from your source. |
+| **UV and shading care** | Seam Fit, New UVs, hard edges past 60 degrees, shading read from your source. |
 | **Checks and repair** | Non-manifold edges, flipped faces, duplicates, holes, crossing faces. What cannot be fixed is selected. |
 | **Tidiness score** | A 0 to 100 number for how close the quad layout is to hand-made meshes. |
 | **Part cases** | Each part is named (tube, flat plate, rough scan and so on) so the search starts at sensible sizes. |
@@ -426,12 +507,12 @@ are in [docs/ATLAS_Q_REFERENCE.md](docs/ATLAS_Q_REFERENCE.md). Release notes are
 | **Flat Quads** | Flat areas become one big quad each. [More.](docs/OLDER_FEATURES.md) |
 | **Guided points and Work Live** | Click where detail matters, and retopo area by area in the background. [More.](docs/OLDER_FEATURES.md) |
 | **Classic Remesh** | The older whole-mesh remesher (Atlas-Q, Fill Loop, Fit to Surface), folded away under the Guided panel. [More.](docs/ATLAS_Q_REFERENCE.md) |
-| **HUD and heatmap** | Quad percentage, leftover triangles and poles, shown in the viewport. |
+| **Dashboard and heatmap** | Quad count, quality, live progress and Stop, shown in the viewport. Off until you press Show Dashboard. |
 | **Native core** | Rust code on all cores for the slow steps, with a Python fallback. |
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## How it checks results
 
@@ -443,7 +524,7 @@ Every result is compared with your original by a camera check, so you do not hav
 - The camera also picks between layouts per part, keeps a layout only where the view holds, and undoes a repair it dislikes.
 - Detail is how much of the view may look different from your mesh. The default Game Asset setting is Keep Detail at Detail 6%.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Results
 
@@ -459,7 +540,7 @@ object on top and a close-up below.
 
 *Chess set (33 pieces), [Poly Haven](https://polyhaven.com/a/chess_set), CC0.*
 
-![Quad remesh of an overhead crane in Blender: 89,964 faces become 22,541 quads, wireframe before and after, whole object and close-up](docs/images/overhead_crane.jpg)
+![Retopology of an overhead crane in Blender: 89,964 faces become 22,541 quads, wireframe before and after, whole object and close-up](docs/images/overhead_crane.jpg)
 
 *Overhead crane, [Poly Haven](https://polyhaven.com/a/overhead_crane), CC0.*
 
@@ -500,7 +581,7 @@ The numbers are from commit `7f94ff8`, run on Blender 5.2.3 LTS. The Issue Finde
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Big scans and small PCs
 
@@ -517,7 +598,7 @@ exactly. Each region appears when it is done, and finished regions are saved so 
 
 At the default settings, the coast rocks scan went from 1,260,423 faces to 434,995 quads (5.9% of the view changed) in 5 min and the coastal cliff scan went from 1,537,926 faces to 362,292 quads (6.0% of the view changed) in 7 min, on a PC that was also doing other work. Both stayed all quads.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Without Blender
 
@@ -530,7 +611,7 @@ result gets the same verdict as the panel here ("Good for game asset", "Check 2 
 - **Download:** the zip for your system from the [standalone releases](https://github.com/CurioCrafter/CurioMesh/releases?q=standalone).
   Unpack it and start `curiomesh-gui`.
 - **Batch:** a folder at a time, with a results table you can export as CSV.
-- **Also without Blender:** keep the model's UVs and bake normal and colour maps, draw the edge loops it must
+- **Also without Blender:** make new UVs or keep the model's own, bake normal and colour maps, draw the edge loops it must
   follow, Tidy Up the poles, fix one spot at a time, and judge scans as they will look once baked.
 - **Opens** OBJ, glTF, GLB and PLY. **Saves** OBJ, or GLB for Unreal, Unity, Godot, Roblox and glTF.
 - **Command line for pipelines:** `curiomesh batch models/ -o done/`, and `curiomesh measure model.glb any_retopo.obj
@@ -542,7 +623,7 @@ On three free test models at about the same face count, it kept far more of the 
 on smooth, organic shapes. The guide is [standalone/README.md](standalone/README.md); the plan and the legal notes are
 in [standalone/PLAN.md](standalone/PLAN.md).
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Agent skills
 
@@ -555,7 +636,8 @@ changed, bad faces per part) and retries with other settings.
 | `curiomesh-retopo` | Turn a file (.obj .fbx .glb .blend) into a clean quad mesh, pick the Use and Detail, check the report, retry. |
 | `curiomesh-fix-bad-faces` | Find inward, folded, crossing and flat faces, fix them (Clean Up, Flip Inward, Untangle, Relax, Patch), measure again, and never keep a change that makes it worse. |
 | `curiomesh-batch-and-lods` | Many files in a row, `_LOD0` to `_LOD2` sets, normal-map baking. |
-| `curiomesh-blender-mcp` | Drive CurioMesh in a Blender that is already open, through the Blender MCP server. |
+| `curiomesh-blender-mcp` | Drive CurioMesh in a Blender that is already open, through the Blender MCP server and CurioMesh's own command layer. |
+| `curiomesh-agent` | Steer CurioMesh command by command (every option, Auto, the tools, Auto Fix, parts, History, export) through a small MCP server, and send bad parts out and bring better ones back. |
 
 Install, in Claude Code:
 
@@ -565,14 +647,42 @@ Install, in Claude Code:
 ```
 
 Any other agent (or Claude Code without plugins): download `curiomesh-<version>-agent-skills.zip` from the [latest release](https://github.com/CurioCrafter/CurioMesh/releases/latest)
-and unzip it into your skills folder, or copy all four `skills/curiomesh-*` folders there yourself (`~/.claude/skills/` for Claude Code). The skills share one set of
-scripts, so keep the four folders together. You still need CurioMesh installed in Blender ([Install](#install)), and Blender 3.6 to 5.2.
+and unzip it into your skills folder, or copy all five `skills/curiomesh-*` folders there yourself (`~/.claude/skills/` for Claude Code). The skills share one set of
+scripts, so keep the five folders together. You still need CurioMesh installed in Blender ([Install](#install)), and Blender 3.6 to 5.2.
 
 Then ask, for example: *"Retopologise `crate.fbx` for a game with CurioMesh, about 3,000 faces, and fix any bad faces."*
 
+### Starter prompt
+
+Copy this into your agent, fill in the three lines at the top, and it works through every tool on your model:
+
+```text
+Use the curiomesh-agent skill to retopologise a model with CurioMesh.
+
+Model: <path to the file, or the object's name in my open Blender>
+What it is for: <game asset / film / 3D print / scan clean-up / ...>
+What I care about: <e.g. about 5,000 faces, keep the face and hands detailed, clean loops round the eyes>
+
+1. Connect (my open Blender if I gave an object name, otherwise a headless one), then run session.info and
+   commands.list so you know every command.
+2. Pick the Use that fits, read settings.list, set what my notes ask for, and run auto.start. Wait for it with
+   job.status.
+3. Read result.numbers and result.report. Note the History step.
+4. Improve it with the tools, one at a time: Auto Fix, Tidy Up, Face Loops, the issue fixes. After each, read the
+   numbers again. Keep it if it is better and run it again while it keeps improving; if it is worse, history.jump
+   back to the step you noted.
+5. If a few parts are still bad, mark them with parts.worst or issues.list and build better topology for them
+   with the parts exchange (parts.export, then parts.import). You can mark several at once.
+6. Stop when nothing improves. Tell me the before and after numbers, what you kept, and what is still not
+   good. Export only if I asked for it.
+Never change objects I did not name. Ask before raising Most Detail Loss.
+```
+
+Agent tools (one command for everything a person can do, plus sending bad parts out and bringing better ones back) are in the GitHub add-on only: see [docs/AGENTS.md](docs/AGENTS.md) and [docs/PARTS_EXCHANGE.md](docs/PARTS_EXCHANGE.md).
+
 The scripts also work by hand: `blender -b --factory-startup --python skills/curiomesh-retopo/scripts/curiomesh_run.py -- model.obj --use GAME --detail 6 --out model_low.glb --report report.json`.
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## FAQ
 
@@ -598,7 +708,7 @@ Pick the Game Asset or Low Poly Use and press Start. Turn on Bake Detail with No
 </details>
 
 <details>
-<summary><b>Can I get all quads from an automatic quad remesh?</b></summary>
+<summary><b>Can I get all quads from automatic retopology?</b></summary>
 
 Yes. Output defaults to Quads, and the summary reports leftover triangles, which are normally zero. Quads can still be slanted on smooth surfaces with Keep Detail. Balanced and Clean Rows give tidier layouts for more faces.
 
@@ -612,9 +722,9 @@ Yes. Review Segments redoes one part with its own method and detail while the se
 </details>
 
 <details>
-<summary><b>How is it different from Blender's Quad Remesh?</b></summary>
+<summary><b>How is it different from Blender's QuadriFlow Remesh?</b></summary>
 
-Blender's Quad Remesh works on the whole object in one pass. CurioMesh works part by part, measures each result against your original, and lets you redo single parts. QuadriFlow is also one of its Methods, for smooth organic parts.
+Blender's QuadriFlow Remesh works on the whole object in one pass. CurioMesh works part by part, measures each result against your original, and lets you redo single parts. QuadriFlow is also one of its Methods, for smooth organic parts.
 
 </details>
 
@@ -635,7 +745,7 @@ Yes. Multires Detail makes the cage and puts your mesh's shape in the levels abo
 <details>
 <summary><b>Does it keep my UVs?</b></summary>
 
-Turn on Keep UV Seams and each quad stays inside one UV island, at the cost of more faces on models with many islands. Or bake with Normal + Color, which makes new UVs and does not need the old seams.
+With UVs on Auto or Keep source, Seam Fit Light follows the seams that matter and adds few faces. Turn on Keep UV Seams and each quad stays inside one UV island, at the cost of more faces on models with many islands. Or bake with Normal + Color, which makes new UVs and does not need the old seams.
 
 </details>
 
@@ -653,13 +763,16 @@ Yes, from Blender 3.6 LTS up to 5.2. See [Install](#install) for which versions 
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Known limits
 
 - **Keep Detail quads are not always tidy.** It spends everything Detail allows, so on smooth surfaces quads can look slanted or scattered instead of running in rows. Spinning edges at poles helps (Tidiness about 28 to 39 on smooth busts), but it is still far from hand-made. Use Balanced or Clean Rows for that, at the cost of more faces. Clean Rows also loses small sharp detail.
 - **Soft faces and fine detail go first.** At 6%, cloth folds, small rounded ends and fine ornaments are simplified. Lower Detail to keep more. CurioMesh does not give you a hand-made low poly yet.
-- **UV seams.** By default quads may span several UV islands, so textures can smear there. Turn on Keep UV Seams (up to about twice the faces) or bake with Normal + Color.
+- **UV seams.** By default quads may span several UV islands, so textures can smear there. Use Seam Fit Light (few extra faces), Keep UV Seams (up to about twice the faces) or bake with Normal + Color.
+<!-- main-only: uv begin -->
+- **Exact UV seams cost 2-4x the faces, not 2x.** Keeping every UV seam exactly (Exact) needs two to four times the faces of a run without it, depending on how many small islands the source has. Light keeps the seams that matter within the extra-faces allowance; the card says what it left undone, and Keep going or a higher allowance fixes more.
+<!-- main-only: uv end -->
 - **Big scans are slow.** A scan of over a million faces can take a long time on a busy PC, and Blender can pause for a few seconds at a time. Use Effort, or Export Job.
 - **No global patch layout.** CurioMesh has none, and it does not promise exact loops round eyes, mouths or joints without your help. An optional script, `scripts/flowtool.py`, can use QuadWild if you install it separately. It is not in the panel, it covers organic parts only, and it is untested on Linux and macOS.
 
@@ -680,9 +793,25 @@ Yes, from Blender 3.6 LTS up to 5.2. See [Install](#install) for which versions 
 
 </details>
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Contributing
+
+### Help make it better
+
+Found a spot CurioMesh got wrong, or made a better version of it yourself? Send it in. It becomes a test case, and the owner works on it in later versions.
+
+1. In the **Help Make It Better** panel, pick the bad spots and press **Send as a Problem** (or **Share a Fix** when you made a better version). It opens the issue form with your versions filled in. **Save for a Report** only writes the zip (agents: `parts.report`). CurioMesh writes one zip next to your .blend, or where you choose. The zip holds the part files, a `report.md` (CurioMesh, Blender and OS versions, the Use and changed settings, the part numbers, the issue list for those parts and your note) and `settings.json`.
+2. Open a [Bad spot or fixed part](https://github.com/CurioCrafter/CurioMesh/issues/new?template=bad-spot.yml) issue and drag the zip into it.
+3. Fixed it yourself, or had your AI do it through the [parts exchange](docs/PARTS_EXCHANGE.md) (**Send to Agent**, then **Bring Back**)? Say so in the form and tell us how. A better part is as welcome as a bad one. Code is welcome too, as a pull request.
+
+CurioMesh never uploads anything. You attach the zip yourself.
+
+**Privacy:** the zip holds pieces of your mesh. Send only meshes you have the right to share, and look inside the zip before you attach it. The form asks you to agree that what you send may be used as a CurioMesh test case under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+
+More about sending changes is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Other ways to help
 
 - **Questions and help:** [Q&A](https://github.com/CurioCrafter/CurioMesh/discussions/categories/q-a)
 - **Show your retopology:** [Show and tell](https://github.com/CurioCrafter/CurioMesh/discussions/categories/show-and-tell). Before and after screenshots and the settings you used help everyone.
@@ -703,11 +832,12 @@ If CurioMesh saved you time, a [star on GitHub](https://github.com/CurioCrafter/
 
 [![Stars over time](docs/stars.svg)](https://github.com/CurioCrafter/CurioMesh/stargazers)
 
-[Back to top](#curiomesh-free-auto-retopology-and-quad-remesh-add-on-for-blender)
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
 ## Credits
 
 - Test models are free CC0 models from [Poly Haven](https://polyhaven.com); thank you to Poly Haven for making them free for everyone. Models by: Marble bust: Rico Cilliers; Concrete road barrier: Amal Kumar; Old military compressor: Brian Speight; Fire hydrant: Goncalo Felicio; Treasure chest: Rico Cilliers; Gothic statue: Benny Weimer; Lion head: Tina; Horse statue: Rico Cilliers; Chess set: Riley Queen; Spinning wheel: Sofia Pahaoja; Sofa: Kirill Sannikov; Drill press: Viktor; Overhead crane: Timothy3D; Modular wooden pier: Rico Cilliers; Moss rocks: Kless Gyzen; Namaqualand boulder: Greg Zaal, Rico Cilliers; Ship pinnace: James Ray Cock, Rico Cilliers, Nicolo Zubbini, Yann Kervran; Dutch ship: James Ray Cock, Rico Cilliers, Nicolo Zubbini; Coast rocks: Rob Tuytel, Rico Cilliers; Coastal cliff: Rob Tuytel, Rico Cilliers.
+- HUD On as a live switch for every open scene: idea and first version by [xan2622](https://github.com/xan2622) ([pull request 6](https://github.com/CurioCrafter/CurioMesh/pull/6)).
 - Idea from [cav3dw3ll3r](https://github.com/cav3dw3ll3r): fitting each source point to its nearest vertex, shading read from the nearest source points, and the finite test cases.
 - The tidiness score is based on statistics measured from hand-made meshes. It holds no geometry. Sources and licenses are in
   [docs/PATTERN_SOURCES.md](docs/PATTERN_SOURCES.md).
