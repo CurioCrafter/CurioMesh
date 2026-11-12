@@ -29,7 +29,7 @@ class AutoFixHonesty(unittest.TestCase):
     def test_a_fix_that_gains_nothing_is_not_kept(self):
         S = autofix.Scores
         spot = Spot("bent", np.array([0]), np.zeros(3), 1.0)
-        same = autofix.Proposal(Candidate(np.zeros((1, 3))), fixed=[spot], before=S(30.0, 20.0, 5, 0), after=S(30.1, 20.0, 5, 0), judged=True)
+        same = autofix.Proposal(Candidate(np.zeros((1, 3))), fixed=[spot], before=S(30.0, 20.0, 5, 0), after=S(30.01, 20.0, 5, 0), judged=True)
         self.assertEqual(autofix.verdict(trial.Trial(), same), "no better")
         better = autofix.Proposal(Candidate(np.zeros((1, 3))), fixed=[spot], before=S(30.0, 20.0, 5, 0), after=S(30.0, 20.0, 4, 0), judged=True)
         self.assertEqual(autofix.verdict(trial.Trial(), better), "")

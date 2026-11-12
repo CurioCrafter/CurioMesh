@@ -27,6 +27,8 @@ WHY = {  # the reasons of AUTO_FIX.md 2.3, in the readout's words
     "held": "could not be worked on",
 }
 EXTRA = ("poles", "tidy", "loops", "bad")  # measured on top of the tool's own stages: the accept rule needs them
+PASS_GAIN = 0.05  # a pass must lift Tidiness or Loop Quality by this (or remove a pole or bad face), or it changed nothing the result is judged by
+TOP_SCORE = 99.0  # Tidiness and Loop Quality this high (and no pole or bad face) leave nothing for a score to show
 STRENGTH_LEAST = 0.02  # a handle below this moves nothing visible: halving ends there (nothing left to try, not a cap)
 
 FINISHED = "Auto Fix finished: another round found nothing it could make better."
@@ -101,7 +103,13 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
         return "look"
     # spots whose own number got better are not enough: the result must be better by what it is judged by
     moves_mesh = getattr(trial, "fitted", None) is None  # Hard Edges moves nothing: its fix is the angle it settled on
-    return "no better" if proposal.judged and moves_mesh and not _round_gained(b, a) else ""
+    return "no better" if proposal.judged and moves_mesh and _has_room(b) and not _round_gained(b, a, PASS_GAIN) else ""
+
+
+def _has_room(b: Scores) -> bool:
+    """Whether the measured numbers before a pass could still improve: on a mesh already scoring top marks a fix to a spot
+    cannot show up in them, so the spot's own number is the judge there."""
+    return bool(b.poles or b.bad) or any(x is not None and x < TOP_SCORE for x in (b.tidy, b.loops))
 
 
 def _better(before: float, after: float, least: float) -> bool:
@@ -524,7 +532,7 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
         return
 
 
-def _round_gained(b: Scores, a: Scores) -> bool:
+def _round_gained(b: Scores, a: Scores, least: float = MIN_GAIN) -> bool:
     """Whether the round so far made the result better as a whole: a pole or a bad face fewer, or Tidiness or Loop
     Quality up by `MIN_GAIN` (`organize.gained`'s measure). Rounds go on while this holds. Nothing measured: True."""
 
@@ -534,7 +542,7 @@ def _round_gained(b: Scores, a: Scores) -> bool:
     pairs = ((b.poles, a.poles), (b.bad, a.bad), (b.tidy, a.tidy), (b.loops, a.loops))
     if all(x is None or y is None for x, y in pairs):
         return True
-    return up(a.poles, b.poles, 1) or up(a.bad, b.bad, 1) or up(b.tidy, a.tidy, MIN_GAIN) or up(b.loops, a.loops, MIN_GAIN)
+    return up(a.poles, b.poles, 1) or up(a.bad, b.bad, 1) or up(b.tidy, a.tidy, least) or up(b.loops, a.loops, least)
 
 
 def _relay(work, rnd, i, trial, count):
