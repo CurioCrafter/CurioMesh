@@ -202,6 +202,14 @@ def draw_review_button(layout, scale: float = 1.5, count: int | None = None) -> 
     row.operator("curiomesh.seg_review", text=tr(text), icon="VIEWZOOM", depress=reviewing).mode = "SPOTS"
 
 
+def draw_parts_button(layout) -> None:
+    """Review Parts: pick any part and edit it (Redo, quad size, Try Every Method). Always available: Fix Bad Spots is
+    greyed out when there are no bad spots, and a part can still be worth another go."""
+    reviewing = bool(segments.seg.get("reviewing")) and segments.seg.get("review_mode") == "PARTS"
+    row = layout.row()
+    row.operator("curiomesh.seg_review", text=tr("Stop (Esc)" if reviewing else "Review Parts"), icon="OBJECT_DATA", depress=reviewing).mode = "PARTS"
+
+
 def draw_empty(layout, context) -> None:
     box = layout.box()
     active = context.object
@@ -377,6 +385,7 @@ def draw_verdict(layout, gs) -> None:
         line.active = False
         line.label(text="No bad spots", **icons.kw("status_good", "CHECKMARK"))
     draw_review_button(box2, 1.5, len(bad))
+    draw_parts_button(box2)
     sub = box2.row()
     sub.active = False
     sub.label(text=tr("Mark parts to fix, or try the sliders below" if bad else "Next: try the sliders below, then Apply"), icon="FORWARD")
@@ -815,6 +824,7 @@ def draw_fix(layout, context, gs) -> None:
         return
     _help(layout, "fix")
     draw_review_button(layout, 1.5, len(issue_panel.spots()))
+    draw_parts_button(layout)
     draw_spots_line(layout)
     layout.label(text="Parts", **icons.kw("view_parts", "MOD_EXPLODE"))
     row = layout.row()

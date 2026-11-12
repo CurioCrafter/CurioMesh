@@ -9,6 +9,8 @@
   Quality, poles and bad faces as they were is now put back, and crossing faces count as bad faces, so a fix can no longer
   add faces that cut through each other. Auto Fix stops by itself when a round gains nothing. When it found nothing worth
   keeping it says so in plain words, and its summary only names the numbers that improved (no more "Tidiness 30 -> 30").
+- **Review Parts** is a button that is always there under Fix Bad Spots, so you can pick any part and Redo it, change its quad
+  size or Try Every Method even when there are no bad spots.
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
 
