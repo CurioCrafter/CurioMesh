@@ -27,6 +27,7 @@ from .refill import grid_points
 
 RELAX_ROUNDS = 12
 RELAX_STEP = 0.5
+SLIDE_ROUNDS = 12
 
 
 class FaceMesh:
@@ -183,6 +184,7 @@ def build(placed: Placed, counts: dict, relax_rounds: int = RELAX_ROUNDS) -> dic
     uv = untangle(uv, faces, moving, patch)
     uv = relax(placed, uv, faces, moving, relax_rounds)
     uv = _square_up(uv, faces, moving)
+    uv = slide(placed, uv, faces, mesh.role, ids)
     co = placed.chart.to3d(uv)
     faces = _outward(placed, co, uv, faces)
     return {"co": co, "faces": [tuple(int(v) for v in f) for f in faces], "uv": uv, "role": mesh.role, "face_patch": mesh.face_patch, "face_row": mesh.face_row, "nodes": node, "edge_ids": ids, "ring_block": used_block}
@@ -254,6 +256,57 @@ def _square_up(uv: np.ndarray, faces: np.ndarray, moving: np.ndarray, passes: in
                 if s > best_s:
                     best, best_s = uv[v].copy(), s
             uv[v] = best
+    return uv
+
+
+def slide(placed: Placed, uv: np.ndarray, faces: np.ndarray, role: list, ids: dict, rounds: int = SLIDE_ROUNDS, reach: float = 0.45) -> np.ndarray:
+    """Quads that fold or bend past 60 degrees on the surface (across a sharp crease): slide each free corner along
+    the mesh lines through it (a corner on a layout edge only along that edge) to the spot where the worst of its quads
+    is best, within `reach` of the way to its neighbour. The idea of the ring-family block's unfold step, on any patch.
+    Stops when nothing folds or a round moves nothing."""
+    from .patch import quad_quality
+
+    chart = placed.chart
+    users = [[] for _ in range(len(uv))]
+    nbrs = [set() for _ in range(len(uv))]
+    for i, f in enumerate(faces.tolist()):
+        for k, v in enumerate(f):
+            users[v].append(i)
+            nbrs[v].update((f[k - 1], f[(k + 1) % 4]))
+    along = {}
+    for run in ids.values():
+        for k in range(1, len(run) - 1):
+            along[run[k]] = (run[k - 1], run[k + 1])
+    t = np.linspace(0.05, reach, 9)
+    uv = uv.copy()
+    co = chart.to3d(uv)
+    for _ in range(rounds):
+        bad = quad_quality(co[faces]) <= 0.0
+        if not bad.any():
+            break
+        moved = False
+        for v in np.unique(faces[bad]).tolist():
+            if role[v].startswith("node:"):
+                continue
+            mine = faces[users[v]]
+            best_uv, best_q = uv[v].copy(), float(quad_quality(co[mine]).min())
+            start = uv[v].copy()
+            for w in along.get(v, sorted(nbrs[v])):
+                cand = start[None] + t[:, None] * (uv[w] - start)[None]
+                c3 = chart.to3d(cand)
+                keep = co[v].copy()
+                for c2, p3 in zip(cand, c3):
+                    co[v] = p3
+                    q = float(quad_quality(co[mine]).min())
+                    if q > best_q + 1e-9:
+                        best_uv, best_q = c2.copy(), q
+                co[v] = keep
+            if not np.array_equal(best_uv, uv[v]):
+                uv[v] = best_uv
+                co[v] = chart.to3d(best_uv[None])[0]
+                moved = True
+        if not moved:
+            break
     return uv
 
 
