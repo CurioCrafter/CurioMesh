@@ -2233,6 +2233,9 @@ MESSAGES = {
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}: {1} faces, {2}{3}",
     "Checking the new result for bad spots...": "Verificando se o novo resultado tem trechos ruins...",
+    "Step 2 of 5: pick what it is for if you like, then press Start": "Passo 2 de 5: escolha para que serve, se quiser, depois pressione Iniciar",
+    "Step 2 of 5: searching. You can keep using Blender, or press Stop": "Passo 2 de 5: pesquisando. Você pode continuar usando o Blender, ou pressionar Parar",
+    "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "Passo 3 de 5: o Auto Fix está arrumando o resultado. Parar mantém o que ele já corrigiu",
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "O Auto Fix não achou nada que valesse a pena manter: nenhuma correção melhorou os quadrados, então o resultado ficou como estava.",
     "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "Reconstrói os pequenos trechos onde faces apontam para dentro, dobram ou cruzam. Leva até um minuto; recomendado",
 }

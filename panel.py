@@ -134,16 +134,20 @@ STEPS = ("Use", "Auto", "Review", "Fix", "Finish")
 STEP_HINTS = (
     "Click a mesh in the 3D view",
     "Step 1 of 5: pick what it is for, then press Start",
-    "Step 2 of 5: press Start",
+    "Step 2 of 5: pick what it is for if you like, then press Start",
     "Step 3 of 5: check the result, then fix spots or Apply",
     "Step 4 of 5: fix the bad spots, then Apply",
     "Step 5 of 5: applied. Export it or pick another mesh",
 )
 
 
+SEARCHING_HINT = "Step 2 of 5: searching. You can keep using Blender, or press Stop"
+FIXING_HINT = "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far"
+
+
 def current_step(context) -> int:
-    """0 = no mesh, 1 Use, 2 Auto (picked or working), 3 Review, 4 Fix (bad spots), 5 Finish (applied)."""
-    gs = context.scene.curiomesh_guided
+    """0 = no mesh, 1 Use, 2 Auto (ready to Start, or searching), 3 Review, 4 Fix (bad spots), 5 Finish (applied).
+    A mesh with a use picked (Auto is a use) waits at 2: Start is the next press, so step 1 is not shown for it."""
     if G.state["applied"] and not result_ready():
         return 5
     if G._source_mesh(context) is None:
@@ -152,7 +156,16 @@ def current_step(context) -> int:
         return 2
     if result_ready():
         return 4 if serious_spots(G.state["res"]) else 3
-    return 1 if gs.use_auto else 2
+    return 2
+
+
+def step_hint(step: int) -> str:
+    """The grey line under the strip: what to do next, or what is happening now (a search, or Auto Fix after it)."""
+    if G.progress_info("AUTO"):
+        return SEARCHING_HINT
+    if step in (3, 4) and autofix_live.busy():
+        return FIXING_HINT
+    return STEP_HINTS[step]
 
 
 def draw_steps(layout, context) -> None:
@@ -166,7 +179,7 @@ def draw_steps(layout, context) -> None:
     if not _compact():
         sub = layout.row()
         sub.active = False
-        sub.label(text=tr(STEP_HINTS[step]))
+        sub.label(text=tr(step_hint(step)))
 
 
 def draw_dashboard_button(layout, context) -> None:

@@ -2233,6 +2233,9 @@ MESSAGES = {
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}：{1} 个面，{2}{3}",
     "Checking the new result for bad spots...": "正在检查新结果是否有问题处...",
+    "Step 2 of 5: pick what it is for if you like, then press Start": "第 2 步，共 5 步：需要的话先选用途，然后点击开始",
+    "Step 2 of 5: searching. You can keep using Blender, or press Stop": "第 2 步，共 5 步：正在搜索。你可以继续使用 Blender，或点击停止",
+    "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "第 3 步，共 5 步：Auto Fix 正在整理结果。停止会保留已修好的部分",
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix 没有找到值得保留的修复：没有任何修复让四边形变好，所以结果保持原样。",
     "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "重建面朝内、折叠或交叉的小问题处。最多增加一分钟；推荐开启",
 }

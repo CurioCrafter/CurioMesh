@@ -11,6 +11,8 @@
   keeping it says so in plain words, and its summary only names the numbers that improved (no more "Tidiness 30 -> 30").
 - **Review Parts** is a button that is always there under Fix Bad Spots, so you can pick any part and Redo it, change its quad
   size or Try Every Method even when there are no bad spots.
+- **The step strip hint says what is happening**: while the search runs it says it is searching, while Auto Fix runs it says so,
+  and with Auto picked it no longer goes back to "pick what it is for".
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
 
