@@ -26,6 +26,11 @@ Commands:
                                                fix spot N (numbered as measure lists them) and nothing else: --redo
                                                remakes it with smaller quads on the source, --keep-original puts the
                                                source's own faces back there. Refused if it would add bad faces.
+  curiomesh uvs IN -o OUT [--repack] [UV settings]
+                                               New UVs for a model as it is (no retopology, its vertices kept as they
+                                               are, so faces that share no vertex get a cut): a fresh unwrap with few
+                                               cuts, put where the camera sees least. --repack keeps IN's own islands
+                                               and only lays the page out again (New page layout)
   curiomesh preset list                        the built-in and saved presets
   curiomesh preset show NAME                   a preset's settings as JSON (a file --settings reads)
   curiomesh preset save NAME [settings]        save the settings given as a preset of your own
@@ -60,11 +65,26 @@ Writing (for game engines):
   --max-tris N      cut meshes into pieces of at most N triangles (0: no limit)
   --scale S         multiply every coordinate by S
   --up z            OBJ only: write Z up instead of Y up
-Textures (the source needs UVs; there is no unwrapping):
-  --keep-uvs        give the result the source's UVs and colour textures
+UVs and textures:
+  --keep-uvs        give the result the source's UVs and colour textures (a source without UVs gets New UVs)
+  --keep-uv-seams   Seam Fit Exact, with --keep-uvs: every UV seam of the source stays a chain of edges of the result,
+                    so no face crosses one. Can cost several times the faces; rows, evening out and Tidy Up are left
+                    out, and so is --mirror
+  --new-uvs         unwrap the result afresh: few cuts, put where the camera sees least, quad rows kept straight,
+                    packed in whole pixels with a gap that stays clean in mip-maps
+  --uv-stretch P    New UVs: stretch allowed, in percent (default 120). Lower gives more, flatter islands
+  --uv-texture N    the page's size in pixels per side (default 1024): islands sit on whole pixels of it
+  --uv-clean N      the gap keeps islands apart down to this mip size (default 256)
+  --uv-hidden P     surfaces the camera never sees get this percent of the pixels (default 50; 100: all the same)
+  --uv-underside-less   count the underside less when deciding what is seen
+  --uv-cuts-anywhere    don't steer the cuts out of sight
+  --uv-density D    pixels per unit of the model instead of filling the page
+  --uv-keep-going   pack the page again with more effort while a pass still fills it better. It stops by itself
+                    when a pass gains nothing, or at --uv-time
+  --uv-time S       seconds Keep going may take (default 120; 0: no limit). Later passes can take minutes each
   --bake MAPS       normal, color or normal,color: bake these maps into the result's UVs as PNGs next to OUT
                     (normal: the source's surface detail as a tangent-space map; color: from the source's textures).
-                    Implies --keep-uvs
+                    Uses the source's UVs when it has them (--keep-uvs), else New UVs
   --bake-size N     the maps' size in pixels per side (default 2048)
 Other:
   --jobs N          batch: models worked on at once (default 1; at most half the processor cores)
@@ -81,10 +101,11 @@ struct Args {
     max_bad: Option<usize>,
     spot: Option<usize>,
     keep_original: Option<bool>,
+    repack: bool,
 }
 
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { files: vec![], out: None, settings: Settings::default(), report: None, jobs: 1, max_loss: None, max_bad: None, spot: None, keep_original: None };
+    let mut a = Args { files: vec![], out: None, settings: Settings::default(), report: None, jobs: 1, max_loss: None, max_bad: None, spot: None, keep_original: None, repack: false };
     while let Some(w) = words.next() {
         let mut value = |name: &str| words.next().ok_or(format!("{name} needs a value"));
         let number = |s: String, name: &str| s.parse::<f64>().map_err(|_| format!("{name}: not a number: {s}"));
@@ -115,6 +136,18 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--format" => s.export.format = export::Format::parse(&value("--format")?)?,
             "--triangulate" => s.export.triangulate = true,
             "--keep-uvs" => s.keep_uvs = true,
+            "--new-uvs" => s.new_uvs = true,
+            "--keep-uv-seams" => (s.keep_uvs, s.keep_seams) = (true, true),
+            "--uv-stretch" => s.uv.stretch_allowed = number(value("--uv-stretch")?, "--uv-stretch")?.max(0.0),
+            "--uv-texture" => s.uv.texture_px = (number(value("--uv-texture")?, "--uv-texture")? as usize).max(16),
+            "--uv-clean" => s.uv.clean_px = (number(value("--uv-clean")?, "--uv-clean")? as usize).max(1),
+            "--uv-hidden" => s.uv.hidden_pct = number(value("--uv-hidden")?, "--uv-hidden")?.clamp(0.0, 100.0),
+            "--uv-underside-less" => s.uv.all_sides = false,
+            "--uv-cuts-anywhere" => s.uv.out_of_sight = false,
+            "--uv-density" => s.uv.density = Some(number(value("--uv-density")?, "--uv-density")?).filter(|d| *d > 0.0),
+            "--uv-keep-going" => s.uv_keep_going = true,
+            "--uv-time" => s.uv_time = number(value("--uv-time")?, "--uv-time")?.max(0.0),
+            "--repack" => a.repack = true,
             "--bake" => s.set_bake(&value("--bake")?.split(',').collect::<Vec<_>>())?,
             "--bake-size" => s.bake_size = (number(value("--bake-size")?, "--bake-size")? as usize).clamp(16, 16384),
             "--max-tris" => s.export.max_tris = number(value("--max-tris")?, "--max-tris")? as usize,
@@ -192,6 +225,24 @@ fn fix_spot(a: &Args) -> Result<ExitCode, String> {
     println!("Bad faces: {} -> {}", done.bad_before, done.bad_after);
     println!("View change: {was:.2}% -> {now:.2}%");
     println!("Saved {}", out.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn uvs(a: &Args) -> Result<ExitCode, String> {
+    let [_, input] = a.files.as_slice() else { return Err("uvs needs one input file".into()) };
+    let out = a.out.clone().ok_or("uvs needs -o OUT")?;
+    let mut target = a.settings.export.clone();
+    target.format = export::Format::parse(out.extension().and_then(|e| e.to_str()).unwrap_or("")).map_err(|_| format!("{}: OUT must end in .obj or .glb", out.display()))?;
+    // as it is, not welded: welding would fuse parts that only touch into edges three faces share, which no unwrap
+    // can lay flat, and would join the islands New page layout is asked to keep
+    let mut mesh = io::read(input)?;
+    println!("{}: {} faces", input.display(), mesh.faces());
+    let mut log = |line: &str| println!("{line}");
+    let verdict = if a.repack { settings::repack(&mut mesh, &a.settings, &mut log)? } else { settings::unwrap(&mut mesh, &a.settings, &mut log)? };
+    println!("{}", verdict.text());
+    export::write(&mesh, &out, &target)?;
+    println!("Saved {}", out.display());
+    write_report(&a.report, json!({"faces": mesh.faces(), "verdict": verdict.title, "level": verdict.level, "uv": verdict.numbers.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>()}))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -310,6 +361,7 @@ fn run(a: Args) -> Result<ExitCode, String> {
         Some("batch") => batch_run(&a),
         Some("sizes") => sizes(&a),
         Some("fix") => fix_spot(&a),
+        Some("uvs") => uvs(&a),
         _ => single(a),
     }
 }

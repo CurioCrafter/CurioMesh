@@ -198,14 +198,32 @@ Pieces are separate objects in one file.
 
 | Option | What it does |
 |---|---|
-| `--keep-uvs` | Give the result the source's UVs, so the source's own textures fit it. The OBJ gets a .mtl naming each material's colour texture; the .glb carries the textures inside. |
-| `--bake normal`, `color` or `normal,color` | Bake maps into the result's UVs, as PNGs next to the result (`NAME_normal.png`, `NAME_color.png`; with several materials, one pair per material). Implies `--keep-uvs`. |
+| `--keep-uvs` | Give the result the source's UVs, so the source's own textures fit it. The OBJ gets a .mtl naming each material's colour texture; the .glb carries the textures inside. A source without UVs gets New UVs. |
+| `--keep-uv-seams` | Seam Fit Exact: every UV seam of the source stays a line of edges in the result, so no face crosses one. Can cost several times the faces. Rows, evening out, Tidy Up and `--mirror` are left out of such a result. |
+| `--new-uvs` | Unwrap the result afresh: few cuts, put where the camera sees least, rows of quads kept straight, islands packed on whole pixels with a gap that stays clean in mip-maps. |
+| `--uv-stretch P` | New UVs: stretch allowed, in percent. Default 120. Lower gives more, flatter islands and more cuts. |
+| `--uv-texture N`, `--uv-clean N` | The page's size in pixels per side (default 1024), and the mip size down to which the gap keeps islands apart (default 256). |
+| `--uv-hidden P` | Surfaces the camera never sees get P% of the pixels. Default 50; 100 gives every surface the same. `--uv-underside-less` counts the underside less when deciding what is seen. |
+| `--uv-cuts-anywhere` | Don't steer the cuts out of sight. |
+| `--uv-density D` | Pixels per unit of the model, instead of filling the page. |
+| `--uv-keep-going`, `--uv-time S` | Pack the page again with more effort while a pass still fills it better. It stops by itself when a pass gains nothing, or after S seconds (default 120; 0 is no limit), and says which. |
+| `--bake normal`, `color` or `normal,color` | Bake maps into the result's UVs, as PNGs next to the result (`NAME_normal.png`, `NAME_color.png`; with several materials, one pair per material). Uses the source's UVs when it has them, else New UVs. |
 | `--bake-size N` | Pixels per side of the maps. Default 2048. |
 
-In the app: More options, Keep the UVs and Bake.
+In the app: More options, Keep the UVs, New UVs and Bake.
 
-- **The source needs UVs.** They are read from OBJ (`vt`), glTF and .glb (`TEXCOORD_0`) and PLY (`u v` or `s t`).
-  CurioMesh doesn't unwrap: a model without UVs gets a result without them, and says so.
+`curiomesh uvs IN -o OUT` gives a model New UVs as it is, with no retopology. Its vertices stay as they are, so
+faces that share no vertex get a cut between them. With `--repack` it keeps the model's own islands and only lays
+the page out again.
+
+Every result with UVs gets a verdict line, the add-on's: "UVs: Good for baking. 64% of the page used, 36 islands, 0
+flipped, ...". New UVs are Bad below 40% of the page used; kept UVs count the faces that cross a seam, the texture
+drift and flipped faces against the source's own.
+
+- **A source's UVs** are read from OBJ (`vt`), glTF and .glb (`TEXCOORD_0`) and PLY (`u v` or `s t`). A model
+  without UVs gets New UVs when you ask for UVs or a bake, and says so.
+- **New UVs and the source's textures.** The source's colour texture fits the source's UVs only. With New UVs, add
+  `--bake color` to paint it onto the new ones; without that, the result names no colour texture.
 - **How UVs are carried over.** Each corner of the result takes the UV of the nearest point on the source. A face
   that lands across a UV seam takes the UV island under its centre, and its other corners are looked up again on
   that island only. A corner on a seam has one UV per face, as in the source.
@@ -254,9 +272,17 @@ results here have 5-9% more faces.
 
 ## Known limits
 
-- The Blender add-on still does more: part-by-part sizing, rows of loops beside a drawn loop, new UVs (unwrapping), repair, Redo
-  Rough Spots and Tidy Up. The standalone keeps the source's UVs and bakes normal and colour maps, but can't unwrap a
-  model that has none, and writes no FBX.
+- The Blender add-on still does more: part-by-part sizing, rows of loops beside a drawn loop, repair, Redo Rough
+  Spots, Seam Fit Light, Cut here / Join here, the Tidy Tools, Face Loops, Auto Fix and History. The standalone
+  writes no FBX.
+- New UVs fill less of the page when the result is thousands of small pieces: a sailing ship's 3,100 islands use
+  19% of it, where a marble bust's 36 use 64%. Each island needs its gap. A smaller `--uv-clean` narrows the gap.
+- New UVs put every material on one page. Baked maps are still one per material, so each holds its own islands only.
+- New UVs take minutes on very big results (158 s for 113,000 quads) and have not been run on a million. If memory
+  gets short they stop with a message and leave the result without UVs.
+- UVs kept from the source can have a few flipped faces next to its seams (17 to 29 of 7,000 on a marble bust); the
+  verdict counts them. `--keep-uv-seams` takes away the faces that cross a seam, not these.
+- In the app, Keep going can't be stopped part way: it ends by itself or at its time limit.
 - A rough scan judged as it is can keep nearly all its faces at a small limit: the camera sees every bump turn. If you
   will bake a normal map, turn on **Judge as baked** (More options, or `--baked`; Scan Cleanup has it on): the bumps
   then don't count, and a scan drops to a few thousand faces.

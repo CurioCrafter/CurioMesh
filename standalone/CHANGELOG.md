@@ -1,5 +1,47 @@
 # CurioMesh Standalone changelog
 
+## 0.5.0 - not released yet
+
+Up to date with CurioMesh 0.9.9: the add-on's UV kernels and its reducer are compiled in from the same files.
+
+- **New UVs.** `--new-uvs` (app: More options, New UVs) unwraps the result afresh with the add-on's own pipeline: few
+  cuts, put where the camera sees least, the rows of quads kept straight, islands packed by their outlines on whole
+  pixels with a gap that stays clean in mip-maps. A model without UVs now gets New UVs whenever UVs are needed, so a
+  normal map can be baked for any model. Measured on the Game Asset results of 23 free test models at a 1024 px
+  page: no overlaps on any, no flipped faces on 22 (3 of 40,972 on a sailing ship). Space used: marble bust 64%
+  (7,038 quads, 36 islands, 4 s), lion head 70%, horse statue 70%, road barrier 67%, fire hydrant 55% (24,777 quads,
+  371 islands, 5 s), drill press 55%, chess set 53%, a boulder scan 54% (113,136 quads, 158 s). The verdict is Good
+  on 17, Check on 4 and Bad on 2: two sailing ships whose 2,300 and 3,100 small islands fill 22% and 19%.
+- **The page.** `--uv-texture N` (the page's size), `--uv-clean N` (the gap keeps islands apart down to this mip
+  size), `--uv-hidden P` (surfaces the camera never sees get P% of the pixels, 50 by default),
+  `--uv-underside-less`, `--uv-cuts-anywhere`, `--uv-stretch P` (stretch allowed, 120 by default) and
+  `--uv-density D` (pixels per unit instead of filling the page). None has an upper end.
+- **Keep going.** `--uv-keep-going` (app: Keep going) packs the page again with more effort while a pass still fills
+  it better, and stops by itself when one gains nothing. Later passes search much harder, so it also stops at
+  `--uv-time` seconds (120 by default, 0 for no limit) and says so when that is why it stopped. On the marble bust
+  four passes made the islands 2% bigger.
+- **`curiomesh uvs IN -o OUT`** gives any model New UVs as it is, with no retopology and its vertices as they are;
+  `--repack` keeps its own islands and only lays the page out again (the add-on's New page layout).
+- **Never runs the computer out of memory.** While New UVs work, free memory is watched; if it gets short (under 8%
+  of the RAM, or 2 GB) the job ends with a message instead of the program closing. The solver's memory is shared out
+  between the threads, since here the islands are flattened side by side.
+- **A verdict on the UVs**, the add-on's: every result with UVs gets one line, such as "UVs: Good for baking. 64% of
+  the page used, 36 islands, 0 flipped". For UVs kept from the source it counts the faces that cross a seam, the
+  texture drift in pixels and flipped faces, judged against the source's own.
+- **Seam Fit Exact.** `--keep-uv-seams` (app: Keep every UV seam, under Keep the UVs) keeps every UV seam of the
+  source as a line of edges in the result, so no face crosses one. Marble bust: faces across a seam 493 (7.0%) to 0,
+  texture drift 1.8 px to 0.8 px, for 7,462 quads instead of 7,038. Rows, evening out, Tidy Up and mirroring are left
+  out of such a result for now, because they don't know the seams yet.
+- **Reducer.** It now refuses collapses that push one side of a thin part through the other (the add-on's 0.9.9
+  reducer). The fire hydrant keeps 7% more faces at the same limit (23,082 to 24,777 quads); the marble bust and the
+  road barrier are unchanged (7,038 and 2,277).
+- With New UVs the source's own colour texture no longer fits, so it is not named for the result: add a colour bake
+  (`--bake color`) to carry it across. The log says so.
+- Settings files gain `new_uvs`, `keep_uv_seams`, `uv_stretch`, `uv_texture`, `uv_clean_down_to`,
+  `uv_hidden_parts`, `uv_seams_out_of_sight`, `uv_all_sides`, `uv_density`, `uv_keep_going` and `uv_time`.
+- Not in this release, from the add-on's 0.9.9: Seam Fit Light, Bake those spots, Cut here / Join here, Tidy Up's
+  Fewer Poles with Again and Keep Tidying, the Tidy Tools, Face Loops, Auto Fix and History.
+
 ## 0.4.1
 
 - The 0.4.0 features below, released: 0.4.0's Mac build stopped on a test bound too tight for the rounding of ARM

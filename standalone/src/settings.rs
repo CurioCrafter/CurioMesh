@@ -5,7 +5,7 @@
 
 use crate::export::Target;
 use crate::io::Mesh;
-use crate::{mirror, retopo};
+use crate::{mirror, newuv, retopo};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,11 @@ pub struct Settings {
     pub mirror: Mirror,
     pub export: Target,
     pub keep_uvs: bool, // give the result the source's UVs (a bake does too)
+    pub keep_seams: bool, // Seam Fit Exact: with the source's UVs kept, every UV seam stays an edge of the result
+    pub new_uvs: bool,  // unwrap the result afresh instead (also what a source without UVs gets)
+    pub uv: newuv::Settings,
+    pub uv_keep_going: bool, // pack the page again and again while it fills better
+    pub uv_time: f64,        // seconds Keep going may take (0: no limit); later passes search far harder and can take minutes
     pub bake_normal: bool,
     pub bake_color: bool,
     pub bake_size: usize,
@@ -56,7 +61,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { detail: 6.0, reduce_to: None, pixels: 192, gpu: true, rows: true, baked: false, tidy: 0.0, mirror: Mirror::Off, export: Target::default(), keep_uvs: false, bake_normal: false, bake_color: false, bake_size: 2048, strokes: vec![] }
+        Settings { detail: 6.0, reduce_to: None, pixels: 192, gpu: true, rows: true, baked: false, tidy: 0.0, mirror: Mirror::Off, export: Target::default(), keep_uvs: false, keep_seams: false, new_uvs: false, uv: newuv::Settings::default(), uv_keep_going: false, uv_time: 120.0, bake_normal: false, bake_color: false, bake_size: 2048, strokes: vec![] }
     }
 }
 
@@ -135,7 +140,7 @@ pub fn save_preset(name: &str, settings: &Settings) -> Result<PathBuf, String> {
 
 impl Settings {
     pub fn retopo(&self) -> retopo::Settings {
-        retopo::Settings { detail: self.detail, reduce_to: self.reduce_to, pixels: self.pixels, gpu: self.gpu, rows: self.rows, baked: self.baked, tidy: self.tidy, strokes: self.strokes.clone() }
+        retopo::Settings { detail: self.detail, reduce_to: self.reduce_to, pixels: self.pixels, gpu: self.gpu, rows: self.rows, baked: self.baked, tidy: self.tidy, strokes: self.strokes.clone(), seams: self.keep_seams && self.wants_uvs() && !self.new_uvs && self.mirror == Mirror::Off }
     }
 
     /// The settings for the mesh `work_on` gave: with a mirror, the strokes moved onto the half that is solved.
@@ -160,6 +165,17 @@ impl Settings {
             "mirror": self.mirror.word(),
             "export": self.export.to_json(),
             "keep_uvs": self.keep_uvs,
+            "keep_uv_seams": self.keep_seams,
+            "new_uvs": self.new_uvs,
+            "uv_stretch": self.uv.stretch_allowed,
+            "uv_texture": self.uv.texture_px,
+            "uv_clean_down_to": self.uv.clean_px,
+            "uv_hidden_parts": self.uv.hidden_pct,
+            "uv_seams_out_of_sight": self.uv.out_of_sight,
+            "uv_all_sides": self.uv.all_sides,
+            "uv_density": self.uv.density,
+            "uv_keep_going": self.uv_keep_going,
+            "uv_time": self.uv_time,
             "bake": self.bake_words(),
             "bake_size": self.bake_size,
         });
@@ -171,7 +187,12 @@ impl Settings {
 
     /// Does the result get UVs?
     pub fn wants_uvs(&self) -> bool {
-        self.keep_uvs || self.bake_normal || self.bake_color
+        self.keep_uvs || self.new_uvs || self.bake_normal || self.bake_color
+    }
+
+    /// Are the result's UVs made afresh (asked for, or the source has none to keep)?
+    pub fn fresh_uvs(&self, source: &Mesh) -> bool {
+        self.wants_uvs() && (self.new_uvs || source.uv.is_empty())
     }
 
     pub fn bake_words(&self) -> Vec<&'static str> {
@@ -218,6 +239,18 @@ impl Settings {
                 "mirror" => self.mirror = Mirror::parse(v.as_str().ok_or("settings: mirror must be off, auto, x, y or z")?)?,
                 "export" => self.export.apply(v.as_object().unwrap_or(&empty))?,
                 "keep_uvs" => self.keep_uvs = flag(k, v)?,
+                "keep_uv_seams" => self.keep_seams = flag(k, v)?,
+                "new_uvs" => self.new_uvs = flag(k, v)?,
+                // Sizes and percents have no upper end: a bigger page or more stretch only takes longer or looks worse.
+                "uv_stretch" => self.uv.stretch_allowed = number(k, v)?.max(0.0),
+                "uv_texture" => self.uv.texture_px = (number(k, v)? as usize).max(16),
+                "uv_clean_down_to" => self.uv.clean_px = (number(k, v)? as usize).max(1),
+                "uv_hidden_parts" => self.uv.hidden_pct = number(k, v)?.clamp(0.0, 100.0),
+                "uv_seams_out_of_sight" => self.uv.out_of_sight = flag(k, v)?,
+                "uv_all_sides" => self.uv.all_sides = flag(k, v)?,
+                "uv_density" => self.uv.density = if v.is_null() { None } else { Some(number(k, v)?).filter(|d| *d > 0.0) },
+                "uv_keep_going" => self.uv_keep_going = flag(k, v)?,
+                "uv_time" => self.uv_time = number(k, v)?.max(0.0),
                 "bake" => {
                     let words: Option<Vec<&str>> = match v {
                         Value::String(s) => Some(s.split(',').collect()),
@@ -297,26 +330,90 @@ pub fn finish(source: &Mesh, settings: &Settings, work: &Work, mut out: retopo::
         log(&format!("  Mirrored: {} faces, {seam} corners on the seam, {:.2}% of the view changed", whole.faces(), out.loss));
         out.mesh = whole;
     }
-    if settings.wants_uvs() {
-        if source.uv.is_empty() {
-            log(NO_UVS);
-        } else {
-            let report = crate::uv::transfer(source, &mut out.mesh);
-            log(&format!("  {}", report.text()));
+    if settings.fresh_uvs(source) {
+        if !settings.new_uvs {
+            log("  The source has no UVs: the result gets New UVs.");
+        }
+        match unwrap(&mut out.mesh, settings, log) {
+            Ok(verdict) => log(&format!("  {}", verdict.text())),
+            Err(e) => log(&format!("  No UVs: {e}")),
+        }
+    } else if settings.wants_uvs() {
+        let report = crate::uv::transfer(source, &mut out.mesh);
+        log(&format!("  {}", report.text()));
+        if let Some(verdict) = newuv::check(&out.mesh, Some(source), None, settings.uv.texture_px) {
+            log(&format!("  {}", verdict.text()));
         }
     }
     out
 }
 
-pub const NO_UVS: &str = "The source has no UVs, so the result has none and nothing is baked: UVs and baking need a source with UVs.";
+/// New UVs for `mesh`, as `settings.uv` says, with Keep going when asked: the page is packed again with more effort
+/// while a pass still fills it better, and stops by itself when one gains nothing.
+pub fn unwrap(mesh: &mut Mesh, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<newuv::Verdict, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let mut layout = newuv::new_uvs(mesh, &[], &settings.uv, &never)?;
+    log(&format!("  New UVs: {} islands in {:.1} s", layout.charts, started.elapsed().as_secs_f64()));
+    keep_packing(mesh, &mut layout, settings, log);
+    layout.messages.iter().for_each(|m| log(&format!("  {m}")));
+    mesh.uv = layout.uv.clone();
+    newuv::check(mesh, None, Some(&layout), settings.uv.texture_px).ok_or_else(|| "the UV check was stopped".to_string())
+}
+
+fn keep_packing(mesh: &Mesh, layout: &mut newuv::Layout, settings: &Settings, log: &mut dyn FnMut(&str)) {
+    if !settings.uv_keep_going {
+        return;
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // The time limit is a setting, not a cap: a pass that is cut short hands back the best page it reached.
+    let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (started, limit) = (std::time::Instant::now(), settings.uv_time);
+    std::thread::scope(|scope| {
+        if limit > 0.0 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) && started.elapsed().as_secs_f64() < limit {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                stop.store(!done.load(Ordering::Relaxed), Ordering::Relaxed);
+            });
+        }
+        let (first, mut passes) = (layout.scale, 0);
+        while !stop.load(Ordering::Relaxed) && newuv::keep_going(mesh, layout, &settings.uv, &stop) {
+            passes += 1;
+            log(&format!("  Keep going, pass {passes}: the islands are {:.2}% bigger than at the start", 100.0 * (layout.scale / first - 1.0)));
+        }
+        done.store(true, Ordering::Relaxed);
+        if stop.load(Ordering::Relaxed) {
+            log(&format!("  Keep going stopped at its time limit ({limit} s) with the page still improving. A longer limit (uv_time, --uv-time; 0 is no limit) keeps going."));
+        } else {
+            log(&format!("  Keep going stopped by itself: pass {} gained nothing.", passes + 1));
+        }
+    });
+}
+
+/// New page layout: the islands `mesh` has, packed again.
+pub fn repack(mesh: &mut Mesh, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<newuv::Verdict, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let mut layout = newuv::repack(mesh, &settings.uv, &never)?;
+    keep_packing(mesh, &mut layout, settings, log);
+    layout.messages.iter().for_each(|m| log(&format!("  {m}")));
+    mesh.uv = layout.uv.clone();
+    newuv::check(mesh, None, Some(&layout), settings.uv.texture_px).ok_or_else(|| "the UV check was stopped".to_string())
+}
 
 /// Write a result as `settings.export` says. With UVs the source's colour textures are named for it, and the maps
 /// asked for are baked first (PNGs next to `path`). Returns how many pieces were written.
 pub fn write(source: &Mesh, mesh: &Mesh, path: &Path, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<usize, String> {
     let mut maps = vec![crate::export::Maps::default(); mesh.materials.len()];
     if !mesh.uv.is_empty() {
-        for (m, texture) in source.textures.iter().enumerate().take(maps.len()) {
-            maps[m].color = texture.clone();
+        if !settings.fresh_uvs(source) {
+            // the source's own textures only fit the source's UVs; New UVs get a colour map from a colour bake
+            for (m, texture) in source.textures.iter().enumerate().take(maps.len()) {
+                maps[m].color = texture.clone();
+            }
+        } else if !settings.bake_color && source.textures.iter().any(Option::is_some) {
+            log("  The model's colour texture does not fit New UVs: add a colour bake to carry it across.");
         }
         let baked = crate::bake::bake(source, mesh, settings.bake_size, settings.bake_normal, settings.bake_color, path, log)?;
         for (m, b) in baked.into_iter().enumerate() {

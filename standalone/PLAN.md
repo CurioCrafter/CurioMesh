@@ -31,7 +31,8 @@ Release gate: before a public download, it must beat AutoRemesher on hard-surfac
   | Decimate | `qem.rs`: own Garland-Heckbert edge-collapse reducer (published 1997 method) |
   | BVH ray casting (camera pictures) | `geom.rs` (CPU depth buffers) and `gpu.rs` (wgpu) |
   | KDTree / BVH nearest | `near.rs` own trees |
-  | QuadriFlow, Remesh, UV unwrap | not used yet. The Animation and Sculpt presets need an own field remesher; UVs stay out |
+  | QuadriFlow, Remesh | not used yet. The Animation and Sculpt presets need an own field remesher |
+  | UV unwrap | `src/newuv.rs` over the add-on's own UV kernels (`native/src/uv*.rs`), since 0.5.0; what came over from 0.9.9 and what did not is in `PORT_0.9.9.md` |
 - Dependency licences (the `cargo metadata` lock for Windows, 108 crates): MIT, Apache-2.0, MIT-or-Apache,
   BSD-2/3-Clause, ISC, Zlib, Unlicense, 0BSD and Unicode-3.0. All are GPL-3.0-compatible, with no copyleft-incompatible
   or unlicensed crates. New compared with the add-on: tobj (MIT), gltf (MIT OR Apache-2.0), serde_json, and the image

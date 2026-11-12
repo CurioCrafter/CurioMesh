@@ -775,6 +775,38 @@ impl App {
             });
             ui.checkbox(&mut c.baked, "Judge as baked (normal map)").on_hover_text("For a model that will get a normal map baked from the original, such as a scan: fine bumps the map will paint back don't count, moved outlines and shading do. Far fewer faces on rough surfaces. Scan Cleanup turns it on.");
             ui.checkbox(&mut c.keep_uvs, "Keep the UVs").on_hover_text("Give the result the model's own UVs, so its textures fit the result too.");
+            if c.keep_uvs && !c.new_uvs && !no_uvs {
+                ui.checkbox(&mut c.keep_seams, "Keep every UV seam").on_hover_text("Seam Fit Exact: every UV seam of the model stays a line of edges in the result, so no face crosses one and the texture fits exactly. Can cost several times the faces. Rows, evening out, Tidy Up and mirroring are left out.");
+            }
+            ui.checkbox(&mut c.new_uvs, "New UVs").on_hover_text("Unwrap the result afresh: few cuts, put where the camera sees least, with the rows of quads kept straight. A model without UVs gets these whenever UVs are needed.");
+            if c.new_uvs || (no_uvs && (c.keep_uvs || c.bake_normal || c.bake_color)) {
+                ui.horizontal(|ui| {
+                    ui.label("Stretch allowed");
+                    // the slider's end is for feel only: a higher number can be typed
+                    ui.add(egui::Slider::new(&mut c.uv.stretch_allowed, 0.0..=300.0).suffix("%").step_by(5.0).clamping(egui::SliderClamping::Never)).on_hover_text("How far an island may stretch to stay in one piece. Lower gives more, flatter islands and more cuts.");
+                });
+                c.uv.stretch_allowed = c.uv.stretch_allowed.max(0.0);
+                ui.horizontal(|ui| {
+                    ui.label("Texture size");
+                    egui::ComboBox::from_id_salt("uv_texture").selected_text(format!("{0} x {0}", c.uv.texture_px)).show_ui(ui, |ui| {
+                        for size in [512, 1024, 2048, 4096, 8192] {
+                            ui.selectable_value(&mut c.uv.texture_px, size, format!("{size} x {size}"));
+                        }
+                    }).response.on_hover_text("The page the islands are packed on: they sit on whole pixels of it, with a gap that stays clean in mip-maps.");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Hidden parts get");
+                    ui.add(egui::Slider::new(&mut c.uv.hidden_pct, 0.0..=100.0).suffix("%").step_by(5.0)).on_hover_text("Surfaces the camera never sees get this share of the pixels, so what is seen gets more.");
+                });
+                ui.checkbox(&mut c.uv.all_sides, "Seen from all sides").on_hover_text("Off: the underside counts less when deciding what is seen.");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut c.uv_keep_going, "Keep going").on_hover_text("Pack the page again with more effort while a pass still fills it better. It stops by itself when a pass gains nothing, or at the time limit.");
+                    if c.uv_keep_going {
+                        ui.label("for at most");
+                        ui.add(egui::DragValue::new(&mut c.uv_time).range(0.0..=f64::INFINITY).speed(5.0).suffix(" s")).on_hover_text("How long Keep going may take. 0 is no limit. Later passes search much harder and can take minutes each.");
+                    }
+                });
+            }
             ui.horizontal(|ui| {
                 ui.label("Bake");
                 ui.checkbox(&mut c.bake_normal, "Normal map").on_hover_text("The model's surface detail as a normal map on the result's UVs, saved as a PNG next to the result.");
@@ -790,8 +822,8 @@ impl App {
                     }).response.on_hover_text("Pixels per side of the baked maps.");
                 });
             }
-            if no_uvs && (c.keep_uvs || c.bake_normal || c.bake_color) {
-                ui.label(RichText::new("This model has no UVs. UVs and baking need a source with UVs.").small().color(MUTED));
+            if no_uvs && !c.new_uvs && (c.keep_uvs || c.bake_normal || c.bake_color) {
+                ui.label(RichText::new("This model has no UVs, so the result gets New UVs.").small().color(MUTED));
             }
             ui.checkbox(&mut c.gpu, "Use the graphics card").on_hover_text("Draw the camera pictures on the graphics card. Faster. Turn it off if it fails on your computer.");
             };

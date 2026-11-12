@@ -294,4 +294,23 @@ mod tests {
             assert!(vs.iter().all(|&v| (v >= 0.5) == (vs[0] >= 0.5)), "face {f} mixes islands: {vs:?}");
         }
     }
+
+    #[test]
+    fn exact_seams_keep_every_face_on_one_side() {
+        let source = plane(16); // its UV seam runs along x = 0.5
+        let run = |seams: bool| {
+            let settings = crate::retopo::Settings { detail: 6.0, reduce_to: None, pixels: 64, gpu: false, rows: true, baked: false, tidy: 0.0, strokes: vec![], seams };
+            crate::retopo::retopo(&source, &settings, |_| {}).unwrap().mesh
+        };
+        let across = |m: &Mesh| (0..m.faces()).filter(|&f| {
+            let xs: Vec<f64> = m.face(f).iter().map(|&v| m.points[3 * v as usize]).collect();
+            xs.iter().any(|&x| x < 0.5 - 1e-9) && xs.iter().any(|&x| x > 0.5 + 1e-9)
+        }).count();
+        assert!(across(&run(false)) > 0, "the plain result should cross the seam, or this test shows nothing");
+        let mut kept = run(true);
+        assert_eq!(across(&kept), 0);
+        transfer(&source, &mut kept);
+        let verdict = crate::newuv::check(&kept, Some(&source), None, 1024).unwrap();
+        assert_eq!(verdict.get("straddle_faces"), 0.0, "{}", verdict.text());
+    }
 }

@@ -33,6 +33,7 @@ pub struct Settings {
     pub baked: bool,               // judge the result as it will look with a normal map baked from the source
     pub tidy: f64,                 // Tidy Up: 0 off, 0.5 one round of redrawing patches round poles, 1 two rounds + spinning
     pub strokes: Vec<Vec<[f64; 3]>>, // guided edge loops: polylines on the surface the result must carry as edge loops
+    pub seams: bool,               // Seam Fit Exact: every UV seam of the source stays a chain of edges of the result
 }
 
 pub struct Outcome {
@@ -319,7 +320,7 @@ fn close_guided(points: &[f64], indptr: &[i64], flat: &[i64], material: &[i64], 
 
 pub fn retopo(source: &Mesh, settings: &Settings, mut log: impl FnMut(&str)) -> Result<Outcome, String> {
     let started = Instant::now();
-    let prepared = Prepared::new(source, settings.pixels, settings.gpu, settings.baked, &mut log);
+    let prepared = Prepared::new(source, settings.pixels, settings.gpu, settings.baked, settings.seams, &mut log);
     let mut out = prepared.solve(settings, log)?;
     out.seconds = started.elapsed().as_secs_f64();
     Ok(out)
@@ -338,10 +339,11 @@ pub struct Prepared<'a> {
     source_tree: near::FaceTree,
     baked: bool,
     source_normals: Vec<[f64; 3]>, // per source face, for what a bake paints
+    seams: bool,                   // the reduction kept the source's UV seams
 }
 
 impl<'a> Prepared<'a> {
-    pub fn new(source: &'a Mesh, pixels: usize, gpu: bool, baked: bool, log: &mut dyn FnMut(&str)) -> Prepared<'a> {
+    pub fn new(source: &'a Mesh, pixels: usize, gpu: bool, baked: bool, seams: bool, log: &mut dyn FnMut(&str)) -> Prepared<'a> {
         let (tris, owner) = triangles(source);
         let tri_material: Vec<i64> = owner.iter().map(|&f| source.material[f as usize]).collect();
         let tri_piece = pieces(&tris, source.points.len() / 3);
@@ -352,10 +354,16 @@ impl<'a> Prepared<'a> {
         let reference = pictures(&source.points, &tris, &view);
         log(&format!("Reducing {} triangles", tris.len() / 3));
         let tris_u32: Vec<u32> = tris.iter().map(|&v| v as u32).collect();
-        let run = qem::run(&source.points, &tris_u32, &[], 4);
+        // Seam Fit Exact: the reducer keeps every UV seam as a chain of edges (`uvqem`); with none it runs as ever.
+        let seam_pairs = if seams { uv_seam_edges(source) } else { Vec::new() };
+        if seams {
+            log(&format!("  Keeping {} UV seam edges as borders", seam_pairs.len() / 2));
+        }
+        let seams = !seam_pairs.is_empty();
+        let run = qem::run_seams(&source.points, &tris_u32, &[], &seam_pairs, None, crate::uvqem::SEAM_PX, 4);
         let source_tree = near::FaceTree::new(&source.points, &source.indptr, &source.flat);
         let source_normals = face_normals_of(source);
-        Prepared { source, tris, tri_piece, tags, view, reference, run, source_tree, baked, source_normals }
+        Prepared { source, tris, tri_piece, tags, view, reference, run, source_tree, baked, source_normals, seams }
     }
 
     /// The view change of `mesh` against the source, in percent: as it is, or as it will look once baked.
@@ -380,13 +388,16 @@ impl<'a> Prepared<'a> {
         let (lines, mut stroke_notes) = crate::strokes::lay(&settings.strokes, &self.source_tree, size);
         let mut missed = 0;
         let mut make = |wanted: usize| -> Result<(Mesh, f64), String> {
-            let (points, level_tris, from) = run.level(wanted as u32);
+            let (points, level_tris, from, seam_left) = run.level_seams(wanted as u32);
             let material: Vec<i64> = from.iter().map(|&t| tags[t as usize]).collect();
+            // no quad is paired across a UV seam that is left
+            let seam_guide: HashSet<(i64, i64)> = seam_left.chunks_exact(2).map(|e| (e[0].min(e[1]), e[0].max(e[1]))).collect();
             let out = if lines.is_empty() {
-                pair_and_close(&points, &level_tris, &material, &source.materials)?
+                pair_and_close_guided(&points, &level_tris, &material, &source.materials, &seam_guide)?
             } else {
-                let (points, level_tris, material, guide, lost) = crate::strokes::cut_in(points, level_tris, material, &lines, &self.source_tree);
+                let (points, level_tris, material, mut guide, lost) = crate::strokes::cut_in(points, level_tris, material, &lines, &self.source_tree);
                 missed = lost;
+                guide.extend(seam_guide);
                 pair_and_close_guided(&points, &level_tris, &material, &source.materials, &guide)?
             };
             looks += 1;
@@ -460,7 +471,11 @@ impl<'a> Prepared<'a> {
         // Rows and evening out together may add at most TURN_LOSS points, and stay within 110% of the detail asked for
         // unless the search result was already over (the add-on's rule for spinning edges at poles).
         let limit = if settings.reduce_to.is_some() { change + TURN_LOSS } else { (change + TURN_LOSS).min(change.max(1.1 * settings.detail)) };
-        if settings.rows && !lines.is_empty() {
+        if self.seams {
+            // ponytail: rows, spinning, relaxing and Tidy Up know nothing of the seams yet (the add-on pins seam corners
+            // in each); until they do, an exact result is left as reduced, so its seams stay exactly where they are.
+            log("  Rows, evening out and Tidy Up left out: they would move the UV seams kept");
+        } else if settings.rows && !lines.is_empty() {
             log("  Rows of quads left out: they would not keep the drawn loops");
         } else if settings.rows {
             let mut look = |m: &Mesh| {
@@ -475,6 +490,9 @@ impl<'a> Prepared<'a> {
         // Even the quads out.
         let steps: [(&str, &dyn Fn(&mut Mesh) -> usize); 2] = [("Spinning edges at poles", &|m| crate::layout::spin_edges(m)), ("Relaxing the quads on the source", &|m| crate::layout::relax(m, &self.source_tree))];
         for (name, step) in steps {
+            if self.seams {
+                break;
+            }
             let mut tried = mesh.clone();
             if step(&mut tried) == 0 {
                 continue;
@@ -489,7 +507,7 @@ impl<'a> Prepared<'a> {
         }
         // Tidy Up: patches round poles redrawn as plain grids, then edges spun again (the add-on's Organize, `clean_poles`).
         let mut tidied = None;
-        if settings.tidy > 0.0 {
+        if settings.tidy > 0.0 && !self.seams {
             let rounds = if settings.tidy >= 1.0 { 2 } else { 1 };
             let mut tried = mesh.clone();
             if crate::tidy::redraw_poles(&mut tried, &self.source_tree, rounds) == 0 {
@@ -521,6 +539,37 @@ impl<'a> Prepared<'a> {
         }
         Ok(Outcome { mesh: crate::io::compact(&mesh), loss: change, looks, seconds: started.elapsed().as_secs_f64(), tidy: tidied, follow: followed, stroke_notes })
     }
+}
+
+/// The source's UV seams as vertex pairs (2 ids per edge): the edges two faces share whose UVs differ across them.
+fn uv_seam_edges(source: &Mesh) -> Vec<u32> {
+    if source.uv.len() != source.flat.len() {
+        return Vec::new();
+    }
+    let mut first: HashMap<(i64, i64), (usize, usize)> = HashMap::new(); // edge -> the corners at its lower and higher vertex
+    let mut seam: Vec<(i64, i64)> = Vec::new();
+    for f in 0..source.faces() {
+        let (lo, hi) = (source.indptr[f] as usize, source.indptr[f + 1] as usize);
+        for c in lo..hi {
+            let d = if c + 1 == hi { lo } else { c + 1 };
+            let (a, b) = (source.flat[c], source.flat[d]);
+            let (key, ends) = if a < b { ((a, b), (c, d)) } else { ((b, a), (d, c)) };
+            match first.get(&key) {
+                None => {
+                    first.insert(key, ends);
+                }
+                Some(&(p, q)) => {
+                    let apart = |x: usize, y: usize| (source.uv[x][0] - source.uv[y][0]).abs().max((source.uv[x][1] - source.uv[y][1]).abs()) > 1e-6;
+                    if apart(p, ends.0) || apart(q, ends.1) {
+                        seam.push(key);
+                    }
+                }
+            }
+        }
+    }
+    seam.sort_unstable();
+    seam.dedup();
+    seam.into_iter().flat_map(|(a, b)| [a as u32, b as u32]).collect()
 }
 
 /// 1077 -> "1,077".
@@ -843,7 +892,7 @@ mod tests {
     #[test]
     fn a_box_comes_out_all_quads_and_unchanged_in_view() {
         let source = cube();
-        let settings = Settings { detail: 6.0, reduce_to: None, pixels: 64, gpu: false, rows: true, baked: false, tidy: 1.0, strokes: vec![] };
+        let settings = Settings { detail: 6.0, reduce_to: None, pixels: 64, gpu: false, rows: true, baked: false, tidy: 1.0, strokes: vec![], seams: false };
         let out = retopo(&source, &settings, |_| {}).unwrap();
         assert!(out.mesh.faces() > 0);
         assert!((0..out.mesh.faces()).all(|f| out.mesh.face(f).len() == 4), "all quads");
@@ -892,7 +941,7 @@ mod tests {
             [a.cos(), a.sin() * tilt.cos(), a.sin() * tilt.sin()]
         }).collect();
         let away = vec![[0.0, 0.0, 5.0], [1.0, 0.0, 5.0], [2.0, 0.0, 5.0]];
-        let mut settings = Settings { detail: 6.0, reduce_to: None, pixels: 64, gpu: false, rows: true, baked: false, tidy: 0.0, strokes: vec![] };
+        let mut settings = Settings { detail: 6.0, reduce_to: None, pixels: 64, gpu: false, rows: true, baked: false, tidy: 0.0, strokes: vec![], seams: false };
         let plain = retopo(&source, &settings, |_| {}).unwrap();
         settings.strokes = vec![circle.clone(), away];
         let out = retopo(&source, &settings, |_| {}).unwrap();

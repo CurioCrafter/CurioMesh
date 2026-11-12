@@ -35,6 +35,11 @@ pub struct Choices {
     pub gpu: bool,
     pub pixels: usize,
     pub keep_uvs: bool,
+    pub keep_seams: bool,
+    pub new_uvs: bool,
+    pub uv: curiomesh::newuv::Settings,
+    pub uv_keep_going: bool,
+    pub uv_time: f64,
     pub bake_normal: bool,
     pub bake_color: bool,
     pub bake_size: usize,
@@ -42,7 +47,7 @@ pub struct Choices {
 
 impl Default for Choices {
     fn default() -> Self {
-        Choices { preset: "game-asset".into(), custom_detail: 4.0, aim_for_count: false, count: 5000, rows: true, baked: false, tidy: 0.0, triangulate: false, mirror: Mirror::Off, engine: String::new(), gpu: true, pixels: 192, keep_uvs: false, bake_normal: false, bake_color: false, bake_size: 2048 }
+        Choices { preset: "game-asset".into(), custom_detail: 4.0, aim_for_count: false, count: 5000, rows: true, baked: false, tidy: 0.0, triangulate: false, mirror: Mirror::Off, engine: String::new(), gpu: true, pixels: 192, keep_uvs: false, keep_seams: false, new_uvs: false, uv: curiomesh::newuv::Settings::default(), uv_keep_going: false, uv_time: 120.0, bake_normal: false, bake_color: false, bake_size: 2048 }
     }
 }
 
@@ -82,6 +87,11 @@ impl Choices {
             mirror: self.mirror,
             export,
             keep_uvs: self.keep_uvs,
+            keep_seams: self.keep_seams,
+            new_uvs: self.new_uvs,
+            uv: self.uv.clone(),
+            uv_keep_going: self.uv_keep_going,
+            uv_time: self.uv_time,
             bake_normal: self.bake_normal,
             bake_color: self.bake_color,
             bake_size: self.bake_size,
@@ -138,6 +148,14 @@ impl Prefs {
         c.gpu = v["gpu"].as_bool().unwrap_or(true);
         c.pixels = v["pixels"].as_u64().map_or(192, |n| (n as usize).clamp(64, 512));
         c.keep_uvs = v["keep_uvs"].as_bool().unwrap_or(false);
+        c.keep_seams = v["keep_uv_seams"].as_bool().unwrap_or(false);
+        c.new_uvs = v["new_uvs"].as_bool().unwrap_or(false);
+        c.uv.stretch_allowed = v["uv_stretch"].as_f64().unwrap_or(c.uv.stretch_allowed).max(0.0);
+        c.uv.texture_px = v["uv_texture"].as_u64().map_or(c.uv.texture_px, |n| (n as usize).max(16));
+        c.uv.hidden_pct = v["uv_hidden_parts"].as_f64().unwrap_or(c.uv.hidden_pct).clamp(0.0, 100.0);
+        c.uv.all_sides = v["uv_all_sides"].as_bool().unwrap_or(true);
+        c.uv_keep_going = v["uv_keep_going"].as_bool().unwrap_or(false);
+        c.uv_time = v["uv_time"].as_f64().unwrap_or(120.0).max(0.0);
         c.bake_normal = v["bake_normal"].as_bool().unwrap_or(false);
         c.bake_color = v["bake_color"].as_bool().unwrap_or(false);
         c.bake_size = v["bake_size"].as_u64().map_or(2048, |n| (n as usize).clamp(256, 8192));
@@ -151,7 +169,7 @@ impl Prefs {
         json!({
             "preset": c.preset, "triangulate": c.triangulate, "mirror": c.mirror.word(), "engine": c.engine, "custom_detail": c.custom_detail, "aim_for_count": c.aim_for_count, "count": c.count,
             "rows": c.rows, "baked": c.baked, "tidy": c.tidy, "gpu": c.gpu, "pixels": c.pixels, "tour_done": self.tour_done,
-            "keep_uvs": c.keep_uvs, "bake_normal": c.bake_normal, "bake_color": c.bake_color, "bake_size": c.bake_size,
+            "keep_uvs": c.keep_uvs, "keep_uv_seams": c.keep_seams, "new_uvs": c.new_uvs, "uv_stretch": c.uv.stretch_allowed, "uv_texture": c.uv.texture_px, "uv_hidden_parts": c.uv.hidden_pct, "uv_all_sides": c.uv.all_sides, "uv_keep_going": c.uv_keep_going, "uv_time": c.uv_time, "bake_normal": c.bake_normal, "bake_color": c.bake_color, "bake_size": c.bake_size,
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         })
     }
