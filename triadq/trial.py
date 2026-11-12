@@ -393,7 +393,7 @@ def bad_faces(base: Base, co, faces=None, parent=None, splits=False) -> np.ndarr
 
 def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
     """`bad_faces` as a generator: yields (nothing) every `BAD_CHUNK` faces, so no slice runs long. Same answer."""
-    from .checks import folded_quads
+    from .checks import crossing_faces, folded_quads
 
     yield
     faces = base.faces if faces is None else faces
@@ -419,6 +419,8 @@ def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
             out[s : s + len(part)] |= turned
         if s + BAD_CHUNK < len(faces):
             yield
+    yield
+    out |= crossing_faces(co, faces)  # a fix that makes faces cut through each other is never an improvement
     return out
 
 

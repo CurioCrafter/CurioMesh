@@ -134,16 +134,20 @@ STEPS = ("Use", "Auto", "Review", "Fix", "Finish")
 STEP_HINTS = (
     "Click a mesh in the 3D view",
     "Step 1 of 5: pick what it is for, then press Start",
-    "Step 2 of 5: press Start",
+    "Step 2 of 5: pick what it is for if you like, then press Start",
     "Step 3 of 5: check the result, then fix spots or Apply",
     "Step 4 of 5: fix the bad spots, then Apply",
     "Step 5 of 5: applied. Export it or pick another mesh",
 )
 
 
+SEARCHING_HINT = "Step 2 of 5: searching. You can keep using Blender, or press Stop"
+FIXING_HINT = "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far"
+
+
 def current_step(context) -> int:
-    """0 = no mesh, 1 Use, 2 Auto (picked or working), 3 Review, 4 Fix (bad spots), 5 Finish (applied)."""
-    gs = context.scene.curiomesh_guided
+    """0 = no mesh, 1 Use, 2 Auto (ready to Start, or searching), 3 Review, 4 Fix (bad spots), 5 Finish (applied).
+    A mesh with a use picked (Auto is a use) waits at 2: Start is the next press, so step 1 is not shown for it."""
     if G.state["applied"] and not result_ready():
         return 5
     if G._source_mesh(context) is None:
@@ -152,7 +156,16 @@ def current_step(context) -> int:
         return 2
     if result_ready():
         return 4 if serious_spots(G.state["res"]) else 3
-    return 1 if gs.use_auto else 2
+    return 2
+
+
+def step_hint(step: int) -> str:
+    """The grey line under the strip: what to do next, or what is happening now (a search, or Auto Fix after it)."""
+    if G.progress_info("AUTO"):
+        return SEARCHING_HINT
+    if step in (3, 4) and autofix_live.busy():
+        return FIXING_HINT
+    return STEP_HINTS[step]
 
 
 def draw_steps(layout, context) -> None:
@@ -166,7 +179,7 @@ def draw_steps(layout, context) -> None:
     if not _compact():
         sub = layout.row()
         sub.active = False
-        sub.label(text=tr(STEP_HINTS[step]))
+        sub.label(text=tr(step_hint(step)))
 
 
 def draw_dashboard_button(layout, context) -> None:
@@ -200,6 +213,14 @@ def draw_review_button(layout, scale: float = 1.5, count: int | None = None) -> 
         row.alert = count > 0
         row.enabled = count > 0
     row.operator("curiomesh.seg_review", text=tr(text), icon="VIEWZOOM", depress=reviewing).mode = "SPOTS"
+
+
+def draw_parts_button(layout) -> None:
+    """Review Parts: pick any part and edit it (Redo, quad size, Try Every Method). Always available: Fix Bad Spots is
+    greyed out when there are no bad spots, and a part can still be worth another go."""
+    reviewing = bool(segments.seg.get("reviewing")) and segments.seg.get("review_mode") == "PARTS"
+    row = layout.row()
+    row.operator("curiomesh.seg_review", text=tr("Stop (Esc)" if reviewing else "Review Parts"), icon="OBJECT_DATA", depress=reviewing).mode = "PARTS"
 
 
 def draw_empty(layout, context) -> None:
@@ -319,6 +340,9 @@ def draw_working(layout, gs, searching) -> None:
     box.operator("curiomesh.guided_stop_work", icon="CANCEL")
 
 
+CHECKING = "Checking the new result for bad spots..."
+
+
 def serious_spots(res) -> list:
     return [s for s in res.get("issue_spots") or [] if any(k in V.SERIOUS for k in s.get("kinds", {}))]
 
@@ -331,6 +355,8 @@ def draw_verdict(layout, gs) -> None:
     bad = serious_spots(res)
     use = USE_NAMES.get(gs.auto_profile, "")
     level, title = V.verdict(use if gs.auto_profile != "CUSTOM" else "", after, report["loss"], asked, V.serious_count((res.get("issues") or {}).get("totals")), len(bad), report.get("before"))
+    if res.get("issues_stale"):  # a Tidy Tool or Auto Fix just changed the mesh: the old verdict described the one before
+        level, title = "CHECK", CHECKING
     box = layout.box()
     head = box.row()
     head.alert = level == "BAD"
@@ -362,13 +388,17 @@ def draw_verdict(layout, gs) -> None:
         col.label(text=tr(text), icon=icon)
     box2 = layout.box()  # always drawn: the same rows with or without bad spots
     line = box2.row()
-    if bad:
+    if res.get("issues_stale"):
+        line.active = False
+        line.label(text=tr(CHECKING), icon="TIME")
+    elif bad:
         line.alert = level == "BAD"
         line.label(text=tr(f"{len(bad)} spot{'s' if len(bad) != 1 else ''} with bad faces"), **icons.kw("view_bad", "ERROR"))
     else:
         line.active = False
         line.label(text="No bad spots", **icons.kw("status_good", "CHECKMARK"))
     draw_review_button(box2, 1.5, len(bad))
+    draw_parts_button(box2)
     sub = box2.row()
     sub.active = False
     sub.label(text=tr("Mark parts to fix, or try the sliders below" if bad else "Next: try the sliders below, then Apply"), icon="FORWARD")
@@ -763,7 +793,9 @@ def draw_spots_line(layout) -> None:
     """How many bad spots there are, and the way back for parts that show your own faces."""
     found = issue_panel.spots()
     row = layout.row()
-    if found:
+    if G.state["res"] is not None and G.state["res"].get("issues_stale"):
+        row.label(text=tr(CHECKING), icon="TIME")
+    elif found:
         row.alert = any(any(k in V.SERIOUS for k in s.get("kinds", {})) for s in found)
         row.label(text=tr(f"{len(found)} spot{'s' if len(found) != 1 else ''} with bad faces"), **icons.kw("status_bad", "ERROR"))
     else:
@@ -805,6 +837,7 @@ def draw_fix(layout, context, gs) -> None:
         return
     _help(layout, "fix")
     draw_review_button(layout, 1.5, len(issue_panel.spots()))
+    draw_parts_button(layout)
     draw_spots_line(layout)
     layout.label(text="Parts", **icons.kw("view_parts", "MOD_EXPLODE"))
     row = layout.row()
