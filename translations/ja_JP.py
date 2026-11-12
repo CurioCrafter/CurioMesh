@@ -2233,9 +2233,9 @@ MESSAGES = {
     "Windows": "Windows",
     "{0}: {1} faces, {2}{3}": "{0}: {1} 面, {2}{3}",
     "Checking the new result for bad spots...": "新しい結果に悪い箇所がないか確認中...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces": "面が内向き、折れ返り、交差している小さな箇所を作り直します。初期設定ではオフです。最大 1 分ほど余計にかかり、すべてのメッシュで効果があるわけではありません。そのような面が多い結果のときにオンにしてください",
     "Step 2 of 5: pick what it is for if you like, then press Start": "ステップ 2/5: 必要なら用途を選び、開始を押してください",
     "Step 2 of 5: searching. You can keep using Blender, or press Stop": "ステップ 2/5: 検索中です。Blender はそのまま使えます。停止も押せます",
     "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "ステップ 3/5: Auto Fix が結果を整えています。停止すると、直した分は残ります",
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix は残す価値のある修正を見つけませんでした。どの修正も四角形を良くしなかったため、結果は元のままです。",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "面が内向き、折れ返り、交差している小さな箇所を作り直します。最大 1 分ほど余計にかかります。おすすめです",
 }
