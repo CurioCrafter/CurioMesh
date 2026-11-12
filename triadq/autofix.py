@@ -100,7 +100,8 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
     if not _fits(proposal, budget):
         return "look"
     # spots whose own number got better are not enough: the result must be better by what it is judged by
-    return "no better" if proposal.judged and not _round_gained(b, a) else ""
+    moves_mesh = getattr(trial, "fitted", None) is None  # Hard Edges moves nothing: its fix is the angle it settled on
+    return "no better" if proposal.judged and moves_mesh and not _round_gained(b, a) else ""
 
 
 def _better(before: float, after: float, least: float) -> bool:
