@@ -799,6 +799,55 @@ def slide3d(points: np.ndarray, faces: np.ndarray, movable: np.ndarray, project,
     return P
 
 
+def fit_sag(points: np.ndarray, faces: np.ndarray, movable: np.ndarray, near: Nearest, tolerance: float, rounds: int = 4, reach: float = 0.45) -> tuple[np.ndarray, int]:
+    """Quads whose middle sags off the source by more than `tolerance` (a crease cut across): slide their movable
+    corners along their own mesh lines to where the middles and side midpoints of their quads lie closest to the
+    source, never folding a quad. Fit by sliding: the layout does not change. Returns (points, corners moved)."""
+    from .patch import quad_quality
+
+    P = points.copy()
+    users = [[] for _ in range(len(P))]
+    nb = [set() for _ in range(len(P))]
+    for i, f in enumerate(faces.tolist()):
+        for k, v in enumerate(f):
+            users[v].append(i)
+            nb[v].update((f[k - 1], f[(k + 1) % 4]))
+
+    def samples(q):
+        c = P[q]
+        return np.concatenate((c.mean(1), 0.5 * (c + np.roll(c, -1, axis=1)).reshape(-1, 3)))
+
+    def sag(q):
+        s = samples(q)
+        return float((np.linalg.norm(near.project(s) - s, axis=1) ** 2).sum())
+
+    t = np.linspace(0.1, reach, 5)
+    moved_total = 0
+    for _ in range(rounds):
+        mid = P[faces].mean(1)
+        bad = np.linalg.norm(near.project(mid) - mid, axis=1) > tolerance
+        verts = [v for v in np.unique(faces[bad]).tolist() if movable[v]]
+        moved = 0
+        for v in verts:
+            mine = faces[users[v]]
+            keep = P[v].copy()
+            best, best_c = keep, sag(mine)
+            for w in sorted(nb[v]):
+                for q in near.project(keep[None] + t[:, None] * (P[w] - keep)[None]):
+                    P[v] = q
+                    if quad_quality(P[mine]).min() <= 0.0:
+                        continue
+                    c = sag(mine)
+                    if c < best_c - 1e-14:
+                        best, best_c = q.copy(), c
+            P[v] = best
+            moved += not np.array_equal(best, keep)
+        moved_total += moved
+        if not moved:
+            break
+    return P, moved_total
+
+
 def build(co, tris, face: dict, landmarks: dict, spec: dict, h: float) -> dict:
     """The whole bust round a built face (`face` from patchfill.build). `spec` holds the hand-given head places
     (centre, back-top and nape corners as longitude and latitude, ears) and the pedestal's reference places; `h` is
@@ -901,6 +950,9 @@ def build(co, tris, face: dict, landmarks: dict, spec: dict, h: float) -> dict:
         return out
 
     F = np.asarray(faces, dtype=np.int64)
+    body_free = np.isin(region, spec.get("fit_regions", ["body"]))
+    body_free[np.asarray(remap)[neck_top]] = False
+    pts, fitted = fit_sag(pts, F, body_free, near, float(spec.get("sag_tolerance", 0.15)) * h, int(spec.get("fit_rounds", 4)))
     pts = slide3d(pts, F, region != "face", project, int(spec.get("slide_rounds", 12)))
-    counts = {"band": coarse, "band_fine": fine, "t": t_cnt, "s": s_cnt, "d": d_cnt, "neck": len(neck_top)}
+    counts = {"fitted": fitted, "band": coarse, "band_fine": fine, "t": t_cnt, "s": s_cnt, "d": d_cnt, "neck": len(neck_top)}
     return {"co": pts, "faces": faces, "region": region, "part": list(acc.part), "counts": counts, "ears": ears, "body": body}
