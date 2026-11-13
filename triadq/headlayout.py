@@ -582,7 +582,7 @@ def insert_ear(acc: _Acc, co, tris, vid: np.ndarray, ear: dict, h: float, part: 
 # --------------------------------------------------------------------------- neck, chest and pedestal
 
 
-def _graded(segs: list[np.ndarray], perim_fn, n_spokes: int, scale: float = 1.0) -> np.ndarray:
+def _graded(segs: list[np.ndarray], perim_fn, n_spokes: int, scale: float = 1.0, turn_deg: float = 15.0) -> np.ndarray:
     """Row places (fractions 0..1) along one stretch between two key rings, so rows are about as tall as the ring's
     quads are wide there: segs[i] is spoke i's (points, arc) of the stretch."""
     u = np.linspace(0.0, 1.0, 41)
@@ -591,6 +591,12 @@ def _graded(segs: list[np.ndarray], perim_fn, n_spokes: int, scale: float = 1.0)
     seg_len = np.mean([a[-1] - a[0] for _p, a in segs])
     h = ring_len / n_spokes * scale
     density = seg_len / np.maximum(h, 1e-9)
+    # Round profiles (a moulding's torus) need rows by how far the surface turns, not only by size: one row per
+    # `turn_deg` of turning along the spoke, so no quad chords a bend.
+    tang = _unit(np.diff(pts, axis=1))  # (spokes, 40, 3)
+    turn = np.degrees(np.arccos(np.clip((tang[:, 1:] * tang[:, :-1]).sum(-1), -1, 1))).mean(0)  # (39,)
+    turn_rate = np.concatenate(([turn[0]], turn, [turn[-1]])) / (u[1] - u[0])
+    density = np.maximum(density, turn_rate / turn_deg)
     cum = np.concatenate(([0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(u))))
     rows = max(1, int(round(cum[-1])))
     return np.interp(np.linspace(0.0, cum[-1], rows + 1), cum, u)
@@ -644,11 +650,13 @@ def build_body(acc: _Acc, co, tris, top: list[int], spec: dict, h: float) -> dic
         s_stem = max(cands, key=lambda q: q[1])[0] if cands else arc_of_nearest(P, A, o + ei * stem_rz[0] + np.array([0, 0, stem_rz[1]]), s_top)
         # Chest rim: the end of the downward-facing underside after the stem top.
         segs_mid = 0.5 * (A[:-1] + A[1:])
-        down = (N[:, 2] < -0.3) & (segs_mid > s_stem)
-        first = np.flatnonzero(down & (segs_mid < s_stem + 0.03))
+        step = np.diff(P, axis=0)
+        outward = (step @ ei) > 0.5 * np.abs(step[:, 2])  # the underside runs out from the stem, not up a cut face
+        under = (N[:, 2] < -0.3) & outward
+        first = np.flatnonzero(under & (segs_mid > s_stem) & (segs_mid < s_stem + 0.03))
         if len(first):
             k = int(first[0])
-            while k + 1 < len(N) and N[k + 1, 2] < -0.3:
+            while k + 1 < len(N) and under[k + 1]:
                 k += 1
             s_rim = float(A[k + 1])
         else:
@@ -667,9 +675,22 @@ def build_body(acc: _Acc, co, tris, top: list[int], spec: dict, h: float) -> dic
             ss = np.linspace(K[i, k - 1], K[i, k], 25)
             segs.append((at_arc(P, A, ss), ss))
         below_stem = k <= K.shape[1] - 3  # stretches of the turned pedestal: plain runs, longer quads are fine there
-        fr = _graded(segs, None, n, float(spec.get("pedestal_row_scale" if below_stem else "row_scale", 1.0)))
+        fr = _graded(segs, None, n, float(spec.get("pedestal_row_scale" if below_stem else "row_scale", 1.0)), float(spec.get("turn_deg", 15.0)))
         for f in fr[::-1][1:]:
             arcs_list.append(K[:, k - 1] + f * (K[:, k] - K[:, k - 1]))
+    # Fit: on each spoke, the ring corner nearest a hard edge the spoke crosses slides along the spoke onto it, so
+    # quads meet at the crease instead of cutting the corner off (fit by sliding, never changing the layout).
+    R = np.asarray(arcs_list)  # (rings, spokes), arc length falls from the top ring down
+    snapped = 0
+    for i, (Pp, _N, A) in enumerate(profs):
+        for c, _ang, _rz in corners_rz(Pp, axis, float(theta[i]), float(spec.get("snap_degrees", 35.0))):
+            k = int(np.argmin(np.abs(R[1:-1, i] - c))) + 1
+            lo, hi = R[k + 1, i], R[k - 1, i]
+            if lo < c < hi and abs(R[k, i] - c) < 0.5 * min(hi - R[k, i], R[k, i] - lo) + 0.5 * abs(R[k, i] - c):
+                if min(c - lo, hi - c) > 0.2 * (hi - lo) / 2:
+                    R[k, i] = c
+                    snapped += 1
+    arcs_list = list(R)
     layers = [top]
     for ring in arcs_list[1:]:
         pts = np.stack([at_arc(P, A, s)[0] for (P, _N, A), s in zip(profs, ring)])
@@ -702,7 +723,7 @@ def build_body(acc: _Acc, co, tris, top: list[int], spec: dict, h: float) -> dic
     for i in range(ca):
         for j in range(cb):
             acc.quad(cap[i, j], cap[i + 1, j], cap[i + 1, j + 1], cap[i, j + 1], "bottom")
-    return {"spokes": n, "rings": len(layers), "keys_rz": [(round(float(r), 4), round(float(z), 4)) for r, z in keys_rz], "cap": (ca, cb)}
+    return {"spokes": n, "rings": len(layers), "snapped_to_creases": snapped, "keys_rz": [(round(float(r), 4), round(float(z), 4)) for r, z in keys_rz], "cap": (ca, cb)}
 
 
 # --------------------------------------------------------------------------- the whole bust
