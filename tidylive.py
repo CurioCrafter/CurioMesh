@@ -396,12 +396,12 @@ class Session:
                 self.shown = T.blend(self.base, self.full, float(settings[self.handle]))
         p = yield from self._propose(settings, rough)
         cand = p.cand
-        if cand is not None and not cand.refusal and cand.co is not None and p.reason:
+        too_much = self.trial.guards_look and self.cap is not None and p.after.look is not None and p.before.look is not None and p.after.look - p.before.look > self.cap + 1e-9
+        if cand is not None and not cand.refusal and cand.co is not None and too_much:  # a recipe: Most Detail Loss decides, the region stays
+            cand = T.Candidate(None, refusal=f"Kept as it was: the look would change by {p.after.look - p.before.look:+.1f}% after baking, and Most Detail Loss allows {self.cap:g}%.", found=cand.found)
+        elif cand is not None and not cand.refusal and cand.co is not None and p.reason:
             if p.judged:  # Fix every spot: nothing is kept when the accept rule says no
                 cand = T.Candidate(None, refusal=autofix.refusal_words(self.trial.trial, p), found=cand.found, held=cand.held)
-            elif p.reason == "look" and self.trial.guards_look:  # a recipe: Most Detail Loss decides, the region stays
-                change = (p.after.look or 0.0) - (p.before.look or 0.0)
-                cand = T.Candidate(None, refusal=f"Kept as it was: the look would change by {change:+.1f}% after baking, and Most Detail Loss allows {self.cap:g}%.", found=cand.found)
             elif p.reason in ("bad faces", "worse"):  # a manual run is the user's call: a warning, not a refusal
                 cand.note = (cand.note + "  " if cand.note else "") + f"Auto Fix would not keep this: {autofix.WHY[p.reason]}."
         self.proposal = p
