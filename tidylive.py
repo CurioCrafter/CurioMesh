@@ -249,14 +249,21 @@ def _labels(res, co) -> dict:
     return out
 
 
-def _looker(src_co, src_faces):
-    """`look(co, faces)`: a generator returning the share of the camera pictures that differ from your original."""
+def _looker(src_co, src_faces, baked: bool = False):
+    """`look(co, faces)`: a generator returning the share of the camera pictures that differ from your original.
+    `baked`: judged as it will look with a normal map baked from your original (`bakescore`, Keep Detail's Judge After
+    Baking), for tools that trade fine shape for flow (the recipes)."""
     from . import autoretopo
 
     low, high = src_co.min(axis=0), src_co.max(axis=0)
     centre, reach = (low + high) / 2.0, (float(np.ptp(src_co, axis=0).max()) or 1.0) * 0.55
     pixels = autoretopo.MAX_PIXELS
     held = _source_kept(src_co)  # the pictures of your original are taken once per original, not per tool
+    if baked and "bake_tree" not in held:
+        from mathutils.bvhtree import BVHTree
+
+        held["bake_tree"] = BVHTree.FromPolygons(src_co.tolist(), [list(f) for f in src_faces], all_triangles=False, epsilon=0.0)
+    bake_tree = held.get("bake_tree") if baked else None
 
     last = {}  # the newest pictures, so `parts` on the candidate just measured does not take them again
 
@@ -264,13 +271,13 @@ def _looker(src_co, src_faces):
         if "ref" not in held:
             held["ref"] = yield from autoretopo.pictures(src_co, src_faces, centre, reach, pixels)
         if last.get("of") != (id(co), id(faces)):
-            last["of"], last["pictures"] = None, (yield from autoretopo.pictures(np.asarray(co, dtype=np.float64), faces, centre, reach, pixels))
+            last["of"], last["pictures"] = None, (yield from autoretopo.pictures(np.asarray(co, dtype=np.float64), faces, centre, reach, pixels, baked_from=bake_tree))
             last["of"] = (id(co), id(faces))
         return last["pictures"]
 
     def look(co, faces):
         pictures = yield from shot(co, faces)
-        wrong, shown = autoretopo.picture_counts(held["ref"], pictures, 2.0 * reach / pixels)
+        wrong, shown = autoretopo.picture_counts(held["ref"], pictures, 2.0 * reach / pixels, baked=baked)
         return 100.0 * wrong / max(shown, 1)
 
     def parts(co, faces, labels, limit):
@@ -313,6 +320,10 @@ class Session:
         self.chips: dict = {}  # name -> (x0, y0, x1, y1) in region pixels, from the last draw
         self.batch_key, self.batches = None, None
         self.cap = _cap(context)
+        if self.cap is None and trial.guards_look:  # a recipe is always held to Most Detail Loss, at the amount you set
+            gs = getattr(context.scene, "curiomesh_guided", None)
+            self.cap = float(gs.organize_cap) if gs is not None else 1.0
+        self.drag_pick, self.drag_xy = "", None  # a placed mark being dragged, and where the mouse is (tools whose marks can be moved)
         self.look = None
         self.work = None
         self.ran_for = None  # the handle value the last run started with
@@ -348,7 +359,7 @@ class Session:
         facing = _facer(src_co, src_faces) if src_co is not None else None
         labels = _labels(self.res, co) if self.trial.toggles or self.trial.kinds else None  # Auto Fix drops spots by part
         self.base = yield from T.make_base_steps(co, faces, scope=mask, project=project, mirror=plane, pick=self.pick, facing=facing, labels=labels, kinds=self.kinds)
-        self.look = _looker(src_co, src_faces) if src_co is not None and "look" in self.trial.stages else None
+        self.look = _looker(src_co, src_faces, self.trial.baked_look) if src_co is not None and "look" in self.trial.stages else None
         yield
         yield from self.trial.prepare(self.base)
         refusal = self.trial.check(self.base)
@@ -388,6 +399,9 @@ class Session:
         if cand is not None and not cand.refusal and cand.co is not None and p.reason:
             if p.judged:  # Fix every spot: nothing is kept when the accept rule says no
                 cand = T.Candidate(None, refusal=autofix.refusal_words(self.trial.trial, p), found=cand.found, held=cand.held)
+            elif p.reason == "look" and self.trial.guards_look:  # a recipe: Most Detail Loss decides, the region stays
+                change = (p.after.look or 0.0) - (p.before.look or 0.0)
+                cand = T.Candidate(None, refusal=f"Kept as it was: the look would change by {change:+.1f}% after baking, and Most Detail Loss allows {self.cap:g}%.", found=cand.found)
             elif p.reason in ("bad faces", "worse"):  # a manual run is the user's call: a warning, not a refusal
                 cand.note = (cand.note + "  " if cand.note else "") + f"Auto Fix would not keep this: {autofix.WHY[p.reason]}."
         self.proposal = p
@@ -536,8 +550,22 @@ class Session:
         return self.trial.asks.get(kind, f"click a {kind}") if kind else ""
 
     def pick_kind(self) -> str:
-        """What a click picks now: the pick still to be made, else the last one again (another strip, another partner)."""
-        return self.waiting() or (self.trial.picks[-1] if self.trial.picks else "")
+        """What a click picks now: a mark being dragged, the pick still to be made, else the last one again (another
+        strip, another partner)."""
+        return self.drag_pick or self.waiting() or (self.trial.picks[-1] if self.trial.picks else "")
+
+    def mark_under(self, region, rv3d, matrix, x, y) -> str:
+        """The placed mark drawn under a screen point ("" for none), for tools whose marks can be dragged."""
+        if not self.trial.moves_picks or self.base is None:
+            return ""
+        marks = self.trial.mark_points(self.base, self.settings)
+        if not marks:
+            return ""
+        names = list(marks)
+        px, front = _to_screen(region, rv3d, matrix, np.asarray([marks[k] for k in names]))
+        far = np.where(front, np.hypot(px[:, 0] - x, px[:, 1] - y), np.inf)
+        best = int(np.argmin(far))
+        return names[best] if far[best] <= PICK_PX * _ui_scale() else ""
 
     def targets(self, kind: str):
         """(corner ids, labels) of the dots a click can pick for `kind`, or (None, None) to click anywhere."""
@@ -550,8 +578,9 @@ class Session:
     def choose(self, kind: str, value: int) -> None:
         """A pick was clicked: the picks after it are cleared and the tool runs again."""
         self.settings[kind] = int(value)
-        for later in self.trial.picks[self.trial.picks.index(kind) + 1 :]:
-            self.settings[later] = -1
+        if not self.trial.moves_picks:  # marks stay where they are when one of them moves
+            for later in self.trial.picks[self.trial.picks.index(kind) + 1 :]:
+                self.settings[later] = -1
         self._again()
 
     def back(self) -> bool:
@@ -904,6 +933,20 @@ def _draw_targets(shader, s, region, rv3d, matrix, scale) -> None:
             x, y = px[0]
             overlay._fill(shader, _circle(x, y, 5.0 * scale, 16), HALO, "TRI_FAN")
             overlay._fill(shader, _circle(x, y, 3.5 * scale, 16), ORANGE, "TRI_FAN")
+    if s.trial.moves_picks:  # marks that can be dragged: a filled orange dot with its name; the dragged one at the mouse
+        marks = s.trial.mark_points(s.base, s.settings)
+        names = [k for k in marks if k != s.drag_pick]
+        if names:
+            px, front = _to_screen(region, rv3d, matrix, np.asarray([marks[k] for k in names]))
+            for k, (x, y), ok in zip(names, px.tolist(), front.tolist()):
+                if ok:
+                    overlay._fill(shader, _circle(x, y, 5.5 * scale, 16), HALO, "TRI_FAN")
+                    overlay._fill(shader, _circle(x, y, 4.0 * scale, 16), ORANGE, "TRI_FAN")
+                    overlay._text(x + 8 * scale, y + 4 * scale, size, (1, 1, 1, 0.95), s.trial.mark_words.get(k, k))
+        if s.drag_pick and s.drag_xy is not None:
+            x, y = s.drag_xy
+            _poly(shader, _circle(x, y, 6.0 * scale), ORANGE, 2.0)
+            overlay._text(x + 9 * scale, y + 4 * scale, size, (1, 1, 1, 0.95), s.trial.mark_words.get(s.drag_pick, s.drag_pick))
 
 
 def _found_points(s):
@@ -1242,7 +1285,7 @@ class LiveTool:
             close("")
             self._finish(context)
             return {"CANCELLED"}
-        _remember(context, self.bl_idname, name, numbers, {k: v for k, v in s.settings.items() if k not in s.trial.picks})
+        _remember(context, self.bl_idname, name, numbers, s.trial.kept_settings(s.base, s.settings))
         if s.trial.stay_open or _keeps_going(s):
             return self._reopen(context, name)
         close("")
@@ -1310,6 +1353,19 @@ class LiveTool:
                 s.dragging = False
                 s.moved_at = time.perf_counter()
                 return {"RUNNING_MODAL"}
+        if s.drag_pick:  # a mark being dragged: it follows the mouse, and is placed where the button lets go
+            if event.type == "MOUSEMOVE":
+                s.drag_xy = (x, y)
+                s.area.tag_redraw()
+                return {"RUNNING_MODAL"}
+            if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+                obj = _preview()
+                found = s.pick_under(s.region, s.region.data, obj.matrix_world, x, y) if obj is not None else None
+                s.drag_pick = ""
+                if found is not None:
+                    s.choose(found[0], found[1])
+                s.area.tag_redraw()
+                return {"RUNNING_MODAL"}
         if event.value == "PRESS" and event.type in {"RET", "NUMPAD_ENTER"}:
             s.apply()
             return {"RUNNING_MODAL"}
@@ -1348,6 +1404,10 @@ class LiveTool:
                     return {"RUNNING_MODAL"}
             obj = _preview()
             if obj is not None and s.base is not None:
+                held = s.mark_under(s.region, s.region.data, obj.matrix_world, x, y)
+                if held:  # press on a placed mark: drag it
+                    s.drag_pick, s.drag_xy = held, (x, y)
+                    return {"RUNNING_MODAL"}
                 dial = _dial_point(s, s.region, s.region.data, obj.matrix_world)
                 r = DIAL_PX * _ui_scale()
                 if s.handle and not s.waiting() and dial is not None and abs(math.hypot(x - dial[0], y - dial[1]) - r) < 0.45 * r + 6:
@@ -1410,7 +1470,7 @@ class LiveTool:
             return {"CANCELLED"}
         if s.trial.stay_open:  # no UNDO flag on these operators (one step per Enter instead): push it here
             history._push(f"Tidy: {s.trial.name}")
-        _remember(context, self.bl_idname, s.trial.name, numbers, {k: v for k, v in s.settings.items() if k not in s.trial.picks})
+        _remember(context, self.bl_idname, s.trial.name, numbers, s.trial.kept_settings(s.base, s.settings))
         while _keeps_going(s):  # Keep going: again on the kept result until a run makes nothing better
             s = work_out(context, self.trial(), self._settings(), self._scope(context), self._pick(context))
             if s.error or not s.ready_to_keep() or not commit(context, s.cand, s.trial.name, numbers_text(s.cand, s.trial, s.cap), trial=s.trial):  # one Undo step for the whole run (F9), one History entry each
