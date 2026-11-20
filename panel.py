@@ -15,7 +15,7 @@ from __future__ import annotations
 import bpy
 
 from . import guided as G
-from . import autofix_live, faceloops, flowedit, hard_surface, hardware, icons, issue_panel, ladder, organize, overlay, profiles, segment_goals, segments, symmetry, tidylive, tidytools
+from . import autofix_live, faceflow, faceloops, flowedit, hard_surface, hardware, icons, issue_panel, ladder, organize, overlay, profiles, segment_goals, segments, symmetry, tidylive, tidytools
 from . import verdict as V
 from . import uv_panel  # main-only: uv
 from . import help as helpmod, promptgen  # main-only
@@ -694,6 +694,7 @@ def draw_adjust(layout, gs) -> None:
         _slot(sub, organize.meter_text(gs), 3)
         _slot(layout, organize.status(), 2, "TIME")
     faceloops.draw(layout, gs)
+    faceflow.draw(layout, gs)
     draw_view_strip(layout, gs)
     layout.popover(panel="CURIOMESH_PT_pop_finetune", text="Fine-tune...", icon="PREFERENCES")
 
