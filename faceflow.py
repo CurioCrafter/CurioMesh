@@ -46,7 +46,7 @@ def _mark(name: str, words: str):
 class CURIOMESH_OT_recipe_face(_Recipe, bpy.types.Operator):
     bl_idname = "curiomesh.recipe_face"
     bl_label = "Face Layout"
-    bl_description = "Click the eyes, nose tip, mouth corners, chin and nose bridge, and the face gets hand-made rows: rings round the eyes and the mouth. Use it on heads you will animate or show up close"
+    bl_description = "Click the eyes, nose tip, mouth corners, chin and nose bridge to give the face hand-made rows, with rings round the eyes and the mouth. Use it on heads you will animate or show up close"
     trial = R.FaceLayout
 
     eye_R: _mark("Right Eye", "middle of the right eye")
@@ -57,13 +57,13 @@ class CURIOMESH_OT_recipe_face(_Recipe, bpy.types.Operator):
     chin: _mark("Chin", "chin")
     bridge: _mark("Nose Bridge", "bridge of the nose")
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
-    detail: bpy.props.FloatProperty(name="Detail", description="How many quads the face gets, against how many the result has there now (1 = the same). Higher gives more rings and can take longer", default=1.0, min=0.05, soft_max=4.0, max=1000.0)
+    detail: bpy.props.FloatProperty(name="Detail", description="How many quads the face gets compared with the result now (1 = the same). Higher gives more rings and can take longer", default=1.0, min=0.05, soft_max=4.0, max=1000.0)
 
 
 class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
     bl_idname = "curiomesh.recipe_ring_stack"
     bl_label = "Ring Stack"
-    bl_description = "Click both ends of a leg, arm, handle or column, and that part gets even rings round it, every ring closed. Use it on round parts that bend or should read as a tube"
+    bl_description = "Click both ends of a leg, arm, handle or column to give it even rings, every ring closed. Use it on round parts that bend or should read as a tube"
     trial = R.RingStack
 
     end_a: _mark("First End", "first end")
@@ -76,13 +76,13 @@ class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
 class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
     bl_idname = "curiomesh.recipe_rings_round"
     bl_label = "Rings Round"
-    bl_description = "Click the middle of an eye, mouth or socket, then where the rings should end, and nested rings go round it. Use it where a round shape should keep its outline"
+    bl_description = "Click the middle of an eye, mouth or socket, then where the rings should end, to put nested rings round it. Use it where a round shape should keep its outline"
     trial = R.RingsRound
 
     centre: _mark("Centre", "middle of the eye, mouth or socket")
     reach: _mark("Edge", "place where the rings end")
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
-    spokes: bpy.props.IntProperty(name="Spokes", description="Corners on every ring, rounded to a multiple of 4. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=64, max=100000)
+    spokes: bpy.props.IntProperty(name="Sides", description="Corners on every ring, made a multiple of 4. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=64, max=100000)
     rings: bpy.props.IntProperty(name="Rings", description="Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=40, max=100000)
 
 

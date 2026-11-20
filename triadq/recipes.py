@@ -336,4 +336,4 @@ class RingsRound(Recipe):
         return rings_round_patch(src_co, src_tris, marks["centre"], reach, base.edge, int(settings.get("spokes", 0)), int(settings.get("rings", 0)), base.project)
 
     def words(self, info):
-        return f"{info['rings']} rings of {info['spokes']} spokes"
+        return f"{info['rings']} rings of {info['spokes']} sides"
