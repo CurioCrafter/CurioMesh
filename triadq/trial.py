@@ -195,6 +195,9 @@ class Trial:
     auto: bool = True  # False: manual only (it needs the user's intent; there is no defect to find)
     own: str = ""  # this tool's own measure, lower is better ("square", "wave", "bump", ...); "" until it has `own_number`
     least: float = 0.0  # the smallest drop of the own number that counts as better: a tolerance against noise, not a cap
+    moves_picks = False  # True: a placed pick is a mark you can drag; moving one keeps the others (`mark_points`)
+    guards_look = False  # True: Most Detail Loss decides (a refusal, not a warning), at its amount even when it is off
+    baked_look = False  # True: the look is judged as it will be after baking a normal map from your original
     changes_faces: bool = False  # True when `run` returns new faces (with `parent`)
     splits_faces: bool = False  # True: the tool splits faces (Seam Fit): the faces made by a split are expected, see `bad_by_parent`
 
@@ -232,6 +235,14 @@ class Trial:
     def picked_lines(self, base: Base, settings: dict) -> np.ndarray:
         """(k, 2, 3) segments outlining what the picks in `settings` pick (drawn orange; white for a hover)."""
         return np.zeros((0, 2, 3))
+
+    def mark_points(self, base: Base, settings: dict) -> dict:
+        """Name -> point of each placed mark (tools with `moves_picks`), drawn with its name and dragged by it."""
+        return {}
+
+    def kept_settings(self, base: Base, settings: dict) -> dict:
+        """The settings Again opens the tool with next time: all but the picks (they were clicks on this result)."""
+        return {k: v for k, v in settings.items() if k not in self.picks}
 
     def value_text(self, value: float) -> str:
         """The dial's value on the card: "Strength 0.60". A tool whose dial means something else says it its way."""

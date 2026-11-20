@@ -1,0 +1,339 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
+
+"""Recipes: a known layout of quads built on one region of the result from a few marks, joined into the rest.
+
+Three recipes, each a Look First tool (`triadq.trial.Trial`), with the marks as its picks:
+
+    FaceLayout   7 marks (eye centres, nose tip, mouth corners, chin, bridge): the stored face layout
+                 (`faceskeleton` + `patchfill`), rings round the eyes and the mouth.
+    RingStack    two ends of a limb, handle or column: a ring stack between the two plane cuts there (`ringfamily`
+                 tube mode), every ring closed, one side count.
+    RingsRound   a centre and how far the rings reach: nested rings round it (`ringfamily`), the middle closed with a
+                 small grid.
+
+The new quads go into the result along the region's border (`facejoin.join`). Nothing changes until Apply. A region
+whose new quads fold, pass through other faces, or (in the preview) change the look after baking by more than Most
+Detail Loss stays as it is, and the card says why.
+
+Marks are corner numbers of the result while you click them, and points on your original mesh once kept (setting
+`marks`, a JSON object), so Again opens on the same marks after the result has changed. Plain NumPy; no bpy.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+
+from . import facejoin, faceskeleton as FS, patchfill, ringfamily as RF, tasks
+from . import trial as T
+from .refill import grid_points
+
+FACE_MARKS = ("eye_R", "eye_L", "nose_tip", "mouth_R", "mouth_L", "chin", "bridge")
+CHART_RADIUS = 2.4  # eye distances round the nose tip: the face's flat chart (the bench's value for human heads)
+NEAR_FACE = 1.5  # eye distances round the nose tip: where the result's own face size is read
+
+
+def _source(base: T.Base):
+    src = base.pick.get("source")
+    if src is None:
+        return None, None
+    co, tris = src
+    return np.asarray(co, dtype=np.float64), np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+
+
+def _areas(co, faces) -> np.ndarray:
+    return np.asarray([0.5 * np.linalg.norm(np.cross(co[list(f)], np.roll(co[list(f)], -1, axis=0)).sum(axis=0)) for f in faces])
+
+
+def per100(co, faces) -> float:
+    """Poles per 100 corners: corners where other than four edges meet (borders not counted), per hundred corners used."""
+    from .patterns import Topology
+
+    topo = Topology(np.asarray(co, dtype=np.float64), [tuple(f) for f in faces])
+    used = int(topo.used.sum())
+    return 100.0 * float(topo.poles.sum()) / max(used, 1)
+
+
+def _inside(points, poly) -> np.ndarray:
+    x, y = points[:, 0], points[:, 1]
+    out = np.zeros(len(points), dtype=bool)
+    px, py = poly[:, 0], poly[:, 1]
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        out ^= ((py[i] > y) != (py[j] > y)) & (x < (px[j] - px[i]) * (y - py[i]) / np.where(py[j] != py[i], py[j] - py[i], 1e-30) + px[i])
+        j = i
+    return out
+
+
+# --------------------------------------------------------------------------- the three builders (patches)
+
+
+def face_patch(src_co, src_tris, marks: dict, face_area: float, detail: float = 1.0):
+    """(points, quads, info) of the stored face layout on the source, about as many quads in its frame as the result
+    has there now times `detail`."""
+    pts = {k: np.asarray(v, dtype=np.float64) for k, v in marks.items()}
+    ipd = float(np.linalg.norm(pts["eye_L"] - pts["eye_R"]))
+    if ipd <= 0.0:
+        raise ValueError("the two eye marks are on the same spot")
+    centre = int(np.argmin(np.linalg.norm(src_co - pts["nose_tip"], axis=1)))
+    chart = FS.Chart(src_co, src_tris, centre, CHART_RADIUS * ipd)
+    placed = FS.Placed(FS.load_skeleton(), chart, pts)
+    frame = np.vstack([placed.path(e) for e in placed.data["patches"]["frame"]["ring"][1]])
+    real = chart.tris[: len(chart.tri_ids)]
+    inside = _inside(chart.uv[real].mean(axis=1), frame)
+    p = chart.points[real[inside]]
+    area = float(0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
+    budget = max(1, int(round(float(detail) * area / max(face_area, 1e-30))))
+    counts, _h = FS.choose_counts(placed, budget)
+    out = patchfill.build(placed, counts)
+    rings = {"eye_L": int(counts["Ke"]), "eye_R": int(counts["Ke"]), "mouth": int(counts["Km"])}
+    return np.asarray(out["co"], dtype=np.float64), [tuple(int(v) for v in f) for f in out["faces"]], {"rings": rings, "budget": budget, "counts": counts}
+
+
+def ring_stack_patch(src_co, src_tris, a, b, edge: float, spokes: int = 0, rings: int = 0):
+    """(points, quads, info) of a ring stack between the plane cuts through `a` and `b`, across the line a -> b."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    axis = b - a
+    length = float(np.linalg.norm(axis))
+    if length <= 0.0:
+        raise ValueError("the two ends are on the same spot")
+    n = axis / length
+    ends = [RF.section(src_co, src_tris, a, n), RF.section(src_co, src_tris, b, n)]
+    around = float(np.mean([np.linalg.norm(np.roll(e, -1, axis=0) - e, axis=1).sum() for e in ends]))
+    spokes = int(spokes) or max(4, int(round(around / max(edge, 1e-30))))
+    rings = int(rings) or max(1, int(round(length / max(around / spokes, 1e-30))))
+    fam = RF.build(src_co, src_tris, RF.Seed("curve", ends[0]), spokes, rings, growth=1.0, end=RF.Seed("curve", ends[1]))
+    if fam.stop and fam.stop != "fold":
+        raise ValueError({"split": "a ring fell apart (the part branches between the two ends)"}.get(fam.stop, "the rings could not reach the other end"))
+    # "fold": the family stops before the first band that would fold; the rings built so far are used, and the card says so
+    return fam.points, [tuple(int(v) for v in q) for q in fam.quads], {"spokes": spokes, "rings": int(fam.rings), "short": rings - int(fam.rings)}
+
+
+def rings_round_patch(src_co, src_tris, centre, reach: float, edge: float, spokes: int = 0, rings: int = 0, project=None):
+    """(points, quads, info) of nested rings round `centre` out to `reach` along the surface, the middle closed with a
+    small grid (spokes a multiple of 4, so the grid's four sides match)."""
+    centre = np.asarray(centre, dtype=np.float64)
+    if reach <= 0.0:
+        raise ValueError("the rings need some room round the centre")
+    spokes = int(spokes) or max(8, 4 * int(round(2.0 * math.pi * reach / max(edge, 1e-30) / 4.0)))
+    spokes = max(8, 4 * int(round(spokes / 4.0)))
+    rings = int(rings) or max(1, int(round(reach / max(edge, 1e-30))))
+    fam = RF.build(src_co, src_tris, RF.Seed("point", centre), spokes, rings, growth=1.2, reach=float(reach), project=project)
+    if fam.stop:
+        raise ValueError({"split": "a ring fell apart", "border": "the rings ran into an open edge", "surface": "the surface ends before the rings do", "fold": "the rings fold"}.get(fam.stop, "the rings could not be built"))
+    pts = np.asarray(fam.points, dtype=np.float64)
+    quads = [tuple(int(v) for v in q) for q in fam.quads]
+    ring0 = [int(v) for v in fam.inner]
+    m = spokes // 4
+    side = lambda k: pts[ring0[k * m : k * m + m + 1] if k < 3 else ring0[3 * m :] + ring0[:1]]  # noqa: E731
+    grid = grid_points([side(0), side(1), side(2), side(3)])  # (m + 1, m + 1, 3)
+    index = np.full((m + 1, m + 1), -1, dtype=np.int64)
+    border = [(i, 0) for i in range(m)] + [(m, j) for j in range(m)] + [(i, m) for i in range(m, 0, -1)] + [(0, j) for j in range(m, 0, -1)]
+    for k, (i, j) in enumerate(border):
+        index[i, j] = ring0[k]
+    inner = [(i, j) for i in range(1, m) for j in range(1, m)]
+    new = grid[tuple(np.asarray(inner).T)] if inner else np.zeros((0, 3))
+    if project is not None and len(new):
+        new = project(new)
+    for k, (i, j) in enumerate(inner):
+        index[i, j] = len(pts) + k
+    pts = np.vstack((pts, new))
+    cap = [(int(index[i, j]), int(index[i + 1, j]), int(index[i + 1, j + 1]), int(index[i, j + 1])) for i in range(m) for j in range(m)]
+    uses = {(f[k], f[(k + 1) % 4]) for f in quads for k in range(4)}
+    if (ring0[0], ring0[1]) in uses:  # the first band runs the ring one way: the cap must run it the other
+        cap = [f[::-1] for f in cap]
+    return pts, quads + cap, {"spokes": spokes, "rings": int(fam.rings)}
+
+
+# --------------------------------------------------------------------------- the join and its guards
+
+
+def joined(base: T.Base, patch_co, patch_faces):
+    """(Candidate or None, Joined) of the patch put into the result, guarded: folded or crossing new faces refuse."""
+    from . import checks
+
+    j = facejoin.join(base.co, base.faces, patch_co, patch_faces, project=base.project)
+    if j.why:
+        return None, j
+    fresh = j.patch | j.seam
+    new = np.flatnonzero(fresh)
+    folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
+    if folded:
+        j.why = f"{folded} of the new quads would fold."
+        return None, j
+    try:
+        pairs = checks.crossing_pairs(j.co, j.faces)
+    except ImportError:  # no native core and no Blender: the crossing check cannot run here
+        pairs = np.zeros((0, 2), dtype=np.int64)
+    crossing = int((fresh[pairs[:, 0]] | fresh[pairs[:, 1]]).sum()) if len(pairs) else 0
+    if crossing:
+        j.why = f"The new quads would pass through {crossing} other face{'s' if crossing != 1 else ''}."
+        return None, j
+    return T.Candidate(j.co, faces=j.faces, parent=j.parent), j
+
+
+# --------------------------------------------------------------------------- the tools
+
+
+class Recipe(T.Trial):
+    """What the three recipes share: marks as picks that can be moved, the join, the guards and the card."""
+
+    group = "LOOPS"
+    handles: tuple = ()
+    blendable = False
+    changes_faces = True
+    auto = False  # placing a recipe needs your marks: no defect to find by itself (yet)
+    moves_picks = True  # a placed mark can be dragged to a new spot; moving one keeps the others
+    guards_look = True  # Most Detail Loss decides, judged after baking
+    baked_look = True
+    layers = ("scope", "ghost", "poles", "held", "found")
+    stages = ("faces", "per100", "look")
+    mark_words: dict = {}
+    defaults = {"marks": ""}
+
+    @staticmethod
+    def _given(settings) -> dict:
+        try:
+            given = json.loads(settings.get("marks") or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return given if isinstance(given, dict) else {}
+
+    def waiting(self, settings: dict) -> str:
+        given = self._given(settings)
+        return next((k for k in self.picks if int(settings.get(k, -1)) < 0 and k not in given), "")
+
+    def mark_points(self, base: T.Base, settings: dict) -> dict:
+        """Name -> point (object space) of every mark placed: a clicked corner wins over a kept point."""
+        given = self._given(settings)
+        out = {}
+        for k in self.picks:
+            v = int(settings.get(k, -1))
+            if 0 <= v < len(base.co):
+                out[k] = np.asarray(base.co[v], dtype=np.float64)
+            elif k in given:
+                out[k] = np.asarray(given[k], dtype=np.float64).reshape(3)
+        return out
+
+    def on_source(self, base: T.Base, settings: dict) -> dict:
+        marks = self.mark_points(base, settings)
+        if base.project is None or not marks:
+            return marks
+        keys = list(marks)
+        done = base.project(np.asarray([marks[k] for k in keys]))
+        return {k: np.asarray(p, dtype=np.float64) for k, p in zip(keys, done)}
+
+    def kept_settings(self, base: T.Base, settings: dict) -> dict:
+        """The settings to remember after Apply: the marks as points (the corners they were clicked on are gone)."""
+        out = {k: v for k, v in settings.items() if k not in self.picks}
+        out["marks"] = json.dumps({k: [round(float(x), 7) for x in p] for k, p in self.on_source(base, settings).items()})
+        return out
+
+    def pick_at(self, base: T.Base, settings: dict, kind: str, face: int, point) -> int:
+        corners = list(base.faces[face])
+        return int(corners[int(np.argmin(np.linalg.norm(base.co[corners] - np.asarray(point), axis=1)))])
+
+    def check(self, base: T.Base) -> str:
+        if not len(base.faces):
+            return "The result has no faces to build on."
+        if base.pick.get("source") is None:
+            return "Your original mesh is not there, so the new quads have nothing to lie on."
+        return ""
+
+    def patch(self, src_co, src_tris, marks: dict, base: T.Base, settings: dict):
+        raise NotImplementedError
+
+    def run(self, base: T.Base, settings: dict, rough: bool = False):
+        src_co, src_tris = _source(base)
+        marks = self.on_source(base, settings)
+        missing = [k for k in self.picks if k not in marks]
+        if missing:
+            return T.Candidate(None, refusal=f"Place the {self.mark_words.get(missing[0], missing[0])} mark first.")
+        yield 0.05
+
+        def work():
+            try:
+                co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
+            except ValueError as exc:
+                return None, None, None, str(exc)
+            cand, j = joined(base, co, faces)
+            if cand is None and j.odd and "spokes" in info and not int(settings.get("spokes", 0)):  # one side more evens the gap
+                co, faces, info = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=info["spokes"] + 1))
+                cand, j = joined(base, co, faces)
+            return cand, j, info, ""
+
+        cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
+        if err:
+            return T.Candidate(None, refusal=f"Kept as it was: {err}.")
+        if cand is None:
+            return T.Candidate(None, refusal=f"Kept as it was: {j.why}")
+        cand.exact = True
+        before, after = per100(base.co, base.faces), per100(cand.co, cand.faces)
+        cand.numbers["per100"] = (f"poles {before:.1f} -> {after:.1f} per 100", 1 if after < before - 0.05 else -1 if after > before + 0.05 else 0)
+        cand.note = self.words(info)
+        cand.found = np.asarray(list(marks.values()), dtype=np.float64).reshape(-1, 3)
+        yield 1.0
+        return cand
+
+    def words(self, info: dict) -> str:
+        return ""
+
+
+class FaceLayout(Recipe):
+    name = "Face Layout"
+    picks = FACE_MARKS
+    mark_words = {"eye_R": "right eye", "eye_L": "left eye", "nose_tip": "nose tip", "mouth_R": "right mouth corner", "mouth_L": "left mouth corner", "chin": "chin", "bridge": "bridge of the nose"}
+    asks = {
+        "eye_R": "click the middle of the model's right eye (on your left as it faces you)",
+        "eye_L": "click the middle of the model's left eye",
+        "nose_tip": "click the tip of the nose",
+        "mouth_R": "click the model's right mouth corner",
+        "mouth_L": "click the model's left mouth corner",
+        "chin": "click the front of the chin",
+        "bridge": "click the bridge of the nose, between the brows",
+    }
+    defaults = {"marks": "", "detail": 1.0}
+
+    def patch(self, src_co, src_tris, marks, base, settings):
+        ipd = float(np.linalg.norm(marks["eye_L"] - marks["eye_R"]))
+        centres = facejoin._centres(base.co, base.faces)
+        near = np.linalg.norm(centres - marks["nose_tip"], axis=1) <= NEAR_FACE * ipd
+        areas = _areas(base.co, [base.faces[i] for i in np.flatnonzero(near).tolist()] or base.faces)
+        return face_patch(src_co, src_tris, marks, float(np.mean(areas)), float(settings.get("detail", 1.0)))
+
+    def words(self, info):
+        r = info["rings"]
+        return f"{r['eye_L']} rings round each eye, {r['mouth']} round the mouth"
+
+
+class RingStack(Recipe):
+    name = "Ring Stack"
+    picks = ("end_a", "end_b")
+    mark_words = {"end_a": "first end", "end_b": "second end"}
+    asks = {"end_a": "click one end of the limb, handle or column", "end_b": "click the other end"}
+    defaults = {"marks": "", "spokes": 0, "rings": 0}
+
+    def patch(self, src_co, src_tris, marks, base, settings):
+        return ring_stack_patch(src_co, src_tris, marks["end_a"], marks["end_b"], base.edge, int(settings.get("spokes", 0)), int(settings.get("rings", 0)))
+
+    def words(self, info):
+        short = int(info.get("short", 0))
+        return f"{info['rings']} rings of {info['spokes']} sides" + (f"; stopped {short} ring{'s' if short != 1 else ''} short of the second end, where the next would fold" if short > 0 else "")
+
+
+class RingsRound(Recipe):
+    name = "Rings Round"
+    picks = ("centre", "reach")
+    mark_words = {"centre": "centre", "reach": "edge of the rings"}
+    asks = {"centre": "click the middle of the eye, mouth or socket", "reach": "click where the rings should end"}
+    defaults = {"marks": "", "spokes": 0, "rings": 0}
+
+    def patch(self, src_co, src_tris, marks, base, settings):
+        reach = float(np.linalg.norm(marks["reach"] - marks["centre"]))
+        return rings_round_patch(src_co, src_tris, marks["centre"], reach, base.edge, int(settings.get("spokes", 0)), int(settings.get("rings", 0)), base.project)
+
+    def words(self, info):
+        return f"{info['rings']} rings of {info['spokes']} spokes"
