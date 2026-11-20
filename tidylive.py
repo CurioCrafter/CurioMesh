@@ -393,9 +393,9 @@ class Session:
                 self.shown = T.blend(self.base, self.full, float(settings[self.handle]))
         p = yield from self._propose(settings, rough)
         cand = p.cand
-        too_much = self.trial.guards_look and self.cap is not None and p.after.look is not None and p.before.look is not None and p.after.look - p.before.look > self.cap + 1e-9
-        if cand is not None and not cand.refusal and cand.co is not None and too_much:  # a recipe: Most Detail Loss decides, the region stays
-            cand = T.Candidate(None, refusal=f"Kept as it was: the look would change by {p.after.look - p.before.look:+.1f}% after baking, and Most Detail Loss allows {self.cap:g}%.", found=cand.found)
+        held_back = self._held_back(p)
+        if held_back is not None:  # a recipe: Most Detail Loss decides, the region stays
+            cand = held_back
         elif cand is not None and not cand.refusal and cand.co is not None and p.reason:
             if p.judged:  # Fix every spot: nothing is kept when the accept rule says no
                 cand = T.Candidate(None, refusal=autofix.refusal_words(self.trial.trial, p), found=cand.found, held=cand.held)
@@ -407,6 +407,19 @@ class Session:
         self.status = f"held at {held:.2f}" if held is not None else ("quick preview" if rough else "ready")
         if cand is not None and not cand.refusal:
             yield from self._row_costs(cand)
+
+    def _held_back(self, p):
+        """A recipe's refusal when its look change is over Most Detail Loss (and Most Detail Loss is on), else None.
+        It says what keeping it would take, so you can raise the limit and see it kept."""
+        cand = p.cand
+        if not self.trial.guards_look or self.cap is None or cand is None or cand.refusal or cand.co is None:
+            return None
+        if p.after.look is None or p.before.look is None or p.after.look - p.before.look <= self.cap + 1e-9:
+            return None
+        change = p.after.look - p.before.look
+        more = (p.after.faces or 0) - (p.before.faces or 0)
+        adds = f" and adds {more:,} faces" if more > 0 else ""
+        return T.Candidate(None, refusal=f"Kept as it was: this changes the look by {change:+.1f}% after baking{adds}, and Most Detail Loss allows {self.cap:g}%. Raise it under Fine-tune to keep it; this preview follows.", found=cand.found)
 
     def _propose(self, settings: dict, rough: bool):
         """`autofix.propose` on this preview: the same run, guards and numbers as the per-tool button and Auto Fix."""
@@ -463,6 +476,14 @@ class Session:
         if self.res is not _g().state["res"]:
             close("The result changed, so this preview was closed. Open the tool again.")
             return True
+        if self.trial.guards_look and self.work is None and self.proposal is not None:  # Most Detail Loss changed under the open preview
+            cap = _cap(bpy.context)
+            if cap != self.cap:
+                self.cap = cap
+                held_back = self._held_back(self.proposal)
+                if self.proposal.cand is not None and not self.proposal.cand.refusal:
+                    self.cand = self.shown = held_back if held_back is not None else self.proposal.cand
+                    return True
         now = time.perf_counter()
         if self.work is None and self.base is not None and not self.dragging and not self.refused() and not self.waiting():
             rested = now - self.moved_at
