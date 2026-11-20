@@ -114,7 +114,7 @@ def _samples(points, loop, step) -> np.ndarray:
     return np.vstack(out)
 
 
-def covered(co, faces, patch_co, patch_faces):
+def covered(co, faces, patch_co, patch_faces, rings: int = 1):
     """(bool per result face the patch takes the place of, the patch's border loops, why). The patch border is traced
     over the result as a wall of faces (the faces nearest to points along it, and the faces round those); the faces the
     wall closes in, on the side of the patch's own middle, are covered too."""
@@ -128,10 +128,13 @@ def covered(co, faces, patch_co, patch_faces):
     wall = np.zeros(len(faces), dtype=bool)
     for lp in loops:
         wall[_nearest(_samples(patch_co, lp, SAMPLE * edge), centres)] = True
-    ring = wall.copy()  # and the faces round the wall: a wall one face thick can leak where the border clips a corner
-    for users in table.values():
-        if any(wall[u] for u in users):
-            ring[users] = True
+    ring = wall.copy()  # and `rings` of faces round the wall: a wall one face thick can leak where the border clips a corner
+    for _ in range(int(rings)):
+        grown = ring.copy()
+        for users in table.values():
+            if any(ring[u] for u in users):
+                grown[users] = True
+        ring = grown
     on_border = np.zeros(len(patch_co), dtype=bool)
     on_border[np.concatenate([np.asarray(lp) for lp in loops])] = True
     middle = np.flatnonzero(~on_border & np.isin(np.arange(len(patch_co)), np.unique(np.concatenate([np.asarray(f) for f in patch_faces]))))
@@ -240,7 +243,7 @@ def _open_edges(faces) -> int:
     return sum(1 for users in _edge_table(faces).values() if len(users) == 1)
 
 
-def join(co, faces, patch_co, patch_faces, region=None, project=None) -> Joined:
+def join(co, faces, patch_co, patch_faces, region=None, project=None, rings: int = 1) -> Joined:
     """The result with the patch put in (see the module note). `region`: bool per result face the patch replaces, when
     the recipe knows it; else `covered` finds it. `project` (points -> nearest points on the source) keeps the strip's
     middle loop on the source."""
@@ -251,7 +254,7 @@ def join(co, faces, patch_co, patch_faces, region=None, project=None) -> Joined:
     if not faces or not patch_faces:
         return Joined(why="Nothing to join: the result or the new quads are empty.")
     if region is None:
-        region, _loops, why = covered(co, faces, patch_co, patch_faces)
+        region, _loops, why = covered(co, faces, patch_co, patch_faces, rings)
         if why:
             return Joined(why=why)
     region = np.asarray(region, dtype=bool)
@@ -271,6 +274,18 @@ def join(co, faces, patch_co, patch_faces, region=None, project=None) -> Joined:
     region = _islands_in(pairs, _round_off(pairs, region), len(ploops))
     if region.sum() > LEAK * len(faces):
         return Joined(why="The cut round the new quads grew over most of the result.")
+    # a patch border with nothing of the result beyond it (a ring stack ending at a tip the cut took in whole) is closed
+    hloops, _p = boundary_loops(faces, np.flatnonzero(~region))
+    holes = [lp for lp in hloops if not all(((a, b) if a < b else (b, a)) in border for a, b in zip(lp, lp[1:] + lp[:1]))]
+    if 0 < len(holes) < len(ploops):
+        hc = np.asarray([co[lp].mean(axis=0) for lp in holes])
+        far = sorted(ploops, key=lambda lp: -float(np.linalg.norm(hc - patch_co[lp].mean(axis=0), axis=1).min()))
+        for lp in far[: len(ploops) - len(holes)]:
+            patch_co, cap = cap_grid(patch_co, lp[::-1], project)  # against the patch's own run of the border
+            patch_faces = patch_faces + cap
+        ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
+        if pinched or not ploops:
+            return Joined(why="The new quads have no clean border to join along.")
     return _lay(co, faces, patch_co, patch_faces, ploops, region, border, project)
 
 
@@ -333,3 +348,101 @@ def _newell(co, faces) -> np.ndarray:
         p = co[list(f)]
         out[i] = np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0)
     return out
+
+
+# --------------------------------------------------------------------------- the step-down band
+
+BAND_CLOSE = 1.5  # a border with more than this many times the points of its cut gets a band
+BAND_STEPS = 6  # the band's outer row is walked out in this many short steps on the source
+BAND_WIDTH = 1.4  # each band is this many of its outer (coarse) edges wide, as headlayout's band round the face
+
+
+def step_band(patch_co, patch_faces, co, faces, project, holes):
+    """The patch with rows round each border that step its density down to the cut it will meet (headlayout's band:
+    two rows, three fine edges into one at evenly spread columns, `headlayout.step_units` / `step_down`), band after
+    band while a border has more than `BAND_CLOSE` times the points of its cut (`holes`: the cut's point loops from a
+    first try of `join`). None when they already match, so the eye and the leg get no band. Returns (points, faces,
+    per face True for a band quad). The band lies on the source through `project`."""
+    from .headlayout import _Acc, _counts_band, step_down, step_units
+
+    acc = _Acc()
+    for q in np.asarray(patch_co, dtype=np.float64):
+        acc.add(q, "patch")
+    for f in patch_faces:
+        acc.quad(*f, "patch")
+    while True:
+        pts = np.asarray(acc.p)
+        loops, pinched = boundary_loops(acc.faces, np.arange(len(acc.faces)))
+        if pinched or not loops:
+            break
+        grew = False
+        for lp in loops:
+            lp = lp[::-1]  # the border runs with the patch's faces; the band's first row runs against it
+            n = len(lp)
+            ring = pts[lp]
+            length = float(np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1).sum())
+            target = len(min(holes, key=lambda h: float(np.linalg.norm(np.asarray(h).mean(axis=0) - ring.mean(axis=0)))))
+            if n <= BAND_CLOSE * target:
+                continue
+            coarse = length / target
+            m = _counts_band(n, length, coarse)
+            if m >= n:
+                continue
+            f, units = step_units(n, m)
+            # outward on the surface: square to the border and to the patch's normal there, away from the patch
+            inner = {}
+            for face in acc.faces:
+                for k in range(4):
+                    a, b = face[k], face[(k + 1) % 4]
+                    inner.setdefault(a, []).append(b)
+                    inner.setdefault(b, []).append(a)
+            on = set(lp)
+            tang = np.roll(ring, -1, axis=0) - np.roll(ring, 1, axis=0)
+            into = np.asarray([pts[[w for w in inner[v] if w not in on] or [v]].mean(axis=0) for v in lp]) - ring
+            normal = np.cross(tang, into)
+            out = np.cross(normal, tang)
+            out *= np.sign((out * -into).sum(axis=1, keepdims=True) + 1e-30)
+            out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-30)
+            off = ring.copy()
+            for _ in range(BAND_STEPS):  # walked out in short steps, each put back on the source, so it follows a turn
+                off = project(off + (BAND_WIDTH * coarse / BAND_STEPS) * out)
+            cols = [f[q] % n for q in range(m)]
+            b_pts = off[cols]  # each coarse column starts straight out from its first fine point
+            c_pts = project(0.5 * (ring[cols] + b_pts))
+            b = acc.adds(b_pts, "band")
+            c = acc.adds(c_pts, "band")
+            step_down(acc, list(lp) + [lp[0]], c + [c[0]], b + [b[0]], units, lambda pa, pc: project((0.5 * (pa + pc))[None])[0], "band")
+            grew = True
+        if not grew:
+            break
+    return np.asarray(acc.p), list(acc.faces), np.asarray([part == "band" for part in acc.part], dtype=bool)
+
+
+def cap_grid(points, ring, project=None):
+    """(points, quads) closing a loop of an even number of points with one grid (transfinite, Coons 1967): sides of
+    a and b edges, 2a + 2b = len(ring), as near square as the count allows; four 3-poles at its corners. The quads run
+    the ring the way it is given; new points go on the source through `project`."""
+    from .refill import grid_points
+
+    points = np.asarray(points, dtype=np.float64)
+    ring = [int(v) for v in ring]
+    n = len(ring)
+    if n % 2 or n < 4:
+        raise ValueError("an opening with an odd number of corners cannot be closed with quads")
+    a = n // 4
+    b = n // 2 - a
+    cut = [0, a, a + b, 2 * a + b, n]
+    sides = [points[[ring[k % n] for k in range(cut[s], cut[s + 1] + 1)]] for s in range(4)]
+    grid = grid_points(sides)  # (a + 1, b + 1, 3)
+    index = np.full((a + 1, b + 1), -1, dtype=np.int64)
+    border = [(i, 0) for i in range(a)] + [(a, j) for j in range(b)] + [(i, b) for i in range(a, 0, -1)] + [(0, j) for j in range(b, 0, -1)]
+    for k, (i, j) in enumerate(border):
+        index[i, j] = ring[k]
+    inner = [(i, j) for i in range(1, a) for j in range(1, b)]
+    new = grid[tuple(np.asarray(inner).T)] if inner else np.zeros((0, 3))
+    if project is not None and len(new):
+        new = project(new)
+    for k, (i, j) in enumerate(inner):
+        index[i, j] = len(points) + k
+    quads = [(int(index[i, j]), int(index[i + 1, j]), int(index[i + 1, j + 1]), int(index[i, j + 1])) for i in range(a) for j in range(b)]
+    return np.vstack((points, new)), quads

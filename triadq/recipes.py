@@ -29,7 +29,6 @@ import numpy as np
 
 from . import facejoin, faceskeleton as FS, patchfill, ringfamily as RF, tasks
 from . import trial as T
-from .refill import grid_points
 
 FACE_MARKS = ("eye_R", "eye_L", "nose_tip", "mouth_R", "mouth_L", "chin", "bridge")
 CHART_RADIUS = 2.4  # eye distances round the nose tip: the face's flat chart (the bench's value for human heads)
@@ -134,22 +133,8 @@ def rings_round_patch(src_co, src_tris, centre, reach: float, edge: float, spoke
     pts = np.asarray(fam.points, dtype=np.float64)
     quads = [tuple(int(v) for v in q) for q in fam.quads]
     ring0 = [int(v) for v in fam.inner]
-    m = spokes // 4
-    side = lambda k: pts[ring0[k * m : k * m + m + 1] if k < 3 else ring0[3 * m :] + ring0[:1]]  # noqa: E731
-    grid = grid_points([side(0), side(1), side(2), side(3)])  # (m + 1, m + 1, 3)
-    index = np.full((m + 1, m + 1), -1, dtype=np.int64)
-    border = [(i, 0) for i in range(m)] + [(m, j) for j in range(m)] + [(i, m) for i in range(m, 0, -1)] + [(0, j) for j in range(m, 0, -1)]
-    for k, (i, j) in enumerate(border):
-        index[i, j] = ring0[k]
-    inner = [(i, j) for i in range(1, m) for j in range(1, m)]
-    new = grid[tuple(np.asarray(inner).T)] if inner else np.zeros((0, 3))
-    if project is not None and len(new):
-        new = project(new)
-    for k, (i, j) in enumerate(inner):
-        index[i, j] = len(pts) + k
-    pts = np.vstack((pts, new))
-    cap = [(int(index[i, j]), int(index[i + 1, j]), int(index[i + 1, j + 1]), int(index[i, j + 1])) for i in range(m) for j in range(m)]
     uses = {(f[k], f[(k + 1) % 4]) for f in quads for k in range(4)}
+    pts, cap = facejoin.cap_grid(pts, ring0, project)
     if (ring0[0], ring0[1]) in uses:  # the first band runs the ring one way: the cap must run it the other
         cap = [f[::-1] for f in cap]
     return pts, quads + cap, {"spokes": spokes, "rings": int(fam.rings)}
@@ -172,21 +157,32 @@ def stretch(co, faces, project=None):
     return aspect, np.linalg.norm(project(mid) - mid, axis=1) / np.maximum(sides.max(axis=1), 1e-30)
 
 
-def stretched_quads(co, faces, project=None) -> int:
-    """New quads that are stray strips or bridge empty space (`STRETCH_ASPECT`, `STRETCH_OFF`)."""
+def stretched_quads(co, faces, project=None, laid=None) -> int:
+    """New quads that are stray strips or bridge empty space. Quads the join made (the strip, the step-down band) count
+    when longer than `STRETCH_ASPECT` times their width or off the source by `STRETCH_OFF`; the recipe's own layout
+    quads (`laid` True) only when off the source: a layout's thin rows (eyelids) are thin on purpose and lie on it."""
     if not len(faces):
         return 0
     aspect, off = stretch(co, faces, project)
-    return int(((aspect > STRETCH_ASPECT) | (off > STRETCH_OFF)).sum())
+    laid = np.zeros(len(faces), dtype=bool) if laid is None else np.asarray(laid, dtype=bool)
+    return int((((aspect > STRETCH_ASPECT) & ~laid) | (off > STRETCH_OFF)).sum())
 
 
 def joined(base: T.Base, patch_co, patch_faces):
     """(Candidate or None, Joined) of the patch put into the result, guarded: folded or crossing new faces refuse."""
     from . import checks
 
+    laid_count = len(patch_faces)
     j = facejoin.join(base.co, base.faces, patch_co, patch_faces, project=base.project)
+    if j.holes and base.project is not None:  # a border with many more points than the cut it meets: rows that step down
+        holes = [base.co[h] for h in j.holes]
+        band_co, band_faces, band = facejoin.step_band(patch_co, patch_faces, base.co, base.faces, base.project, holes)
+        if band.any():
+            j = facejoin.join(base.co, base.faces, band_co, band_faces, project=base.project)
     if j.why:
         return None, j
+    laid = np.zeros(len(j.faces), dtype=bool)
+    laid[np.flatnonzero(j.patch)[:laid_count]] = True  # the recipe's own quads come first in the patch, the band after
     fresh = j.patch | j.seam
     new = np.flatnonzero(fresh)
     folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
@@ -209,12 +205,12 @@ def joined(base: T.Base, patch_co, patch_faces):
     if crossing:
         j.why = f"The new quads would pass through {crossing} other face{'s' if crossing != 1 else ''}."
         return None, j
-    stretched = stretched_quads(j.co, [j.faces[i] for i in new.tolist()], base.project)
+    stretched = stretched_quads(j.co, [j.faces[i] for i in new.tolist()], base.project, laid[new])
     if stretched:
         j.why = f"{stretched} of the new quads would be stretched far off your original mesh."
         return None, j
     cand = T.Candidate(j.co, faces=j.faces, parent=j.parent)
-    cand.region = j.patch  # per face: one of the recipe's own quads (not the strip, not the result kept)
+    cand.region = laid  # per face: one of the recipe's own quads (not the band, the strip or the result kept)
     return cand, j
 
 
