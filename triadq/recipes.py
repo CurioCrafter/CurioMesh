@@ -156,7 +156,7 @@ def rings_round_patch(src_co, src_tris, centre, reach: float, edge: float, spoke
 
 # --------------------------------------------------------------------------- the join and its guards
 
-STRETCH_ASPECT = 8.0  # a new quad this many times longer than it is wide is a stray strip, not a row
+from .quadreduce import STRETCH_ASPECT  # noqa: E402  (a new quad this many times longer than it is wide is a stray strip)
 STRETCH_OFF = 0.35  # or its middle this far off your original, in shares of its longest side: it bridges empty space
 
 

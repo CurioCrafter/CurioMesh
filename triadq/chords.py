@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from .quadreduce import MIN_QUALITY, MOST_TURNED, QuadReducer, _cross, _dot, _normal, _quality, _sub
+from .quadreduce import MIN_QUALITY, MOST_TURNED, STRETCH_ASPECT, QuadReducer, _cross, _dot, _normal, _quality, _sub
 from .topology import _turbo
 from .types import MeshData
 
@@ -239,6 +239,12 @@ class PictureJudge:
                 if abs(m[0] * nx + m[1] * ny + m[2] * nz) < cosine or abs(gap) > far:
                     wrong += 1
         return wrong
+
+
+def _aspect(quad) -> float:
+    """Longest side over shortest."""
+    sides = [math.dist(quad[k], quad[(k + 1) % len(quad)]) for k in range(len(quad))]
+    return max(sides) / max(min(sides), 1e-30)
 
 
 class ChordReducer(QuadReducer):
@@ -664,6 +670,9 @@ class ChordReducer(QuadReducer):
         new_one, new_two = [points[v] for v in first], [points[v] for v in second]
         old_one, old_two = [points[v] for v in faces[f]], [points[v] for v in faces[g]]
         if _quality(new_one) < NEW_QUALITY or _quality(new_two) < NEW_QUALITY:
+            return False
+        stretch = max(_aspect(new_one), _aspect(new_two))  # a turn may not make a stray strip the two quads were not already
+        if stretch > STRETCH_ASPECT and stretch > max(_aspect(old_one), _aspect(old_two)):
             return False
         if _dot(_normal(new_one), _normal(old_one)) < MOST_TURNED or _dot(_normal(new_two), _normal(old_two)) < MOST_TURNED:
             return False

@@ -24,6 +24,7 @@ from .types import MeshData
 
 MIN_QUALITY = 0.15  # no new quad worse than this, on `patch.quad_quality`'s scale (> 0 means convex and warped < 60 degrees)
 MOST_TURNED = math.cos(math.radians(25.0))  # no face may turn further than this in one removal
+STRETCH_ASPECT = 8.0  # a quad this many times longer than it is wide is a stray strip, not a row (the recipes' guard too)
 MOST_FACES_AT_CORNER = 8
 JOIN_QUALITY = 0.1  # the worst quad allowed when joining leftover triangles
 DISSOLVE_SHARE = 0.002  # a corner may leave the surface by this share of the object's size when its two quads merge
