@@ -112,6 +112,20 @@ def ring_stack_patch(src_co, src_tris, a, b, edge: float, spokes: int = 0, rings
             if not tried.stop:
                 fam, rings = tried, more
                 break
+    if fam.rings >= 2:  # end cuts again, each square to the stack's own axis at that end (a slanted cut pinches the end ring)
+        grid = np.asarray(fam.points).reshape(fam.rings + 1, spokes, 3).mean(axis=1)
+        ends2 = []
+        for at, toward in ((0, 1), (len(grid) - 1, len(grid) - 2)):
+            d = grid[toward] - grid[at] if at == 0 else grid[at] - grid[toward]
+            try:
+                ends2.append(RF.section(src_co, src_tris, a if at == 0 else b, d / max(float(np.linalg.norm(d)), 1e-30)))
+            except ValueError:
+                ends2 = []
+                break
+        if len(ends2) == 2:
+            again = RF.build(src_co, src_tris, RF.Seed("curve", ends2[0]), spokes, int(fam.rings), growth=1.0, end=RF.Seed("curve", ends2[1]))
+            if not again.stop:
+                fam = again
     if fam.stop and fam.stop != "fold":
         raise ValueError({"split": "a ring fell apart (the part branches between the two ends)"}.get(fam.stop, "the rings could not reach the other end"))
     # "fold": the family stops before the first band that would fold; the rings built so far are used, and the card says so
