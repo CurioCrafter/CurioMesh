@@ -392,6 +392,41 @@ def _spread(k: int, m: int) -> list[int]:
     return out
 
 
+def step_units(n: int, m: int) -> tuple[list[int], set]:
+    """Where a row of n fine edges steps down to m coarse ones: (fine index where each coarse column starts, plus n at
+    the end; the columns that take three fine edges into one). n - m must be even, m at least about half of n."""
+    units = set(_spread((n - m) // 2, m))
+    f = [0]
+    for q in range(m):
+        f.append(f[-1] + (3 if q in units else 1))
+    return f, units
+
+
+def step_down(acc: _Acc, a: list[int], c: list[int], b: list[int], units: set, mid, region: str, part: str = "band"):
+    """Two rows from a fine row `a` (n + 1 ids) to a coarse row `b` (m + 1 ids) through a middle row `c` (m + 1 ids):
+    one quad per coarse column, three fine edges into one at the `units` columns (two new points there, placed by
+    `mid(fine point, middle-row point)`). The rows run the same way; quads are (a, a', c', c) and (c, c', b', b)."""
+    m = len(b) - 1
+    f = [0]
+    for q in range(m):
+        f.append(f[-1] + (3 if q in units else 1))
+    for q in range(m):
+        a0 = f[q]
+        c0, c1, b0, b1 = c[q], c[q + 1], b[q], b[q + 1]
+        if q in units:
+            fa = [a[a0 + k] for k in range(4)]
+            pc0, pc1 = acc.p[c0], acc.p[c1]
+            m1 = acc.add(mid(acc.p[fa[1]], pc0 + (pc1 - pc0) / 3.0), region)
+            m2 = acc.add(mid(acc.p[fa[2]], pc0 + 2 * (pc1 - pc0) / 3.0), region)
+            acc.quad(fa[0], fa[1], m1, c0, part)
+            acc.quad(fa[1], fa[2], m2, m1, part)
+            acc.quad(fa[2], fa[3], c1, m2, part)
+            acc.quad(m1, m2, c1, c0, part)
+        else:
+            acc.quad(a[a0], a[a0 + 1], c1, c0, part)
+        acc.quad(c0, c1, b1, b0, part)
+
+
 def build_band(acc: _Acc, shell: Shell, loop: list[int], spans: list[tuple[int, int]], coarse: list[int], width: float, face_dir: np.ndarray):
     """The two-row band round the face. `loop` is the frame ring's outer loop (point ids), `spans` index pairs into it
     (span end points are layout nodes), `coarse` the coarse count per span. Returns the outer loop's ids and, per
@@ -414,32 +449,13 @@ def build_band(acc: _Acc, shell: Shell, loop: list[int], spans: list[tuple[int, 
         idx = [(i0 + k) % n_all for k in range(n + 1)]
         b = _resample(off[idx], m)
         b = shell.point(b - shell.c)
-        k3 = (n - m) // 2
-        units = set(_spread(k3, m))
-        f = [0]
-        for q in range(m):
-            f.append(f[-1] + (3 if q in units else 1))
+        f, units = step_units(n, m)
         assert f[-1] == n, (f[-1], n)
         start = len(outer_ids) - 1 if outer_ids else 0
         b_ids = ([outer_ids[-1]] if outer_ids else [acc.add(b[0], "head")]) + [acc.add(q, "head") for q in b[1:]]
         cpos = shell.point(_unit(d[[idx[x] for x in f]] + _unit(b - shell.c)))
         c_ids = ([mid_ids[-1]] if mid_ids else [acc.add(cpos[0], "head")]) + [acc.add(q, "head") for q in cpos[1:]]
-        for q in range(m):
-            a0 = f[q]
-            c0, c1, b0, b1 = c_ids[q], c_ids[q + 1], b_ids[q], b_ids[q + 1]
-            if q in units:
-                a = [loop[idx[a0 + k]] for k in range(4)]
-                pc0, pc1 = acc.p[c0], acc.p[c1]
-                m1p = shell.point(_unit(acc.p[a[1]] + (pc0 + (pc1 - pc0) / 3.0) - 2 * shell.c))[0]
-                m2p = shell.point(_unit(acc.p[a[2]] + (pc0 + 2 * (pc1 - pc0) / 3.0) - 2 * shell.c))[0]
-                m1, m2 = acc.add(m1p, "head"), acc.add(m2p, "head")
-                acc.quad(a[0], a[1], m1, c0, "band")
-                acc.quad(a[1], a[2], m2, m1, "band")
-                acc.quad(a[2], a[3], c1, m2, "band")
-                acc.quad(m1, m2, c1, c0, "band")
-            else:
-                acc.quad(loop[idx[a0]], loop[idx[a0 + 1]], c1, c0, "band")
-            acc.quad(c0, c1, b1, b0, "band")
+        step_down(acc, [loop[i] for i in idx], c_ids, b_ids, units, lambda a, c: shell.point(_unit(a + c - 2 * shell.c))[0], "head")
         outer_ids.extend(b_ids if not outer_ids else b_ids[1:])
         mid_ids.extend(c_ids if not mid_ids else c_ids[1:])
         span_range.append((start, start + m))
