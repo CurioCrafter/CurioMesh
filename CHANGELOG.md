@@ -4,6 +4,13 @@
 
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
+- **Face Flow (experimental): Face Layout, Ring Stack and Rings Round** under Face Loops in Adjust. Click a few marks
+  on the result (the eyes, nose, mouth corners, chin and nose bridge; both ends of a leg or handle; the middle of an
+  eye or socket and where its rings end) and that part gets hand-made rows: rings round the eyes and mouth, a stack of
+  closed rings, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
+  the look changes after baking) before anything changes; drag a mark and the preview follows. Apply is one Ctrl+Z and
+  one History step; Again opens on the same marks. If the new quads would fold, pass through other faces or change the
+  look by more than Most Detail Loss after baking, the part stays as it was and the card says why.
 
 ## 0.9.9 - 2026-11-11
 
