@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
+"""Face Flow's recipes without Blender: what Undo, Again and the guards rest on. Nothing changes before Apply; the
+marks survive Apply as points (so Again and a History jump back can open on them); moving one mark keeps the rest;
+an empty result, no original mesh and no marks never crash. Ctrl+Z, Ctrl+Shift+Z and a History jump themselves run in
+Blender: bench/headlayout/stage1_gate.py (the Stage 1 gate)."""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(1, str(Path(__file__).resolve().parent))
+
+from triadq import recipes as R  # noqa: E402
+from triadq import ringfamily as RF  # noqa: E402
+from triadq import trial as T  # noqa: E402
+from test_facejoin import quad_sphere  # noqa: E402
+
+
+def sphere_base(source=True):
+    co, faces = quad_sphere(8)
+    sco, sf = quad_sphere(24)
+    stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+    return T.make_base(co, faces, project=RF.projector(sco, stris), pick={"source": (sco, stris)} if source else {})
+
+
+class Guards(unittest.TestCase):
+    def test_empty_result(self):
+        base = T.make_base(np.zeros((0, 3)), [], pick={"source": (np.zeros((0, 3)), np.zeros((0, 3), int))})
+        for trial in (R.FaceLayout(), R.RingStack(), R.RingsRound()):
+            self.assertTrue(trial.check(base))
+
+    def test_no_original_mesh(self):
+        self.assertIn("original mesh", R.RingsRound().check(sphere_base(source=False)))
+
+    def test_no_marks_waits_and_does_not_run(self):
+        base, trial = sphere_base(), R.FaceLayout()
+        self.assertEqual(trial.waiting(dict(trial.defaults)), "eye_R")
+        cand = T.finish(trial.run(base, dict(trial.defaults)))
+        self.assertTrue(cand.refusal)
+        self.assertIsNone(cand.co)
+
+    def test_bad_marks_json_is_no_marks(self):
+        trial = R.RingStack()
+        self.assertEqual(trial.waiting(dict(trial.defaults, marks="{not json")), "end_a")
+
+
+class MarksAndUndo(unittest.TestCase):
+    def test_marks_survive_apply_and_one_moves_alone(self):
+        base, trial = sphere_base(), R.RingsRound()
+        corners = np.argsort(-base.co[:, 2])
+        settings = dict(trial.defaults, centre=int(corners[0]), reach=int(corners[40]))
+        self.assertEqual(trial.waiting(settings), "")
+        before = base.co.copy()
+        cand = T.finish(trial.run(base, settings))
+        self.assertEqual(cand.refusal, "")
+        self.assertTrue(np.array_equal(base.co, before))  # nothing changed before Apply
+        kept = trial.kept_settings(base, settings)
+        self.assertNotIn("centre", kept)  # the clicked corners are gone after Apply...
+        points = json.loads(kept["marks"])
+        self.assertEqual(set(points), {"centre", "reach"})  # ...the marks are kept as points
+        again = dict(trial.defaults, **kept)
+        self.assertEqual(trial.waiting(again), "")
+        moved = dict(again, reach=int(corners[60]))  # drag one mark
+        marks = trial.mark_points(base, moved)
+        self.assertTrue(np.allclose(marks["centre"], points["centre"]))
+        self.assertTrue(np.allclose(marks["reach"], base.co[corners[60]]))
+        redo = T.finish(trial.run(base, again))  # Again on the same marks gives the same result
+        self.assertEqual(redo.refusal, "")
+        self.assertEqual(len(redo.faces), len(cand.faces))
+
+
+if __name__ == "__main__":
+    unittest.main()

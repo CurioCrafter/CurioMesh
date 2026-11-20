@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
+"""The recipes' join (triadq/facejoin.py): new quads put into a result along their border, closed, all quads, 0 folded.
+
+The bust test needs the CC0 marble bust from Poly Haven and its Keep Detail result, which are not in the repo: set
+CURIOMESH_BUST to a folder holding source.npz (co, tris), result.npz (co, lens, flat) and marks.json (the 7 hand
+marks). Without it that test is skipped; the sphere test always runs."""
+
+import json
+import math
+import os
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from triadq import facejoin as J  # noqa: E402
+from triadq import recipes as R  # noqa: E402
+from triadq import ringfamily as RF  # noqa: E402
+from triadq import trial as T  # noqa: E402
+from triadq.checks import folded_quads  # noqa: E402
+
+
+def quad_sphere(n):
+    """A closed all-quad sphere: a cube with n x n quads a side, pushed out to radius 1."""
+    pts, index, faces = [], {}, []
+
+    def at(p):
+        key = tuple(np.round(p, 9))
+        if key not in index:
+            index[key] = len(pts)
+            pts.append(p)
+        return index[key]
+
+    u = np.linspace(-1, 1, n + 1)
+    for axis in range(3):
+        for sign in (-1.0, 1.0):
+            grid = np.empty((n + 1, n + 1), dtype=np.int64)
+            for i, a in enumerate(u):
+                for j, b in enumerate(u):
+                    p = np.zeros(3)
+                    p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = sign, a, b
+                    grid[i, j] = at(p)
+            for i in range(n):
+                for j in range(n):
+                    q = (grid[i, j], grid[i + 1, j], grid[i + 1, j + 1], grid[i, j + 1])
+                    faces.append(q if sign > 0 else q[::-1])
+    co = np.asarray(pts)
+    return co / np.linalg.norm(co, axis=1, keepdims=True), faces
+
+
+def closed(faces) -> bool:
+    use = {}
+    for f in faces:
+        for k in range(len(f)):
+            e = tuple(sorted((f[k], f[(k + 1) % len(f)])))
+            use[e] = use.get(e, 0) + 1
+    return all(c == 2 for c in use.values())
+
+
+class SphereJoin(unittest.TestCase):
+    def test_rings_round_a_point_joined_into_a_quad_sphere(self):
+        co, faces = quad_sphere(8)
+        self.assertTrue(closed(faces))
+        sco, sf = quad_sphere(24)
+        stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+        project = RF.projector(sco, stris)
+        centre, edge = project(np.array([[0.3, 0.2, 1.0], [0.3, 0.7, 0.8]]))
+        base = T.make_base(co, faces, project=project, pick={"source": (sco, stris)})
+        trial = R.RingsRound()
+        marks = json.dumps({"centre": centre.tolist(), "reach": edge.tolist()})
+        cand = T.finish(trial.run(base, dict(trial.defaults, marks=marks)))
+        self.assertEqual(cand.refusal, "")
+        self.assertTrue(all(len(f) == 4 for f in cand.faces))
+        self.assertTrue(closed(cand.faces))
+        self.assertEqual(int(folded_quads(cand.co, cand.faces).sum()), 0)
+        self.assertEqual(len(cand.parent), len(cand.faces))
+        self.assertTrue(np.allclose(base.co, co))  # nothing changed before Apply
+
+    def test_empty_inputs_say_why(self):
+        co, faces = quad_sphere(2)
+        self.assertTrue(J.join(co, faces, np.zeros((0, 3)), []).why)
+        self.assertTrue(J.join(np.zeros((0, 3)), [], co, faces).why)
+
+
+@unittest.skipUnless(os.environ.get("CURIOMESH_BUST"), "set CURIOMESH_BUST to the bust fixture folder")
+class BustJoin(unittest.TestCase):
+    def test_face_layout_from_the_hand_marks(self):
+        folder = os.environ["CURIOMESH_BUST"]
+        src = np.load(os.path.join(folder, "source.npz"))
+        d = np.load(os.path.join(folder, "result.npz"))
+        faces, at = [], 0
+        for k in d["lens"].tolist():
+            faces.append(tuple(d["flat"][at : at + k].tolist()))
+            at += k
+        co, tris = np.asarray(src["co"], float), np.asarray(src["tris"])
+        marks = json.load(open(os.path.join(folder, "marks.json")))
+        base = T.make_base(d["co"], faces, project=RF.projector(co, tris), pick={"source": (co, tris)})
+        trial = R.FaceLayout()
+        cand = T.finish(trial.run(base, dict(trial.defaults, marks=json.dumps(marks))))
+        self.assertEqual(cand.refusal, "")
+        self.assertTrue(all(len(f) == 4 for f in cand.faces))
+        self.assertTrue(closed(cand.faces))
+        self.assertEqual(int(folded_quads(cand.co, cand.faces).sum()), 0)
+        self.assertIn("rings round each eye", cand.note)
+        self.assertFalse(math.isnan(R.per100(cand.co, cand.faces)))
+
+
+if __name__ == "__main__":
+    unittest.main()
