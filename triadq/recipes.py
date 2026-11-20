@@ -260,9 +260,18 @@ class Recipe(T.Trial):
             except ValueError as exc:
                 return None, None, None, str(exc)
             cand, j = joined(base, co, faces)
-            if cand is None and j.odd and "spokes" in info and not int(settings.get("spokes", 0)):  # one side more evens the gap
-                co, faces, info = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=info["spokes"] + 1))
-                cand, j = joined(base, co, faces)
+            if cand is None and j.holes and "spokes" in info and not int(settings.get("spokes", 0)):
+                # the strip folds (or its gap is odd) where the two loops have very different counts: once more with
+                # as many sides as the cut in the result has points, so the strip is one quad per side
+                again = self.sides_for([len(h) for h in j.holes])
+                if again != info["spokes"]:
+                    try:
+                        co, faces, info2 = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=again))
+                    except ValueError:
+                        return cand, j, info, ""
+                    cand2, j2 = joined(base, co, faces)
+                    if cand2 is not None:
+                        return cand2, j2, info2, ""
             return cand, j, info, ""
 
         cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
@@ -280,6 +289,11 @@ class Recipe(T.Trial):
 
     def words(self, info: dict) -> str:
         return ""
+
+    def sides_for(self, holes: list) -> int:
+        """Sides that match the cut's loops (same parity as each, so every gap closes with quads)."""
+        n = int(round(sum(holes) / len(holes)))
+        return n + (n % 2 != holes[0] % 2)
 
 
 class FaceLayout(Recipe):
@@ -337,3 +351,6 @@ class RingsRound(Recipe):
 
     def words(self, info):
         return f"{info['rings']} rings of {info['spokes']} sides"
+
+    def sides_for(self, holes: list) -> int:
+        return max(8, 4 * int(sum(holes) / len(holes) / 4.0))  # a multiple of 4 (the middle grid's four sides), not more than the cut has

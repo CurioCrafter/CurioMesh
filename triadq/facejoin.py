@@ -288,7 +288,7 @@ def _lay(co, faces, patch_co, patch_faces, ploops, region, border, project=None)
         pairs.append((hloops[k], lp))
     odd = [(len(h) + len(p)) % 2 == 1 for h, p in pairs]
     if any(odd):
-        return Joined(why="A gap round the new quads has an odd number of points, so it cannot be closed with quads alone.", odd=odd)
+        return Joined(why="A gap round the new quads has an odd number of points, so it cannot be closed with quads alone.", odd=odd, holes=[h for h, _p in pairs])
     base = len(co)
     allco = np.vstack((co, patch_co))
     out = [faces[i] for i in kept_ids.tolist()]
