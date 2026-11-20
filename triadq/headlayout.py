@@ -231,8 +231,11 @@ def profile(co: np.ndarray, tris: np.ndarray, theta: float, axis_xy=(0.0, 0.0)):
     keys = list(pts)
     P = np.asarray([pts[k] for k in keys])
     r = (P - o) @ e
+    eps = 1e-7 * float(np.ptp(co, axis=0).max())  # points on the axis itself belong to neither side
     low = P[:, 2] <= P[:, 2].min() + 1e-4
-    cand = np.flatnonzero(low & (r >= -1e-9))
+    cand = np.flatnonzero(low & (r > eps))
+    if not len(cand):
+        cand = np.flatnonzero(r > eps)
     start = keys[int(cand[np.argmin(r[cand])])]
     tri_n = np.cross(co[tris[:, 1]] - co[tris[:, 0]], co[tris[:, 2]] - co[tris[:, 0]])
 
@@ -248,7 +251,7 @@ def profile(co: np.ndarray, tris: np.ndarray, theta: float, axis_xy=(0.0, 0.0)):
         nk = other(i, k)
         normals.append(tri_n[seg_keys[i][2]])
         chain.append(nk)
-        if float((pts[nk] - o) @ e) < 0 or nk == start:
+        if float((pts[nk] - o) @ e) < -eps or nk == start:
             break
         nxt = [q for q in at[nk] if q not in used]
         if not nxt:
@@ -593,8 +596,11 @@ def _graded(segs: list[np.ndarray], perim_fn, n_spokes: int, scale: float = 1.0,
     density = seg_len / np.maximum(h, 1e-9)
     # Round profiles (a moulding's torus) need rows by how far the surface turns, not only by size: one row per
     # `turn_deg` of turning along the spoke, so no quad chords a bend.
-    tang = _unit(np.diff(pts, axis=1))  # (spokes, 40, 3)
-    turn = np.degrees(np.arccos(np.clip((tang[:, 1:] * tang[:, :-1]).sum(-1), -1, 1))).mean(0)  # (39,)
+    steps = np.diff(pts, axis=1)  # (spokes, 40, 3)
+    real = np.linalg.norm(steps, axis=2) > 1e-4 * max(seg_len, 1e-12)  # a step of no length has no direction
+    tang = _unit(steps)
+    cos = np.clip((tang[:, 1:] * tang[:, :-1]).sum(-1), -1, 1)
+    turn = np.where(real[:, 1:] & real[:, :-1], np.degrees(np.arccos(cos)), 0.0).mean(0)  # (39,)
     turn_rate = np.concatenate(([turn[0]], turn, [turn[-1]])) / (u[1] - u[0])
     density = np.maximum(density, turn_rate / turn_deg)
     cum = np.concatenate(([0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(u))))
