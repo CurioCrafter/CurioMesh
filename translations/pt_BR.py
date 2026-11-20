@@ -2271,4 +2271,8 @@ MESSAGES = {
     "Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer": "Anéis em volta do centro. 0 escolhe pelo tamanho dos quads do resultado. Mais alto pode levar mais tempo",
     "The marks kept last time, as points on your original mesh. Empty: click them in the viewport": "As marcas da última vez, como pontos da sua malha original. Vazio: clique nelas na viewport",
     "The {0} you clicked, as a corner number of the result. -1 asks you to click it in the viewport": "O ponto ({0}) em que você clicou, como número de canto do resultado. -1 pede que você clique nele na viewport",
+    "Face Quads": "Quads do Rosto",
+    "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "Quantos quads o rosto recebe. 0 usa Detalhe no lugar. Mais alto dá mais anéis e pode levar mais tempo",
+    "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "Mantido como estava: isto muda o visual em {0}% após o bake{1}, e a Maior Perda de Detalhe permite {2}%. Aumente-a em Ajuste Fino para mantê-lo; esta prévia acompanha.",
+    "and adds {0} faces": "e adiciona {0} faces",
 }

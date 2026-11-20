@@ -2271,4 +2271,8 @@ MESSAGES = {
     "Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer": "中心周围的环数。0 表示按结果的四边面大小决定。调高可能耗时更久",
     "The marks kept last time, as points on your original mesh. Empty: click them in the viewport": "上次保留的标记，以你原始网格上的点表示。为空：在视口中点击它们",
     "The {0} you clicked, as a corner number of the result. -1 asks you to click it in the viewport": "你点击的点（{0}），以结果的角编号表示。-1 表示请你在视口中点击它",
+    "Face Quads": "面部四边面",
+    "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "面部使用的四边面数量。0 表示改用细节。调高会有更多环，可能耗时更久",
+    "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "保持原样：烘焙后外观会变化 {0}%{1}，而最大细节损失允许 {2}%。在微调中调高它即可保留；此预览会随之更新。",
+    "and adds {0} faces": "并增加 {0} 个面",
 }

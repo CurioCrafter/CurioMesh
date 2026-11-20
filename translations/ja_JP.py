@@ -2271,4 +2271,8 @@ MESSAGES = {
     "Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer": "中心の周りのリングの数です。0 だと結果の四角面の大きさから決めます。高くすると時間がかかることがあります",
     "The marks kept last time, as points on your original mesh. Empty: click them in the viewport": "前回残したマークです (元のメッシュ上の点)。空の場合は、ビューポートでクリックしてください",
     "The {0} you clicked, as a corner number of the result. -1 asks you to click it in the viewport": "クリックした点 ({0}) を、結果の角の番号で表します。-1 だと、ビューポートでクリックするよう求めます",
+    "Face Quads": "顔の四角面",
+    "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "顔に使う四角面の数です。0 だとディテールで決めます。高くするとリングが増え、時間がかかることがあります",
+    "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "そのままにしました: ベイク後の見た目が {0}% 変わり{1}、ディテール損失の上限は {2}% です。残すには微調整で上限を上げてください。このプレビューもそれに従います。",
+    "and adds {0} faces": "面が {0} 個増えます",
 }
