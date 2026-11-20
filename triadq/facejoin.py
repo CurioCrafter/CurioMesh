@@ -148,6 +148,7 @@ def covered(co, faces, patch_co, patch_faces):
     return inside | ring, loops, ""
 
 
+THIN = 6.0  # a strip quad this many times longer than wide costs extra (10 plus its length over width)
 FAN = 0.3  # extra cost of a strip quad with three corners on one loop: a quad with two on each is better
 
 
@@ -175,8 +176,11 @@ def strip_quads(a_pts, b_pts) -> list[tuple[int, ...]]:
             for kind, (di, dj) in enumerate(moves):  # the cost of every quad each move could make, all at once
                 corners = [a[(ia[:, None] + t) % na] + 0 * jb[None, :, None] for t in range(di + 1)]
                 corners += [b[(jb[None, :] + t) % nb] + 0 * ia[:, None, None] for t in range(dj, -1, -1)]
-                quality = quad_quality(np.stack(corners, axis=2))
-                cost_of.append((1.0 - quality + (FAN if kind else 0.0) + np.where(quality <= 0.0, 100.0, 0.0)).tolist())
+                q = np.stack(corners, axis=2)
+                quality = quad_quality(q)
+                sides = np.linalg.norm(np.roll(q, -1, axis=2) - q, axis=3)
+                thin = sides.max(axis=2) / np.maximum(sides.min(axis=2), 1e-30)  # long thin quads cost too
+                cost_of.append((1.0 - quality + (FAN if kind else 0.0) + np.where(quality <= 0.0, 100.0, 0.0) + np.where(thin > THIN, 10.0 + thin, 0.0)).tolist())
             cost = np.full((na + 1, nb + 1), np.inf).tolist()
             move = [[0] * (nb + 1) for _ in range(na + 1)]
             cost[0][0] = 0.0

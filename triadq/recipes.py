@@ -71,9 +71,9 @@ def _inside(points, poly) -> np.ndarray:
 # --------------------------------------------------------------------------- the three builders (patches)
 
 
-def face_patch(src_co, src_tris, marks: dict, face_area: float, detail: float = 1.0):
+def face_patch(src_co, src_tris, marks: dict, face_area: float, detail: float = 1.0, faces: int = 0):
     """(points, quads, info) of the stored face layout on the source, about as many quads in its frame as the result
-    has there now times `detail`."""
+    has there now times `detail` (or `faces` quads in its frame when given)."""
     pts = {k: np.asarray(v, dtype=np.float64) for k, v in marks.items()}
     ipd = float(np.linalg.norm(pts["eye_L"] - pts["eye_R"]))
     if ipd <= 0.0:
@@ -86,7 +86,7 @@ def face_patch(src_co, src_tris, marks: dict, face_area: float, detail: float = 
     inside = _inside(chart.uv[real].mean(axis=1), frame)
     p = chart.points[real[inside]]
     area = float(0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
-    budget = max(1, int(round(float(detail) * area / max(face_area, 1e-30))))
+    budget = int(faces) if int(faces) > 0 else max(1, int(round(float(detail) * area / max(face_area, 1e-30))))
     counts, _h = FS.choose_counts(placed, budget)
     out = patchfill.build(placed, counts)
     rings = {"eye_L": int(counts["Ke"]), "eye_R": int(counts["Ke"]), "mouth": int(counts["Km"])}
@@ -104,8 +104,15 @@ def ring_stack_patch(src_co, src_tris, a, b, edge: float, spokes: int = 0, rings
     ends = [RF.section(src_co, src_tris, a, n), RF.section(src_co, src_tris, b, n)]
     around = float(np.mean([np.linalg.norm(np.roll(e, -1, axis=0) - e, axis=1).sum() for e in ends]))
     spokes = int(spokes) or max(4, int(round(around / max(edge, 1e-30))))
-    rings = int(rings) or max(1, int(round(length / max(around / spokes, 1e-30))))
+    asked = int(rings)
+    rings = asked or max(1, int(round(length / max(around / spokes, 1e-30))))
     fam = RF.build(src_co, src_tris, RF.Seed("curve", ends[0]), spokes, rings, growth=1.0, end=RF.Seed("curve", ends[1]))
+    if fam.stop == "fold" and not asked:  # rings too far apart fold at a bend: closer rings, up to twice as many
+        for more in range(rings + 1, 2 * rings + 1):
+            tried = RF.build(src_co, src_tris, RF.Seed("curve", ends[0]), spokes, more, growth=1.0, end=RF.Seed("curve", ends[1]))
+            if not tried.stop:
+                fam, rings = tried, more
+                break
     if fam.stop and fam.stop != "fold":
         raise ValueError({"split": "a ring fell apart (the part branches between the two ends)"}.get(fam.stop, "the rings could not reach the other end"))
     # "fold": the family stops before the first band that would fold; the rings built so far are used, and the card says so
@@ -150,6 +157,28 @@ def rings_round_patch(src_co, src_tris, centre, reach: float, edge: float, spoke
 
 # --------------------------------------------------------------------------- the join and its guards
 
+STRETCH_ASPECT = 8.0  # a new quad this many times longer than it is wide is a stray strip, not a row
+STRETCH_OFF = 0.35  # or its middle this far off your original, in shares of its longest side: it bridges empty space
+
+
+def stretch(co, faces, project=None):
+    """(aspect, off) per quad: longest side over shortest, and how far its middle is from the source per longest side."""
+    q = np.asarray(co, dtype=np.float64)[np.asarray(faces, dtype=np.int64).reshape(-1, 4)]
+    sides = np.linalg.norm(np.roll(q, -1, axis=1) - q, axis=2)
+    aspect = sides.max(axis=1) / np.maximum(sides.min(axis=1), 1e-30)
+    if project is None or not len(q):
+        return aspect, np.zeros(len(q))
+    mid = q.mean(axis=1)
+    return aspect, np.linalg.norm(project(mid) - mid, axis=1) / np.maximum(sides.max(axis=1), 1e-30)
+
+
+def stretched_quads(co, faces, project=None) -> int:
+    """New quads that are stray strips or bridge empty space (`STRETCH_ASPECT`, `STRETCH_OFF`)."""
+    if not len(faces):
+        return 0
+    aspect, off = stretch(co, faces, project)
+    return int(((aspect > STRETCH_ASPECT) | (off > STRETCH_OFF)).sum())
+
 
 def joined(base: T.Base, patch_co, patch_faces):
     """(Candidate or None, Joined) of the patch put into the result, guarded: folded or crossing new faces refuse."""
@@ -161,6 +190,14 @@ def joined(base: T.Base, patch_co, patch_faces):
     fresh = j.patch | j.seam
     new = np.flatnonzero(fresh)
     folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
+    if folded and base.project is not None:  # slide the free corners of folded quads along their mesh lines (headlayout's fix)
+        from .headlayout import slide3d
+
+        quads = np.asarray(j.faces, dtype=np.int64)
+        movable = np.ones(len(j.co), dtype=bool)
+        movable[quads[~fresh].ravel()] = False  # the result's own corners stay
+        j.co = slide3d(j.co, quads, movable, lambda _ids, p: base.project(p))
+        folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
     if folded:
         j.why = f"{folded} of the new quads would fold."
         return None, j
@@ -172,7 +209,13 @@ def joined(base: T.Base, patch_co, patch_faces):
     if crossing:
         j.why = f"The new quads would pass through {crossing} other face{'s' if crossing != 1 else ''}."
         return None, j
-    return T.Candidate(j.co, faces=j.faces, parent=j.parent), j
+    stretched = stretched_quads(j.co, [j.faces[i] for i in new.tolist()], base.project)
+    if stretched:
+        j.why = f"{stretched} of the new quads would be stretched far off your original mesh."
+        return None, j
+    cand = T.Candidate(j.co, faces=j.faces, parent=j.parent)
+    cand.region = j.patch  # per face: one of the recipe's own quads (not the strip, not the result kept)
+    return cand, j
 
 
 # --------------------------------------------------------------------------- the tools
@@ -309,14 +352,14 @@ class FaceLayout(Recipe):
         "chin": "click the front of the chin",
         "bridge": "click the bridge of the nose, between the brows",
     }
-    defaults = {"marks": "", "detail": 1.0}
+    defaults = {"marks": "", "detail": 1.0, "faces": 0}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         ipd = float(np.linalg.norm(marks["eye_L"] - marks["eye_R"]))
         centres = facejoin._centres(base.co, base.faces)
         near = np.linalg.norm(centres - marks["nose_tip"], axis=1) <= NEAR_FACE * ipd
         areas = _areas(base.co, [base.faces[i] for i in np.flatnonzero(near).tolist()] or base.faces)
-        return face_patch(src_co, src_tris, marks, float(np.mean(areas)), float(settings.get("detail", 1.0)))
+        return face_patch(src_co, src_tris, marks, float(np.mean(areas)), float(settings.get("detail", 1.0)), int(settings.get("faces", 0)))
 
     def words(self, info):
         r = info["rings"]

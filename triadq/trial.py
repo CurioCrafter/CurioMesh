@@ -196,7 +196,7 @@ class Trial:
     own: str = ""  # this tool's own measure, lower is better ("square", "wave", "bump", ...); "" until it has `own_number`
     least: float = 0.0  # the smallest drop of the own number that counts as better: a tolerance against noise, not a cap
     moves_picks = False  # True: a placed pick is a mark you can drag; moving one keeps the others (`mark_points`)
-    guards_look = False  # True: Most Detail Loss decides (a refusal, not a warning), at its amount even when it is off
+    guards_look = False  # True: Most Detail Loss, when it is on, decides (a refusal, not a warning)
     baked_look = False  # True: the look is judged as it will be after baking a normal map from your original
     changes_faces: bool = False  # True when `run` returns new faces (with `parent`)
     splits_faces: bool = False  # True: the tool splits faces (Seam Fit): the faces made by a split are expected, see `bad_by_parent`

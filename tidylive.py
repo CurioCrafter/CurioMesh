@@ -320,9 +320,6 @@ class Session:
         self.chips: dict = {}  # name -> (x0, y0, x1, y1) in region pixels, from the last draw
         self.batch_key, self.batches = None, None
         self.cap = _cap(context)
-        if self.cap is None and trial.guards_look:  # a recipe is always held to Most Detail Loss, at the amount you set
-            gs = getattr(context.scene, "curiomesh_guided", None)
-            self.cap = float(gs.organize_cap) if gs is not None else 1.0
         self.drag_pick, self.drag_xy = "", None  # a placed mark being dragged, and where the mouse is (tools whose marks can be moved)
         self.look = None
         self.work = None
