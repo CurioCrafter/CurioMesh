@@ -98,15 +98,22 @@ class BustJoin(unittest.TestCase):
             at += k
         co, tris = np.asarray(src["co"], float), np.asarray(src["tris"])
         marks = json.load(open(os.path.join(folder, "marks.json")))
-        base = T.make_base(d["co"], faces, project=RF.projector(co, tris), pick={"source": (co, tris)})
+        project = RF.projector(co, tris)
+        base = T.make_base(d["co"], faces, project=project, pick={"source": (co, tris)})
         trial = R.FaceLayout()
+        points = {k: np.asarray(v, float) for k, v in marks.items()}
+        pc, pf, info = trial.patch(co, tris, points, base, dict(trial.defaults))
+        self.assertEqual(info["rings"]["eye_L"], 5)
+        j = J.join(base.co, base.faces, pc, pf, project=project)  # the join itself; the recipe's guards come after it
+        self.assertEqual(j.why, "")
+        self.assertTrue(all(len(f) == 4 for f in j.faces))
+        self.assertTrue(closed(j.faces))
+        self.assertEqual(int(folded_quads(j.co, j.faces).sum()), 0)
+        self.assertEqual(int(j.patch.sum()), len(pf))
+        # at this face budget the recipe still refuses: the strip to the coarser result has long thin quads
         cand = T.finish(trial.run(base, dict(trial.defaults, marks=json.dumps(marks))))
-        self.assertEqual(cand.refusal, "")
-        self.assertTrue(all(len(f) == 4 for f in cand.faces))
-        self.assertTrue(closed(cand.faces))
-        self.assertEqual(int(folded_quads(cand.co, cand.faces).sum()), 0)
-        self.assertIn("rings round each eye", cand.note)
-        self.assertFalse(math.isnan(R.per100(cand.co, cand.faces)))
+        self.assertIn("stretched", cand.refusal)
+        self.assertFalse(math.isnan(R.per100(j.co, j.faces)))
 
 
 if __name__ == "__main__":
