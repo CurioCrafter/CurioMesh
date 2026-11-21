@@ -327,19 +327,9 @@ class Recipe(T.Trial):
 
     def on_source(self, base: T.Base, settings: dict) -> dict:
         marks = self.mark_points(base, settings)
-        if not marks:
+        if base.project is None or not marks:
             return marks
         keys = list(marks)
-        src_co, _tris = _source(base)
-        if src_co is not None and len(src_co):
-            # each mark on your original's nearest corner: the join's greedy steps (reducer, pairing, pole turning) and
-            # its guards flip on a 1e-8 move (24 or 32 ring sides, 437 to 566 faces on the test sphere), so the build
-            # starts from a point that a move shorter than half the original's corner spacing does not change.
-            # ponytail: a mark right on the line between two corners still flips; fine while originals are dense
-            at = facejoin._nearest(np.asarray([marks[k] for k in keys]), src_co)
-            return {k: src_co[i].copy() for k, i in zip(keys, at.tolist())}
-        if base.project is None:
-            return marks
         done = base.project(np.asarray([marks[k] for k in keys]))
         return {k: np.asarray(p, dtype=np.float64) for k, p in zip(keys, done)}
 

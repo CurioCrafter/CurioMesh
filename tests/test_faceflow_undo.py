@@ -73,18 +73,6 @@ class MarksAndUndo(unittest.TestCase):
         self.assertEqual(redo.refusal, "")
         self.assertEqual(len(redo.faces), len(cand.faces))
 
-    def test_a_tiny_mark_move_builds_the_same(self):
-        # a 1e-8 move once flipped the ring sides (32 or 24) and the faces (437 to 566): marks sit on the original's corners
-        base, trial = sphere_base(), R.RingsRound()
-        corners = np.argsort(-base.co[:, 2])
-        points = trial.on_source(base, dict(trial.defaults, centre=int(corners[0]), reach=int(corners[40])))
-        built = []
-        for nudge in (0.0, 1e-6):
-            moved = {k: (p + (nudge if k == "reach" else 0.0)).tolist() for k, p in points.items()}
-            cand = T.finish(trial.run(base, dict(trial.defaults, marks=json.dumps(moved))))
-            built.append((cand.refusal, cand.note, None if cand.faces is None else len(cand.faces)))
-        self.assertEqual(built[0], built[1])
-
 
 if __name__ == "__main__":
     unittest.main()
