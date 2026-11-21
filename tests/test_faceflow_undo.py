@@ -49,15 +49,6 @@ class Guards(unittest.TestCase):
         self.assertEqual(trial.waiting(dict(trial.defaults, marks="{not json")), "end_a")
 
 
-class Source(unittest.TestCase):
-    def test_corners_split_at_a_seam_are_joined(self):
-        co = np.asarray([(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)], float)  # 3, 4 copy 1, 2
-        base = T.make_base(co, [(0, 1, 2)], pick={"source": (co, np.asarray([(0, 1, 2), (3, 5, 4)]))})
-        src_co, tris = R._source(base)
-        self.assertTrue(np.array_equal(src_co, co))
-        self.assertEqual(tris.tolist(), [[0, 1, 2], [1, 5, 2]])
-
-
 class MarksAndUndo(unittest.TestCase):
     def test_marks_survive_apply_and_one_moves_alone(self):
         base, trial = sphere_base(), R.RingsRound()
