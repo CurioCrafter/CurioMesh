@@ -659,9 +659,7 @@ def step_band(patch_co, patch_faces, co, faces, project, holes):
             for _ in range(BAND_STEPS):  # walked out in short steps, each put back on the source, so it follows a turn
                 off = project(off + (BAND_WIDTH * coarse / BAND_STEPS) * out)
             cols = [f[q] % n for q in range(m)]
-            # the outer row evenly along the walked-out line, from the first column on: points walked straight out
-            # crowd where the border turns inward (an edge a tenth of its neighbours' at a frame's corner)
-            b_pts = project(_along(off, int(cols[0]), m))
+            b_pts = off[cols]  # each coarse column starts straight out from its first fine point
             c_pts = project(0.5 * (ring[cols] + b_pts))
             b = acc.adds(b_pts, "band")
             c = acc.adds(c_pts, "band")
@@ -670,17 +668,6 @@ def step_band(patch_co, patch_faces, co, faces, project, holes):
         if not grew:
             break
     return np.asarray(acc.p), list(acc.faces), np.asarray([part == "band" for part in acc.part], dtype=bool)
-
-
-def _along(line, start: int, count: int) -> np.ndarray:
-    """`count` points evenly spaced along the closed polyline `line`, the first at its point `start`."""
-    p = np.roll(np.asarray(line, dtype=np.float64), -start, axis=0)
-    p = np.vstack((p, p[:1]))
-    at = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))))
-    want = np.arange(count) * at[-1] / count
-    k = np.clip(np.searchsorted(at, want, side="right") - 1, 0, len(at) - 2)
-    t = ((want - at[k]) / np.maximum(at[k + 1] - at[k], 1e-30))[:, None]
-    return p[k] + t * (p[k + 1] - p[k])
 
 
 def cap_grid(points, ring, project=None):
