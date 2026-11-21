@@ -52,6 +52,8 @@ class Joined:
     holes: list = field(default_factory=list)  # the cut's loops in the result, one per patch border
     laid: np.ndarray | None = None  # per new face: one of the recipe's own quads as built (not a band or collar face)
     recipe_cut: int = 0  # recipe quads a closing path had to cut (they are collar faces now)
+    final: bool = False  # refused for a reason a wider collar cannot change (Keep going stops)
+    tried: tuple = ()  # the Blend Widths Keep going tried, first and last
 
 
 def _centres(co, faces) -> np.ndarray:
@@ -316,7 +318,8 @@ def _graph(points, tris):
 
 def _trace(graph, corners):
     """A closed path along the original's edges through these corners in turn (shortest path between each two), with
-    any back-and-forth cut out; None when it falls to fewer than three corners."""
+    any back-and-forth cut out and, where it still meets a corner twice, the longer of the two closed parts kept; None
+    when there is no path or it falls to fewer than three corners."""
     import heapq
 
     start, to, length = graph
@@ -343,16 +346,41 @@ def _trace(graph, corners):
         while step[-1] != s:
             step.append(parent[step[-1]])
         out += step[::-1][:-1]
-    seen: dict[int, int] = {}
-    loop: list[int] = []
-    for v in out:  # a corner met twice: the excursion between is cut out
-        if v in seen:
-            del loop[seen[v] + 1 :]
-            seen = {w: i for i, w in enumerate(loop)}
+    loop = out
+    while len(loop) >= 3:
+        loop = _no_spurs(loop)
+        at: dict[int, int] = {}
+        for i, v in enumerate(loop):  # a corner met twice: the walk is two closed parts there; the longer is kept
+            if v in at:
+                first, second = loop[at[v] : i], loop[i:] + loop[: at[v]]
+                loop = first if len(first) >= len(second) else second
+                break
+            at[v] = i
+        else:
+            return loop
+    return None
+
+
+def _no_spurs(loop: list[int]) -> list[int]:
+    """A closed walk with every there-and-back cut out (`... a, b, a ...` -> `... a ...`), across its end and start too."""
+    out: list[int] = []
+    for v in loop:
+        if out and out[-1] == v:
             continue
-        seen[v] = len(loop)
-        loop.append(v)
-    return loop if len(loop) >= 3 else None
+        if len(out) >= 2 and out[-2] == v:
+            out.pop()
+            continue
+        out.append(v)
+    while len(out) >= 3:
+        if out[-1] == out[0]:
+            out.pop()
+        elif out[-1] == out[1]:  # x, (end) a, x
+            out = out[1:-1]
+        elif out[-2] == out[0]:  # a, y, (end) a
+            out = out[:-2]
+        else:
+            break
+    return out
 
 
 def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend: int = 1) -> Joined:
@@ -382,19 +410,19 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     src_co = np.asarray(src_co, dtype=np.float64)
     stris = [tuple(int(v) for v in t) for t in np.asarray(src_tris, dtype=np.int64).reshape(-1, 3).tolist()]
     if not faces or not patch_faces or not stris:
-        return Joined(why="Nothing to join: the result, your original or the new quads are empty.")
+        return Joined(why="Nothing to join: the result, your original or the new quads are empty.", final=True)
     if _turbo is None or getattr(_turbo, "reducer", None) is None:
-        return Joined(why="Joining needs the add-on's native core, which is not loaded here.")
+        return Joined(why="Joining needs the add-on's native core, which is not loaded here.", final=True)
     region, _loops, why = covered(co, faces, patch_co, patch_faces)
     if why:
-        return Joined(why=why)
+        return Joined(why=why, final=True)  # the patch and the result alone: the same at any Blend Width
     taken = np.flatnonzero(region)
     near = taken[_nearest(_centres(patch_co, patch_faces), _centres(co, [faces[i] for i in taken.tolist()]))]
     if ((_newell(patch_co, patch_faces) * _newell(co, [faces[i] for i in near.tolist()])).sum(axis=1) < 0).sum() > len(patch_faces) / 2:
         patch_faces = [f[::-1] for f in patch_faces]  # turned to face the way the result does
     ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
     if pinched or not ploops:
-        return Joined(why="The new quads have no clean border to join along.")
+        return Joined(why="The new quads have no clean border to join along.", final=True)
     table = _edge_table(faces)
     pairs = _pairs(table)
     own = {e for e, users in table.items() if len(users) == 1}
@@ -404,11 +432,11 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
         take[pairs[take[pairs[:, 0]] | take[pairs[:, 1]]].ravel()] = True
     take = _tidy(pairs, take, len(ploops))
     if take.sum() > LEAK * len(faces):
-        return Joined(why="The cut round the new quads grew over most of the result.")
+        return Joined(why="The cut round the new quads grew over most of the result.", final=True, taken=take)
     kept_ids = np.flatnonzero(~take)
     hloops, pinched = boundary_loops(faces, kept_ids)
     if pinched:
-        return Joined(why="The cut round the new quads touches itself; try marks a little further from thin parts.")
+        return Joined(why="The cut round the new quads touches itself; try marks a little further from thin parts.", taken=take)
     hloops = _not_own(hloops, own)
     if 0 < len(hloops) < len(ploops):  # a ring stack ending at a tip the cut took in whole: that end is closed
         hc = np.asarray([co[lp].mean(axis=0) for lp in hloops])
@@ -432,7 +460,7 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
             patch_co, patch_faces = band_co, band_faces
     ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
     if pinched or len(hloops) != len(ploops):
-        return Joined(why=f"The new quads have {len(ploops)} border{'s' if len(ploops) != 1 else ''} but the cut in the result has {len(hloops)}.", holes=hloops)
+        return Joined(why=f"The new quads have {len(ploops)} border{'s' if len(ploops) != 1 else ''} but the cut in the result has {len(hloops)}.", holes=hloops, taken=take)
 
     # your original under the collar: under the taken faces, one triangle in from their edge, less what the patch covers
     s_table = _edge_table(stris)
@@ -440,7 +468,7 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     s_own = {e for e, users in s_table.items() if len(users) == 1}
     inner, _l, why = covered(src_co, stris, patch_co, patch_faces)
     if why:
-        return Joined(why=why)
+        return Joined(why=why, taken=take)
     inner = _tidy(s_pairs, inner, len(ploops))
     s_centres = _centres(src_co, stris)
     # the kept result's cut, traced on your original's edges: each cut corner's nearest original corner, joined by
@@ -452,7 +480,7 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
         graph = graph or _graph(src_co, stris)
         path = _trace(graph, snap.tolist())
         if path is None:
-            return Joined(why="The faces round the new quads could not be traced on your original; try a wider Blend Width.", holes=hloops)
+            return Joined(why="The faces round the new quads could not be traced on your original; try a wider Blend Width.", holes=hloops, taken=take)
         barrier |= {(a, b) if a < b else (b, a) for a, b in zip(path, path[1:] + path[:1])}
     ring = ~inner
     keys = list(s_table)
@@ -473,16 +501,18 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     sizes = np.bincount(label[label >= 0], minlength=len(stris))
     ring &= np.isin(label, np.argsort(-sizes)[: len(ploops)])  # one piece per border; crumbs go
     if not ring.any():
-        return Joined(why="Your original has nothing under the faces round the new quads.")
+        return Joined(why="Your original has nothing under the faces round the new quads.", taken=take)
     rloops, pinched = boundary_loops(stris, np.flatnonzero(ring))
     rloops = _not_own(rloops, s_own)
     if pinched or len(rloops) != len(ploops) + len(hloops):
-        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+        odd = [f"cut: the ring under the collar has {len(rloops)} border loops, {len(ploops) + len(hloops)} wanted" + (" (pinched)" if pinched else "")]
+        return Joined(odd=odd, why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops, taken=take)
     is_inner = [sum(any(inner[u] for u in s_table[(a, b) if a < b else (b, a)]) for a, b in zip(lp, lp[1:] + lp[:1])) * 2 > len(lp) for lp in rloops]
     ins = [lp for lp, k in zip(rloops, is_inner) if k]
     outs = [lp for lp, k in zip(rloops, is_inner) if not k]
     if len(ins) != len(ploops) or len(outs) != len(hloops):
-        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+        odd = [f"cut: {len(ins)} inner and {len(outs)} outer ring loops, {len(ploops)} and {len(hloops)} wanted"]
+        return Joined(odd=odd, why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops, taken=take)
 
     # one point list: the original, the patch, the result; zip each gap, lock every border point
     n_s, n_p = len(src_co), len(patch_co)
@@ -510,7 +540,9 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     t_table = _edge_table(tris)
     loose = {e for e, users in t_table.items() if len(users) == 1}
     if loose != want or any(len(users) > 2 for users in t_table.values()):
-        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+        odd = [f"cut: the zipped collar has {len(loose - want)} open edges off the borders, {len(want - loose)} border edges closed, "
+               f"{sum(len(users) > 2 for users in t_table.values())} edges with more than two faces"]
+        return Joined(odd=odd, why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops, taken=take)
     used = np.unique(np.asarray(tris).ravel())
     remap = np.full(len(allco), -1, dtype=np.int64)
     remap[used] = np.arange(len(used))

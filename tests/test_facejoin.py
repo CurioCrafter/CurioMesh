@@ -116,6 +116,21 @@ class SphereJoin(unittest.TestCase):
         self.assertTrue(J.meet(np.zeros((0, 3)), [], co, faces, co, tris).why)
 
 
+class Trace(unittest.TestCase):
+    def test_a_spur_at_the_start_gives_the_ring(self):
+        # a ring 0..7 with corner 8 hanging off 0: the walk starts at 8, so it leaves by 0 and comes back by 0
+        ring = np.asarray([(math.cos(a), math.sin(a), 0.0) for a in np.linspace(0, 2 * math.pi, 8, endpoint=False)])
+        co = np.vstack((ring, [[1.5, 0.0, 0.0]]))
+        edges = sorted([(k, (k + 1) % 8) for k in range(8)] + [((k + 1) % 8, k) for k in range(8)] + [(0, 8), (8, 0)])
+        frm, to = np.asarray(edges).T
+        graph = (np.searchsorted(frm, np.arange(len(co) + 1)), to, np.linalg.norm(co[frm] - co[to], axis=1))
+        self.assertEqual(sorted(J._trace(graph, [8, 2, 4, 6])), list(range(8)))
+
+    def test_spurs_are_cut_across_the_walks_end_too(self):
+        self.assertEqual(J._no_spurs([1, 2, 3, 2, 1, 4, 5]), [1, 4, 5])
+        self.assertEqual(J._no_spurs([0, 1, 2, 3, 1]), [1, 2, 3])
+
+
 class StepBand(unittest.TestCase):
     def test_units_go_where_the_border_is_dense(self):
         from triadq.headlayout import step_units, _spread

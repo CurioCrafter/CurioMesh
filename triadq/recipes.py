@@ -262,23 +262,40 @@ def _guarded(base: T.Base, j):
 
 def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False):
     """(Candidate or None, Joined, Blend Width used) of the patch put into the result with `facejoin.meet`, guarded.
-    With `keep_going` a refused join is tried again one ring of collar wider, while the refused count falls; the only
-    stop is the whole piece (the cut may not grow over most of the result)."""
+    With `keep_going` a refused join is tried again one ring of collar wider: past every build failure (it never counts
+    as the best), and past a guard refusal while the refused count falls. It stops on a refusal no width can change (the
+    cut grew over most of the result, among others) or when a wider collar takes no more faces; then the best guard
+    refusal seen is returned. No number of tries is capped."""
     src_co, src_tris = _source(base)
-    blend = max(int(blend), 0)
+    blend = first = max(int(blend), 0)
     best = None
+    taken_before = -1
     while True:
         j = facejoin.meet(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, blend)
         cand, refused, why = _guarded(base, j)
+        j.tried = (first, blend)
         if cand is not None:
             return cand, j, blend
         j.why = why
-        if best is not None and refused >= best[0]:
-            return None, best[1], best[2]
-        best = (refused, j, blend)
-        if not keep_going or j.taken is None or j.taken.all():
-            return None, j, blend
+        taken = -1 if j.taken is None else int(j.taken.sum())
+        if j.final or not keep_going or taken <= taken_before or (j.taken is not None and j.taken.all()):
+            break
+        if refused < math.inf:  # a guard refusal: go on only while it refuses fewer than the best so far
+            if best is not None and refused >= best[0]:
+                break
+            best = (refused, j, blend)
+        taken_before = taken
         blend += 1
+    if best is None:
+        return None, j, blend
+    best[1].tried = (first, blend)
+    return None, best[1], best[2]
+
+
+def _widths(j) -> str:
+    """" (Blend Width 1 to 4 tried)." when Keep going tried more than one width, else ""."""
+    tried = getattr(j, "tried", ())
+    return f" (Blend Width {tried[0]} to {tried[1]} tried)." if len(tried) == 2 and tried[1] > tried[0] else ""
 
 
 # --------------------------------------------------------------------------- the tools
@@ -389,7 +406,7 @@ class Recipe(T.Trial):
             return T.Candidate(None, refusal=f"Kept as it was: {err}.")
         if cand is None:
             hint = "" if bool(settings.get("keep_going", False)) else " A wider Blend Width, or Keep going, builds more of the faces round it again."
-            return T.Candidate(None, refusal=f"Kept as it was: {j.why}" + hint)
+            return T.Candidate(None, refusal=f"Kept as it was: {j.why}" + _widths(j) + hint)
         cand.exact = True
         before, after = per100(base.co, base.faces), per100(cand.co, cand.faces)
         cand.numbers["per100"] = (f"poles {before:.1f} -> {after:.1f} per 100", 1 if after < before - 0.05 else -1 if after > before + 0.05 else 0)
