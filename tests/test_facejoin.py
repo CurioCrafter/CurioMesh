@@ -81,6 +81,28 @@ class SphereJoin(unittest.TestCase):
         self.assertEqual(len(cand.parent), len(cand.faces))
         self.assertTrue(np.allclose(base.co, co))  # nothing changed before Apply
 
+    # Recipe refuses: "Kept as it was: the rings could not reach the other end." (stretch 3, 8x8 result: "...the cut round the new quads grew over most of the result.")
+    @unittest.expectedFailure
+    def test_ring_stack_on_a_tube_is_kept_closed_all_quads(self):
+        stretch = np.array([1.0, 1.0, 4.0])  # a quad sphere pulled along z: a closed rounded tube
+        co, faces = quad_sphere(14)
+        co = co * stretch
+        sco, sf = quad_sphere(24)
+        sco = sco * stretch
+        stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+        project = RF.projector(sco, stris)
+        end_a, end_b = project(np.array([[1.0, 0.0, -2.0], [1.0, 0.0, 2.0]]))  # a little inside each end
+        base = T.make_base(co, faces, project=project, pick={"source": (sco, stris)})
+        trial = R.RingStack()
+        marks = json.dumps({"end_a": end_a.tolist(), "end_b": end_b.tolist()})
+        cand = T.finish(trial.run(base, dict(trial.defaults, marks=marks, keep_going=True)))
+        self.assertEqual(cand.refusal, "")
+        self.assertTrue(all(len(f) == 4 for f in cand.faces))
+        self.assertTrue(closed(cand.faces))
+        self.assertEqual(int(folded_quads(cand.co, cand.faces).sum()), 0)
+        self.assertEqual(len(cand.parent), len(cand.faces))
+        self.assertTrue(np.allclose(base.co, co))
+
     def test_empty_inputs_say_why(self):
         co, faces = quad_sphere(2)
         tris = np.asarray([(f[0], f[1], f[2]) for f in faces] + [(f[0], f[2], f[3]) for f in faces])
