@@ -192,15 +192,22 @@ def _facing(base: T.Base, co, faces, fresh):
     ids = np.flatnonzero(fresh)
     if src_co is None or not len(ids):
         return out
-    tri_n = np.cross(src_co[src_tris[:, 1]] - src_co[src_tris[:, 0]], src_co[src_tris[:, 2]] - src_co[src_tris[:, 0]])
-    vert_n = np.zeros_like(src_co)
-    for k in range(3):
-        np.add.at(vert_n, src_tris[:, k], tri_n)  # area-weighted normals at your original's points
     co = np.asarray(co, dtype=np.float64)
     centres = np.asarray([co[list(faces[i])].mean(axis=0) for i in ids.tolist()])
-    if base.project is not None:
-        centres = base.project(centres)
-    out[ids] = vert_n[RF._nearest_vertex(src_co, centres)]
+    # the closest of your original's triangles round its nearest point (a point's averaged normal is wrong at a lip
+    # corner, where it sits between both lips)
+    owner = np.repeat(np.arange(len(src_tris)), 3)
+    corner = src_tris.reshape(-1)
+    order = np.argsort(corner, kind="stable")
+    start = np.searchsorted(corner[order], np.arange(len(src_co) + 1))
+    table = np.full((len(src_co), max(int(np.diff(start).max(initial=1)), 1)), -1, np.int64)
+    table[corner[order], np.arange(len(corner)) - start[corner[order]]] = owner[order]
+    near = table[RF._nearest_vertex(src_co, centres)]
+    t = src_tris[np.maximum(near, 0)]
+    _pts, d = RF._closest_on_triangles(centres, src_co[t[..., 0]], src_co[t[..., 1]], src_co[t[..., 2]])
+    best = near[np.arange(len(ids)), np.where(near >= 0, d, np.inf).argmin(axis=1)]
+    a, b, c = (src_co[src_tris[best, k]] for k in range(3))
+    out[ids] = np.cross(b - a, c - a)
     return out
 
 
