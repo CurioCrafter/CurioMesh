@@ -335,7 +335,7 @@ class Recipe(T.Trial):
     def kept_settings(self, base: T.Base, settings: dict) -> dict:
         """The settings to remember after Apply: the marks as points (the corners they were clicked on are gone)."""
         out = {k: v for k, v in settings.items() if k not in self.picks}
-        out["marks"] = json.dumps({k: [round(float(x), 7) for x in p] for k, p in self.on_source(base, settings).items()})
+        out["marks"] = json.dumps({k: [float(x) for x in p] for k, p in self.on_source(base, settings).items()})
         return out
 
     def pick_at(self, base: T.Base, settings: dict, kind: str, face: int, point) -> int:
