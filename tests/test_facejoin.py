@@ -136,5 +136,33 @@ class BustJoin(unittest.TestCase):
         self.assertFalse(math.isnan(R.per100(cand.co, cand.faces)))
 
 
+@unittest.skipUnless(os.environ.get("CURIOMESH_BUST"), "set CURIOMESH_BUST to the bust fixture folder")
+class BustBand(unittest.TestCase):
+    def test_the_band_outer_row_is_near_even(self):
+        folder = os.environ["CURIOMESH_BUST"]
+        src = np.load(os.path.join(folder, "source.npz"))
+        d = np.load(os.path.join(folder, "result.npz"))
+        faces, at = [], 0
+        for k in d["lens"].tolist():
+            faces.append(tuple(d["flat"][at : at + k].tolist()))
+            at += k
+        co, tris, rco = np.asarray(src["co"], float), np.asarray(src["tris"]), np.asarray(d["co"], float)
+        project = RF.projector(co, tris)
+        base = T.make_base(rco, faces, project=project, pick={"source": (co, tris)})
+        trial = R.FaceLayout()
+        points = {k: np.asarray(v, float) for k, v in json.load(open(os.path.join(folder, "marks.json"))).items()}
+        pc, pf, _info = trial.patch(co, tris, points, base, dict(trial.defaults, faces=2000))
+        edge = float(np.median([np.linalg.norm(rco[f[k]] - rco[f[(k + 1) % 4]]) for f in faces for k in range(4)]))
+        (lp,), _ = J.boundary_loops(pf, np.arange(len(pf)))
+        ring = pc[lp]
+        length = float(np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1).sum())
+        hole = ring[np.linspace(0, len(lp), int(round(length / edge)), endpoint=False).astype(int)]
+        bc, bf, band = J.step_band(pc, pf, rco, faces, project, [hole])
+        self.assertTrue(band.any())
+        (outer,), _ = J.boundary_loops(bf, np.arange(len(bf)))
+        sides = np.linalg.norm(np.roll(bc[outer], -1, axis=0) - bc[outer], axis=1)
+        self.assertGreaterEqual(sides.min(), 0.5 * float(np.median(sides)))
+
+
 if __name__ == "__main__":
     unittest.main()
