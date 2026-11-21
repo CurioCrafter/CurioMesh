@@ -110,6 +110,29 @@ class SphereJoin(unittest.TestCase):
         self.assertTrue(J.meet(np.zeros((0, 3)), [], co, faces, co, tris).why)
 
 
+class StepBand(unittest.TestCase):
+    def test_units_go_where_the_border_is_dense(self):
+        from triadq.headlayout import step_units, _spread
+        from triadq.patch import boundary_loops
+
+        self.assertEqual(step_units(58, 30), ([0] + np.cumsum([3 if q in set(_spread(14, 30)) else 1 for q in range(30)]).tolist(), set(_spread(14, 30))))
+        # a grid pressed into a disc, 12 short border edges then 9 long on two sides (evenly spread units: 0.20, 10 folded)
+        xs = np.concatenate((np.linspace(-1, -0.4, 13)[:-1], np.linspace(-0.4, 1, 10)))
+        ys = np.linspace(-1, 1, 9)
+        index = {(i, j): i * len(ys) + j for i in range(len(xs)) for j in range(len(ys))}
+        co = 6 * np.asarray([(x * (1 - y * y / 2) ** 0.5, y * (1 - x * x / 2) ** 0.5, 0.0) for x in xs for y in ys])
+        faces = [(index[i, j], index[i + 1, j], index[i + 1, j + 1], index[i, j + 1]) for i in range(len(xs) - 1) for j in range(len(ys) - 1)]
+        flat = lambda p: np.asarray(p, dtype=np.float64) * np.array([1.0, 1.0, 0.0])  # noqa: E731
+        hole = [np.zeros(3)] * 27  # the cut it will meet: 27 points
+        pts, quads, band = J.step_band(co, faces, None, None, flat, [hole])
+        self.assertTrue(band.any())
+        self.assertEqual(int(folded_quads(pts, quads).sum()), 0)
+        loops, _ = boundary_loops(quads, np.arange(len(quads)))
+        ring = pts[loops[0]]
+        edges = np.linalg.norm(np.roll(ring, -1, axis=0) - ring, axis=1)
+        self.assertGreaterEqual(edges.min(), 0.5 * np.median(edges))
+
+
 @unittest.skipUnless(os.environ.get("CURIOMESH_BUST"), "set CURIOMESH_BUST to the bust fixture folder")
 class BustJoin(unittest.TestCase):
     def test_face_layout_from_the_hand_marks(self):

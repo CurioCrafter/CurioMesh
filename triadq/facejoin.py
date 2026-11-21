@@ -611,7 +611,8 @@ BAND_WIDTH = 1.4  # each band is this many of its outer (coarse) edges wide, as 
 
 def step_band(patch_co, patch_faces, co, faces, project, holes):
     """The patch with rows round each border that step its density down to the cut it will meet (headlayout's band:
-    two rows, three fine edges into one at evenly spread columns, `headlayout.step_units` / `step_down`), band after
+    two rows, three fine edges into one at the columns that keep the outer row's edges most even along the walked-out
+    line, `headlayout.step_units` / `step_down`), band after
     band while a border has more than `BAND_CLOSE` times the points of its cut (`holes`: the cut's point loops from a
     first try of `join`). None when they already match, so the eye and the leg get no band. Returns (points, faces,
     per face True for a band quad). The band lies on the source through `project`."""
@@ -640,7 +641,6 @@ def step_band(patch_co, patch_faces, co, faces, project, holes):
             m = _counts_band(n, length, coarse)
             if m >= n:
                 continue
-            f, units = step_units(n, m)
             # outward on the surface: square to the border and to the patch's normal there, away from the patch
             inner = {}
             for face in acc.faces:
@@ -658,6 +658,7 @@ def step_band(patch_co, patch_faces, co, faces, project, holes):
             off = ring.copy()
             for _ in range(BAND_STEPS):  # walked out in short steps, each put back on the source, so it follows a turn
                 off = project(off + (BAND_WIDTH * coarse / BAND_STEPS) * out)
+            f, units = step_units(n, m, off)  # units where the walked-out row is crowded, so its edges come out even
             cols = [f[q] % n for q in range(m)]
             b_pts = off[cols]  # each coarse column starts straight out from its first fine point
             c_pts = project(0.5 * (ring[cols] + b_pts))

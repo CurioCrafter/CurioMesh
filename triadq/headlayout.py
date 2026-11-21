@@ -372,7 +372,7 @@ def _shell_curve(shell: Shell, a: np.ndarray, b: np.ndarray, n: int) -> np.ndarr
 
 def _counts_band(n: int, length: float, h: float) -> int:
     """Coarse count for a band span of n fine edges: near length / h, at least about half of n (so the three-into-one
-    units never touch), same parity as n."""
+    units never touch when spread by column number, `step_units` without a line), same parity as n."""
     least = (n + 1) // 2 + 1
     m = max(least, min(n, int(round(length / h))))
     if (n - m) % 2:
@@ -392,10 +392,42 @@ def _spread(k: int, m: int) -> list[int]:
     return out
 
 
-def step_units(n: int, m: int) -> tuple[list[int], set]:
+def step_units(n: int, m: int, line=None) -> tuple[list[int], set]:
     """Where a row of n fine edges steps down to m coarse ones: (fine index where each coarse column starts, plus n at
-    the end; the columns that take three fine edges into one). n - m must be even, m at least about half of n."""
-    units = set(_spread((n - m) // 2, m))
+    the end; the columns that take three fine edges into one). n - m must be even, m at least about half of n.
+
+    Without `line` the units are spread evenly by column number and never touch. With `line` (n points, a closed loop:
+    the outer row's point straight out from each fine point) they go where the outer edges come out as even as the
+    count allows: least sum of squared outer edge lengths, a shortest path over (fine index, units used); units may
+    then sit side by side."""
+    k = (n - m) // 2
+    if line is None:
+        units = set(_spread(k, m))
+    else:
+        P = np.asarray(line, dtype=np.float64)
+        at = np.arange(n)
+        one = (np.linalg.norm(P[(at + 1) % n] - P, axis=1) ** 2).tolist()  # a column from i taking one fine edge
+        three = (np.linalg.norm(P[(at + 3) % n] - P, axis=1) ** 2).tolist()  # or three
+        cost = np.full((n + 1, k + 1), np.inf)
+        cost[0, 0] = 0.0
+        by_unit = np.zeros((n + 1, k + 1), dtype=bool)
+        for i in range(1, n + 1):
+            a = cost[i - 1] + one[i - 1]
+            if i >= 3 and k:
+                b = np.full(k + 1, np.inf)
+                b[1:] = cost[i - 3, :-1] + three[i - 3]
+                by_unit[i] = b < a
+                a = np.minimum(a, b)
+            cost[i] = a
+        starts, i, u = [], n, k
+        while i > 0:
+            if by_unit[i, u]:
+                i, u = i - 3, u - 1
+            else:
+                i -= 1
+            starts.append(i)
+        f = starts[::-1] + [n]
+        return f, {q for q in range(m) if f[q + 1] - f[q] == 3}
     f = [0]
     for q in range(m):
         f.append(f[-1] + (3 if q in units else 1))
