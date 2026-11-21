@@ -20,6 +20,8 @@ from .triadq import recipes as R
 
 PICK = tidytools.PICK
 MARKS_TIP = "The marks kept last time, as points on your original mesh. Empty: click them in the viewport"
+BLEND_TIP = "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer"
+GOING_TIP = "When the join is refused, tries again one ring wider while fewer faces are refused"
 
 
 class _Recipe(tidytools._Tool):
@@ -59,6 +61,8 @@ class CURIOMESH_OT_recipe_face(_Recipe, bpy.types.Operator):
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
     detail: bpy.props.FloatProperty(name="Detail", description="How many quads the face gets compared with the result now (1 = the same). Higher gives more rings and can take longer", default=1.0, min=0.05, soft_max=4.0, max=1000.0)
     faces: bpy.props.IntProperty(name="Face Quads", description="How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer", default=0, min=0, soft_max=6000, max=10000000)
+    blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
+    keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
 
 
 class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
@@ -72,6 +76,8 @@ class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
     spokes: bpy.props.IntProperty(name="Sides", description="Corners on every ring. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=64, max=100000)
     rings: bpy.props.IntProperty(name="Rings", description="Rings between the two ends. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=100, max=100000)
+    blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
+    keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
 
 
 class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
@@ -85,6 +91,8 @@ class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
     spokes: bpy.props.IntProperty(name="Sides", description="Corners on every ring, made a multiple of 4. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=64, max=100000)
     rings: bpy.props.IntProperty(name="Rings", description="Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=40, max=100000)
+    blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
+    keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
 
 
 CLASSES = (CURIOMESH_OT_recipe_face, CURIOMESH_OT_recipe_ring_stack, CURIOMESH_OT_recipe_rings_round)

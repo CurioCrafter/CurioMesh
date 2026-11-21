@@ -12,7 +12,8 @@ Three recipes, each a Look First tool (`triadq.trial.Trial`), with the marks as 
     RingsRound   a centre and how far the rings reach: nested rings round it (`ringfamily`), the middle closed with a
                  small grid.
 
-The new quads go into the result along the region's border (`facejoin.join`). Nothing changes until Apply. A region
+The new quads go into the result with `facejoin.meet`: the faces round them (Blend Width rings) are built again from your
+original up to the new quads' border. Nothing changes until Apply. A region
 whose new quads fold, pass through other faces, or (in the preview) change the look after baking by more than Most
 Detail Loss stays as it is, and the card says why.
 
@@ -182,21 +183,13 @@ def stretched_quads(co, faces, project=None, laid=None) -> int:
     return int((((aspect > STRETCH_ASPECT) & ~laid) | (off > STRETCH_OFF)).sum())
 
 
-def joined(base: T.Base, patch_co, patch_faces):
-    """(Candidate or None, Joined) of the patch put into the result, guarded: folded or crossing new faces refuse."""
+def _guarded(base: T.Base, j):
+    """(Candidate or None, how many new faces the guards refuse, why) for one meet: folded or crossing new faces, or new
+    quads stretched far off your original, refuse."""
     from . import checks
 
-    laid_count = len(patch_faces)
-    j = facejoin.join(base.co, base.faces, patch_co, patch_faces, project=base.project)
-    if j.holes and base.project is not None:  # a border with many more points than the cut it meets: rows that step down
-        holes = [base.co[h] for h in j.holes]
-        band_co, band_faces, band = facejoin.step_band(patch_co, patch_faces, base.co, base.faces, base.project, holes)
-        if band.any():
-            j = facejoin.join(base.co, base.faces, band_co, band_faces, project=base.project)
     if j.why:
-        return None, j
-    laid = np.zeros(len(j.faces), dtype=bool)
-    laid[np.flatnonzero(j.patch)[:laid_count]] = True  # the recipe's own quads come first in the patch, the band after
+        return None, math.inf, j.why
     fresh = j.patch | j.seam
     new = np.flatnonzero(fresh)
     folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
@@ -206,26 +199,56 @@ def joined(base: T.Base, patch_co, patch_faces):
         quads = np.asarray(j.faces, dtype=np.int64)
         movable = np.ones(len(j.co), dtype=bool)
         movable[quads[~fresh].ravel()] = False  # the result's own corners stay
+        movable[quads[j.laid].ravel()] = False  # and the recipe's, as built
         j.co = slide3d(j.co, quads, movable, lambda _ids, p: base.project(p))
         folded = int(checks.folded_quads(j.co, [j.faces[i] for i in new.tolist()]).sum())
-    if folded:
-        j.why = f"{folded} of the new quads would fold."
-        return None, j
     try:
         pairs = checks.crossing_pairs(j.co, j.faces)
     except ImportError:  # no native core and no Blender: the crossing check cannot run here
         pairs = np.zeros((0, 2), dtype=np.int64)
     crossing = int((fresh[pairs[:, 0]] | fresh[pairs[:, 1]]).sum()) if len(pairs) else 0
+    # long quads: none touching the new quads' border; elsewhere in the collar Keep Detail's own re-made quads may be
+    # as often long as the result's were in the faces they take the place of, no more (the plan's owner decision 2)
+    faces_new = [j.faces[i] for i in new.tolist()]
+    aspect, off = stretch(j.co, faces_new, base.project)
+    patch_pts = {j.co[v].tobytes() for k in np.flatnonzero(j.patch).tolist() for v in j.faces[k]}
+    edge_of_patch = np.asarray([j.patch[i] or any(j.co[v].tobytes() in patch_pts for v in j.faces[i]) for i in new.tolist()], dtype=bool)
+    long_ = (aspect > STRETCH_ASPECT) & ~j.laid[new]
+    taken = [base.faces[i] for i in np.flatnonzero(j.taken).tolist() if len(base.faces[i]) == 4]
+    share = float((stretch(base.co, taken)[0] > STRETCH_ASPECT).mean()) if taken else 0.0
+    collar = ~edge_of_patch & ~j.laid[new]
+    allowed = int(math.floor(share * int(collar.sum())))
+    stretched = int((off > STRETCH_OFF).sum()) + int((long_ & edge_of_patch).sum()) + max(0, int((long_ & collar & (off <= STRETCH_OFF)).sum()) - allowed)
+    if folded:
+        return None, folded + crossing + stretched, f"{folded} of the new quads would fold."
     if crossing:
-        j.why = f"The new quads would pass through {crossing} other face{'s' if crossing != 1 else ''}."
-        return None, j
-    stretched = stretched_quads(j.co, [j.faces[i] for i in new.tolist()], base.project, laid[new])
+        return None, crossing + stretched, f"The new quads would pass through {crossing} other face{'s' if crossing != 1 else ''}."
     if stretched:
-        j.why = f"{stretched} of the new quads would be stretched far off your original mesh."
-        return None, j
+        return None, stretched, f"{stretched} of the new quads would be stretched far off your original mesh."
     cand = T.Candidate(j.co, faces=j.faces, parent=j.parent)
-    cand.region = laid  # per face: one of the recipe's own quads (not the band, the strip or the result kept)
-    return cand, j
+    cand.region = j.laid  # per face: one of the recipe's own quads (not the band, the collar or the result kept)
+    return cand, 0, ""
+
+
+def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False):
+    """(Candidate or None, Joined, Blend Width used) of the patch put into the result with `facejoin.meet`, guarded.
+    With `keep_going` a refused join is tried again one ring of collar wider, while the refused count falls; the only
+    stop is the whole piece (the cut may not grow over most of the result)."""
+    src_co, src_tris = _source(base)
+    blend = max(int(blend), 0)
+    best = None
+    while True:
+        j = facejoin.meet(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, blend)
+        cand, refused, why = _guarded(base, j)
+        if cand is not None:
+            return cand, j, blend
+        j.why = why
+        if best is not None and refused >= best[0]:
+            return None, best[1], best[2]
+        best = (refused, j, blend)
+        if not keep_going or j.taken is None or j.taken.all():
+            return None, j, blend
+        blend += 1
 
 
 # --------------------------------------------------------------------------- the tools
@@ -245,7 +268,8 @@ class Recipe(T.Trial):
     layers = ("scope", "ghost", "poles", "held", "found")
     stages = ("faces", "per100", "look")
     mark_words: dict = {}
-    defaults = {"marks": ""}
+    defaults = {"marks": "", "blend": 1, "keep_going": False}
+    toggles = (("keep_going", "Keep going"),)
 
     @staticmethod
     def _given(settings) -> dict:
@@ -312,7 +336,9 @@ class Recipe(T.Trial):
                 co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
             except ValueError as exc:
                 return None, None, None, str(exc)
-            cand, j = joined(base, co, faces)
+            blend, going = int(settings.get("blend", 1)), bool(settings.get("keep_going", False)) and not rough
+            cand, j, blend = joined(base, co, faces, blend, going)
+            info["blend"] = blend
             if cand is None and j.holes and "spokes" in info and not int(settings.get("spokes", 0)):
                 # the strip folds (or its gap is odd) where the two loops have very different counts: once more with
                 # as many sides as the cut in the result has points, so the strip is one quad per side
@@ -322,8 +348,9 @@ class Recipe(T.Trial):
                         co, faces, info2 = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=again))
                     except ValueError:
                         return cand, j, info, ""
-                    cand2, j2 = joined(base, co, faces)
+                    cand2, j2, blend2 = joined(base, co, faces, blend, going)
                     if cand2 is not None:
+                        info2["blend"] = blend2
                         return cand2, j2, info2, ""
             return cand, j, info, ""
 
@@ -331,11 +358,14 @@ class Recipe(T.Trial):
         if err:
             return T.Candidate(None, refusal=f"Kept as it was: {err}.")
         if cand is None:
-            return T.Candidate(None, refusal=f"Kept as it was: {j.why}")
+            hint = "" if bool(settings.get("keep_going", False)) else " A wider Blend Width, or Keep going, builds more of the faces round it again."
+            return T.Candidate(None, refusal=f"Kept as it was: {j.why}" + hint)
         cand.exact = True
         before, after = per100(base.co, base.faces), per100(cand.co, cand.faces)
         cand.numbers["per100"] = (f"poles {before:.1f} -> {after:.1f} per 100", 1 if after < before - 0.05 else -1 if after > before + 0.05 else 0)
         cand.note = self.words(info)
+        if int(info.get("blend", 1)) > int(settings.get("blend", 1)):
+            cand.note += f"; Keep going widened Blend Width to {int(info['blend'])}"
         cand.found = np.asarray(list(marks.values()), dtype=np.float64).reshape(-1, 3)
         yield 1.0
         return cand
@@ -362,7 +392,7 @@ class FaceLayout(Recipe):
         "chin": "click the front of the chin",
         "bridge": "click the bridge of the nose, between the brows",
     }
-    defaults = {"marks": "", "detail": 1.0, "faces": 0}
+    defaults = {"marks": "", "detail": 1.0, "faces": 0, "blend": 1, "keep_going": False}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         ipd = float(np.linalg.norm(marks["eye_L"] - marks["eye_R"]))
@@ -381,7 +411,7 @@ class RingStack(Recipe):
     picks = ("end_a", "end_b")
     mark_words = {"end_a": "first end", "end_b": "second end"}
     asks = {"end_a": "click one end of the limb, handle or column", "end_b": "click the other end"}
-    defaults = {"marks": "", "spokes": 0, "rings": 0}
+    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         return ring_stack_patch(src_co, src_tris, marks["end_a"], marks["end_b"], base.edge, int(settings.get("spokes", 0)), int(settings.get("rings", 0)))
@@ -396,7 +426,7 @@ class RingsRound(Recipe):
     picks = ("centre", "reach")
     mark_words = {"centre": "centre", "reach": "edge of the rings"}
     asks = {"centre": "click the middle of the eye, mouth or socket", "reach": "click where the rings should end"}
-    defaults = {"marks": "", "spokes": 0, "rings": 0}
+    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         reach = float(np.linalg.norm(marks["reach"] - marks["centre"]))
