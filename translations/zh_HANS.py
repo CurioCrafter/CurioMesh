@@ -2275,4 +2275,7 @@ MESSAGES = {
     "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "面部使用的四边面数量。0 表示改用细节。调高会有更多环，可能耗时更久",
     "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "保持原样：烘焙后外观会变化 {0}%{1}，而最大细节损失允许 {2}%。在微调中调高它即可保留；此预览会随之更新。",
     "and adds {0} faces": "并增加 {0} 个面",
+    "Blend Width": "混合宽度",
+    "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新四边面周围的面环，会根据你的原始网格重新构建，因此与新四边面无缝衔接。调高可能耗时更久",
+    "When the join is refused, tries again one ring wider while fewer faces are refused": "当连接被拒绝时，只要被拒绝的面在减少，就会把环加宽一圈再试一次",
 }

@@ -2275,4 +2275,7 @@ MESSAGES = {
     "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "顔に使う四角面の数です。0 だとディテールで決めます。高くするとリングが増え、時間がかかることがあります",
     "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "そのままにしました: ベイク後の見た目が {0}% 変わり{1}、ディテール損失の上限は {2}% です。残すには微調整で上限を上げてください。このプレビューもそれに従います。",
     "and adds {0} faces": "面が {0} 個増えます",
+    "Blend Width": "ブレンド幅",
+    "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新しい四角面の周りの面のリングです。元のメッシュから作り直すので、継ぎ目なく新しい四角面とつながります。高くすると時間がかかることがあります",
+    "When the join is refused, tries again one ring wider while fewer faces are refused": "結合が拒否されたとき、拒否される面が減っている間は、リングを 1 つ広げてやり直します",
 }

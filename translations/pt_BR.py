@@ -2275,4 +2275,7 @@ MESSAGES = {
     "How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer": "Quantos quads o rosto recebe. 0 usa Detalhe no lugar. Mais alto dá mais anéis e pode levar mais tempo",
     "Kept as it was: this changes the look by {0}% after baking{1}, and Most Detail Loss allows {2}%. Raise it under Fine-tune to keep it; this preview follows.": "Mantido como estava: isto muda o visual em {0}% após o bake{1}, e a Maior Perda de Detalhe permite {2}%. Aumente-a em Ajuste Fino para mantê-lo; esta prévia acompanha.",
     "and adds {0} faces": "e adiciona {0} faces",
+    "Blend Width": "Largura da Mistura",
+    "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "Anéis de faces em volta dos quads novos que são refeitos a partir do seu original, para encaixar nos quads novos sem emenda. Mais alto pode levar mais tempo",
+    "When the join is refused, tries again one ring wider while fewer faces are refused": "Quando a junção é recusada, tenta de novo com um anel mais largo enquanto menos faces forem recusadas",
 }
