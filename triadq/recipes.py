@@ -42,7 +42,16 @@ def _source(base: T.Base):
     if src is None:
         return None, None
     co, tris = src
-    return np.asarray(co, dtype=np.float64), np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+    co, tris = np.asarray(co, dtype=np.float64), np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+    # corners split at UV seams (scans, most imported models) joined on their exact position: split, the original is
+    # pieces, so the face chart stops at a seam and the join cannot trace the cut across it
+    # (each corner points to the first at its spot; the points stay as they are, so a mesh without seams is unchanged)
+    if len(co):
+        _u, first, inverse = np.unique(co, axis=0, return_index=True, return_inverse=True)
+        if len(first) < len(co):
+            tris = first[inverse.reshape(-1)][tris]
+            tris = tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 2] != tris[:, 0])]
+    return co, tris
 
 
 def _areas(co, faces) -> np.ndarray:
