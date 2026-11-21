@@ -160,6 +160,7 @@ class Candidate:
     rows: list = field(default_factory=list)  # a report's lines (Preview Tidy): {"key", "words", "spots", "cost", ...}
     uv: object = None  # a tool's UV payload (new UVs): carried through `autofix.propose` untouched, for `Trial.after_commit`
     uv_cand: object = None  # the tool's own candidate that made `uv` (what its `after_commit` bakes from)
+    facing: np.ndarray | None = None  # per face, the way it should face when not its parent's (a recipe's new quads: your original under them)
     lines: np.ndarray | None = None  # the pink Kept lines layer: (k, 2, 3) float points, or (k, 2) int corner pairs of the candidate (they follow its corners)
 
 
@@ -394,15 +395,16 @@ BAD_CHUNK = 400  # faces checked between two yields of `bad_faces_steps` (about 
 DEGENERATE = 1e-6  # a piece of a split with less than this share of its parent's area has no direction: it is not "turned over"
 
 
-def bad_faces(base: Base, co, faces=None, parent=None, splits=False) -> np.ndarray:
+def bad_faces(base: Base, co, faces=None, parent=None, splits=False, facing=None) -> np.ndarray:
     """Per face of (co, faces): turned over against the face of `base` it came from (the same face, or `parent`), or a
     quad folded or concave. `faces=None`: base's faces. The one bad-face test of the Tidy Tools and Auto Fix.
     `splits` (`Trial.splits_faces`): a split can leave a zero-area piece (the cut runs along an edge) whose sign is
-    noise; it is not counted as turned over. A real turned or folded face still is."""
-    return finish(bad_faces_steps(base, co, faces, parent, splits))
+    noise; it is not counted as turned over. A real turned or folded face still is. `facing` (per face, or None): the
+    way each face should face instead of its parent's (`Candidate.facing`; rows of zeros keep the parent's)."""
+    return finish(bad_faces_steps(base, co, faces, parent, splits, facing))
 
 
-def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
+def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False, facing=None):
     """`bad_faces` as a generator: yields (nothing) every `BAD_CHUNK` faces, so no slice runs long. Same answer."""
     from .checks import folded_quads
 
@@ -417,6 +419,9 @@ def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
     if faces is not base.faces:
         ok = parent is not None and len(parent) == len(faces) and len(ref)
         ref = ref[np.clip(np.asarray(parent, dtype=np.int64), 0, len(ref) - 1)] if ok else None
+        if ref is not None and facing is not None and len(facing) == len(faces):
+            given = np.asarray(facing, dtype=np.float64)
+            ref = np.where((given != 0.0).any(axis=1, keepdims=True), given, ref)
     co = np.asarray(co, dtype=np.float64)
     out = np.zeros(len(faces), dtype=bool)
     for s in range(0, len(faces), BAD_CHUNK):
@@ -503,7 +508,7 @@ def measure(base: Base, cand: Candidate, stages=("poles", "move", "look"), look=
     if "bad" in stages:
         if "bad" not in base.cache:
             base.cache["bad"] = int((yield from bad_faces_steps(base, base.co)).sum())
-        bad = yield from bad_faces_steps(base, co_after, faces if cand.faces is not None else None, cand.parent, splits)
+        bad = yield from bad_faces_steps(base, co_after, faces if cand.faces is not None else None, cand.parent, splits, cand.facing)
         cand.numbers["bad"] = (base.cache["bad"], bad_by_parent(bad, cand.parent) if cut else int(bad.sum()))
         yield
     if "look" in stages and look is not None:

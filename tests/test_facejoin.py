@@ -80,6 +80,12 @@ class SphereJoin(unittest.TestCase):
         self.assertEqual(int(folded_quads(cand.co, cand.faces).sum()), 0)
         self.assertEqual(len(cand.parent), len(cand.faces))
         self.assertTrue(np.allclose(base.co, co))  # nothing changed before Apply
+        new = (cand.facing != 0).any(axis=1)  # the new quads are judged against the original under them
+        self.assertTrue(new.any() and not new.all())
+        self.assertEqual(int(T.bad_faces(base, cand.co, cand.faces, cand.parent, facing=cand.facing).sum()), 0)
+        flipped = cand.facing.copy()
+        flipped[new] *= -1.0
+        self.assertEqual(int(T.bad_faces(base, cand.co, cand.faces, cand.parent, facing=flipped).sum()), int(new.sum()))
 
     # Recipe refuses: "Kept as it was: the rings could not reach the other end." (stretch 3, 8x8 result: "...the cut round the new quads grew over most of the result.")
     @unittest.expectedFailure

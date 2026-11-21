@@ -183,6 +183,27 @@ def stretched_quads(co, faces, project=None, laid=None) -> int:
     return int((((aspect > STRETCH_ASPECT) & ~laid) | (off > STRETCH_OFF)).sum())
 
 
+def _facing(base: T.Base, co, faces, fresh):
+    """Per face, the way your original faces under it for the `fresh` (new) faces, zeros for the rest (they keep their
+    parent's): a new quad's parent is only the nearest taken face by centre, and across an eyelid or an ear crease that
+    coarse face can tilt past square to the fine quad that follows your original (Auto Fix read them as turned over)."""
+    out = np.zeros((len(faces), 3))
+    src_co, src_tris = _source(base)
+    ids = np.flatnonzero(fresh)
+    if src_co is None or not len(ids):
+        return out
+    tri_n = np.cross(src_co[src_tris[:, 1]] - src_co[src_tris[:, 0]], src_co[src_tris[:, 2]] - src_co[src_tris[:, 0]])
+    vert_n = np.zeros_like(src_co)
+    for k in range(3):
+        np.add.at(vert_n, src_tris[:, k], tri_n)  # area-weighted normals at your original's points
+    co = np.asarray(co, dtype=np.float64)
+    centres = np.asarray([co[list(faces[i])].mean(axis=0) for i in ids.tolist()])
+    if base.project is not None:
+        centres = base.project(centres)
+    out[ids] = vert_n[RF._nearest_vertex(src_co, centres)]
+    return out
+
+
 def _guarded(base: T.Base, j):
     """(Candidate or None, how many new faces the guards refuse, why) for one meet: folded or crossing new faces, or new
     quads stretched far off your original, refuse."""
@@ -226,6 +247,7 @@ def _guarded(base: T.Base, j):
     if stretched:
         return None, stretched, f"{stretched} of the new quads would be stretched far off your original mesh."
     cand = T.Candidate(j.co, faces=j.faces, parent=j.parent)
+    cand.facing = _facing(base, j.co, j.faces, fresh)
     cand.region = j.laid  # per face: one of the recipe's own quads (not the band, the collar or the result kept)
     return cand, 0, ""
 
