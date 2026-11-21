@@ -32,6 +32,7 @@ from . import facejoin, faceskeleton as FS, patchfill, ringfamily as RF, tasks
 from . import trial as T
 
 FACE_MARKS = ("eye_R", "eye_L", "nose_tip", "mouth_R", "mouth_L", "chin", "bridge")
+FACE_QUADS = 2000  # Face Layout's default face: smaller faces lowered whole-bust Loop Quality (15.7 vs 16.0), 2,000 raised it (19.6)
 CHART_RADIUS = 2.4  # eye distances round the nose tip: the face's flat chart (the bench's value for human heads)
 NEAR_FACE = 1.5  # eye distances round the nose tip: where the result's own face size is read
 
@@ -421,7 +422,7 @@ class FaceLayout(Recipe):
         "chin": "click the front of the chin",
         "bridge": "click the bridge of the nose, between the brows",
     }
-    defaults = {"marks": "", "detail": 1.0, "faces": 0, "blend": 1, "keep_going": False}
+    defaults = {"marks": "", "detail": 1.0, "faces": FACE_QUADS, "blend": 1, "keep_going": False}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         ipd = float(np.linalg.norm(marks["eye_L"] - marks["eye_R"]))

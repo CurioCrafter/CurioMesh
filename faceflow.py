@@ -60,7 +60,7 @@ class CURIOMESH_OT_recipe_face(_Recipe, bpy.types.Operator):
     bridge: _mark("Nose Bridge", "bridge of the nose")
     marks: bpy.props.StringProperty(name="Marks", description=MARKS_TIP, default="")
     detail: bpy.props.FloatProperty(name="Detail", description="How many quads the face gets compared with the result now (1 = the same). Higher gives more rings and can take longer", default=1.0, min=0.05, soft_max=4.0, max=1000.0)
-    faces: bpy.props.IntProperty(name="Face Quads", description="How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer", default=0, min=0, soft_max=6000, max=10000000)
+    faces: bpy.props.IntProperty(name="Face Quads", description="How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer", default=R.FACE_QUADS, min=0, soft_max=6000, max=10000000)
     blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
     keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
 

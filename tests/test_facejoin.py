@@ -155,9 +155,10 @@ class BustJoin(unittest.TestCase):
         base = T.make_base(d["co"], faces, project=project, pick={"source": (co, tris)})
         trial = R.FaceLayout()
         points = {k: np.asarray(v, float) for k, v in marks.items()}
-        pc, pf, info = trial.patch(co, tris, points, base, dict(trial.defaults))
+        small = dict(trial.defaults, faces=0)  # the face sized by Detail (about 400 quads); the 2,000-quad default is gated in Blender
+        pc, pf, info = trial.patch(co, tris, points, base, small)
         self.assertEqual(info["rings"]["eye_L"], 5)
-        cand = T.finish(trial.run(base, dict(trial.defaults, marks=json.dumps(marks), keep_going=True)))
+        cand = T.finish(trial.run(base, dict(small, marks=json.dumps(marks), keep_going=True)))
         self.assertEqual(cand.refusal, "")  # kept: Keep going widens Blend Width until the guards pass
         self.assertTrue(all(len(f) == 4 for f in cand.faces))
         self.assertTrue(closed(cand.faces))
