@@ -1,28 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
 
-"""Put a rebuilt region's quads into a result along the region's border (the recipe tools' join).
+"""Put a rebuilt region's quads into a result (the recipe tools' join): Keep Detail builds up to the patch's border.
 
 A recipe (a face layout, a ring stack on a limb, rings round a hole) builds new quads for part of the surface: a
-patch with one or more open border loops. `join` finds the result faces the patch covers, takes them out with one ring
-of faces round them, so a narrow gap is left between each hole in the result and the patch border it faces, closes
-each gap with a strip of triangles (each step goes to the nearer of the two next points, as when joining two outlines
-in Fuchs, Kedem and Uselton 1977), and pairs those triangles into quads with the add-on's own pairing, every quad of
-the result and of the patch kept whole. The result's corners are not moved and the patch is used as built.
+patch with one or more open border loops. `meet` takes out the result faces the patch covers and a collar of faces
+round them (Blend Width rings), cuts your original's triangles under the collar out of it, zips the thin gaps to the
+patch border and to the kept result with triangles (walking both loops as when joining two outlines, Fuchs, Kedem and
+Uselton 1977), reduces those triangles with every border point locked (quadric error metrics with border constraints,
+Garland and Heckbert 1997) and pairs them into quads inside the fixed border, the patch's and the result's quads kept
+whole and no closing path through them. The change of density is paid in triangles, before pairing.
 
-    joined = join(co, faces, patch_co, patch_faces)
+    joined = meet(co, faces, patch_co, patch_faces, src_co, src_tris, project, blend)
     joined.co, joined.faces    the new result (all quads when it worked)
     joined.parent              per new face: the result face it came from (or the nearest taken-out one)
-    joined.patch, joined.seam  per new face: from the patch / from the gap strip
+    joined.patch, joined.seam  per new face: from the patch (and its band) / from the collar
+    joined.laid                per new face: one of the recipe's own quads, as built
     joined.why                 "" or what went wrong, in plain words (then co and faces are None)
-    joined.odd                 per patch border loop: True when its gap has an odd number of points (a recipe can
-                               rebuild with one spoke more or less)
 
-Plain NumPy and the add-on's pairing; no bpy.
+Plain NumPy, the native reducer and the add-on's pairing; no bpy.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -32,6 +33,8 @@ from .patch import boundary_loops
 
 SAMPLE = 0.25  # border samples per result edge length: dense enough that the wall of faces has no gap
 LEAK = 0.9  # an "inside" this big a share of the result means the wall leaked: refused
+TRACE_IN = 1  # rings of your original the cut under the collar steps back from the traced loop
+ZIP_AGAINST = 100.0  # a zip triangle facing against your original costs this much more than its edge
 
 
 @dataclass
@@ -47,7 +50,8 @@ class Joined:
     folded_seam: int = 0
     open_edges: int = 0
     holes: list = field(default_factory=list)  # the cut's loops in the result, one per patch border
-    old: list = field(default_factory=list)  # the new faces in the numbers of (result corners, then patch corners)
+    laid: np.ndarray | None = None  # per new face: one of the recipe's own quads as built (not a band or collar face)
+    recipe_cut: int = 0  # recipe quads a closing path had to cut (they are collar faces now)
 
 
 def _centres(co, faces) -> np.ndarray:
@@ -151,70 +155,46 @@ def covered(co, faces, patch_co, patch_faces, rings: int = 1):
     return inside | ring, loops, ""
 
 
-THIN = 6.0  # a strip quad this many times longer than wide costs extra (10 plus its length over width)
-FAN = 0.3  # extra cost of a strip quad with three corners on one loop: a quad with two on each is better
+def _fatness(t: np.ndarray) -> float:
+    """Area over the squared longest side: large for a fat triangle, near 0 for a sliver."""
+    area = 0.5 * float(np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0])))
+    return area / max(float(max(np.linalg.norm(t[k] - t[(k + 1) % 3]) for k in range(3))) ** 2, 1e-30)
 
 
-def strip_quads(a_pts, b_pts) -> list[tuple[int, ...]]:
-    """Quads closing the gap between two closed loops running the same way (indices into a, then into b offset by
-    len(a)), turned to run against the loops (the way the faces beside them do). Each quad takes two steps along the
-    loops: one on each (two corners on each loop) or two on one (three corners on it). The cheapest way round is found
-    by dynamic programming over (steps on a, steps on b), as Fuchs, Kedem and Uselton 1977 do for triangles; a quad
-    costs 1 - its quality (`patch.quad_quality`), plus `FAN` with three corners on one loop, plus 100 when it folds.
-    A few starting points round a, each with a few on b near it, are tried. An odd number of points in all has no way round: the
-    caller makes them even."""
-    from .patch import quad_quality
+def zip_loops(xyz: np.ndarray, P: list[int], Q: list[int], mode: int) -> list[tuple[int, int, int]]:
+    """Triangles that close the gap between two loops that run the same way. Mode 0 takes the shorter diagonal, 1 walks both in step by distance along them, 2 takes the fatter triangle."""
+    a, b = len(P), len(Q)
+    first = int(np.argmin(np.linalg.norm(xyz[P] - xyz[Q[0]], axis=1)))
+    P = P[first:] + P[:first]
 
-    na, nb = len(a_pts), len(b_pts)
-    moves = ((1, 1), (2, 0), (0, 2))
-    ia, jb = np.arange(na + 1), np.arange(nb + 1)
-    best = None
-    for i0 in sorted({0, na // 3, (2 * na) // 3}):  # the walk must start on a shared edge: three places round a are tried
-        a = np.roll(a_pts, -i0, axis=0)
-        near = int(np.argmin(np.linalg.norm(b_pts - a[0], axis=1)))
-        for shift in (0, 1, -1, 2, -2):
-            j0 = (near + shift) % nb
-            b = np.roll(b_pts, -j0, axis=0)
-            cost_of = []
-            for kind, (di, dj) in enumerate(moves):  # the cost of every quad each move could make, all at once
-                corners = [a[(ia[:, None] + t) % na] + 0 * jb[None, :, None] for t in range(di + 1)]
-                corners += [b[(jb[None, :] + t) % nb] + 0 * ia[:, None, None] for t in range(dj, -1, -1)]
-                q = np.stack(corners, axis=2)
-                quality = quad_quality(q)
-                sides = np.linalg.norm(np.roll(q, -1, axis=2) - q, axis=3)
-                thin = sides.max(axis=2) / np.maximum(sides.min(axis=2), 1e-30)  # long thin quads cost too
-                cost_of.append((1.0 - quality + (FAN if kind else 0.0) + np.where(quality <= 0.0, 100.0, 0.0) + np.where(thin > THIN, 10.0 + thin, 0.0)).tolist())
-            cost = np.full((na + 1, nb + 1), np.inf).tolist()
-            move = [[0] * (nb + 1) for _ in range(na + 1)]
-            cost[0][0] = 0.0
-            for s_ in range(0, na + nb, 2):  # states with i + j = s_, in order
-                for i in range(max(0, s_ - nb), min(na, s_) + 1):
-                    j = s_ - i
-                    here = cost[i][j]
-                    if here == float("inf"):
-                        continue
-                    for kind, (di, dj) in enumerate(moves):
-                        if i + di <= na and j + dj <= nb:
-                            c = here + cost_of[kind][i][j]
-                            if c < cost[i + di][j + dj]:
-                                cost[i + di][j + dj], move[i + di][j + dj] = c, kind
-            if cost[na][nb] == float("inf"):
-                continue
-            quads, i, j = [], na, nb
-            while i or j:
-                di, dj = moves[move[i][j]]
-                i, j = i - di, j - dj
-                q = [(i0 + i + t) % na for t in range(di + 1)] + [na + (j0 + j + t) % nb for t in range(dj, -1, -1)]
-                quads.append(tuple(q[::-1]))
-            if best is None or cost[na][nb] < best[0]:
-                best = (cost[na][nb], quads)
-    return [] if best is None else best[1]
+    def share(loop):
+        p = xyz[loop + loop[:1]]
+        at = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))))
+        return at / max(at[-1], 1e-30)
+
+    sp, sq = share(P), share(Q)
+    out, i, j = [], 0, 0
+    while i < a or j < b:
+        pi, pn, qj, qn = P[i % a], P[(i + 1) % a], Q[j % b], Q[(j + 1) % b]
+        if i >= a:
+            turn_q = True
+        elif j >= b:
+            turn_q = False
+        elif mode == 1:
+            turn_q = bool(sq[j + 1] < sp[i + 1])
+        elif mode == 2:
+            turn_q = _fatness(xyz[[pi, qn, qj]]) > _fatness(xyz[[pi, pn, qj]])
+        else:
+            turn_q = bool(np.linalg.norm(xyz[pi] - xyz[qn]) < np.linalg.norm(xyz[pn] - xyz[qj]))
+        out.append((pi, qn, qj) if turn_q else (pi, pn, qj))
+        j += int(turn_q)
+        i += int(not turn_q)
+    return out
 
 
 def _round_off(pairs, region) -> np.ndarray:
     """The region with its notches filled: a face outside it with two or more sides on its edge joins it, until none
-    has. A cut through quads runs in steps; this takes the steps' inner corners, so the edge runs smoother (on the
-    bust, filling only faces with three sides on the edge left 12 strip quads folded, two or more left none)."""
+    has. A cut through quads runs in steps; this takes the steps' inner corners, so the edge runs smoother."""
     region = np.asarray(region, dtype=bool).copy()
     while True:
         cross = pairs[region[pairs[:, 0]] != region[pairs[:, 1]]]
@@ -243,103 +223,375 @@ def _open_edges(faces) -> int:
     return sum(1 for users in _edge_table(faces).values() if len(users) == 1)
 
 
-def join(co, faces, patch_co, patch_faces, region=None, project=None, rings: int = 1) -> Joined:
-    """The result with the patch put in (see the module note). `region`: bool per result face the patch replaces, when
-    the recipe knows it; else `covered` finds it. `project` (points -> nearest points on the source) keeps the strip's
-    middle loop on the source."""
+def _tidy(pairs, region, want: int) -> np.ndarray:
+    return _islands_in(pairs, _round_off(pairs, region), want)
+
+
+def _not_own(loops, own):
+    """The loops that are not one of the mesh's own open borders."""
+    return [lp for lp in loops if not all(((a, b) if a < b else (b, a)) in own for a, b in zip(lp, lp[1:] + lp[:1]))]
+
+
+def _zipped(points, a_loop, b_loop, normal_at):
+    """Triangles closing the gap between `a_loop` (running with the faces on its side) and `b_loop` (running with the
+    faces on the other side). The cheapest way round by dynamic programming over (steps on a, steps on b), as Fuchs,
+    Kedem and Uselton 1977 join two outlines: a triangle costs its new edge's length, and much more when it faces
+    against your original there (`normal_at`). A few starting pairs are tried."""
+    a = list(a_loop)
+    b = list(b_loop)[::-1]  # both loops now run the same way round the gap
+    na, nb = len(a), len(b)
+    pa, pb = points[a], points[b]
+    scale = float(np.linalg.norm(np.ptp(np.vstack((pa, pb)), axis=0))) or 1.0
+    up_a, up_b = normal_at(pa), normal_at(pb)  # your original's facing at each loop point (a triangle: the sum of its three)
+
+    def against(t0, t1, t2, r):  # the walk makes (t0, t1, t2) running with the loops; the face is (t0, t2, t1)
+        return (np.cross(t1 - t0, t2 - t0) * r).sum(axis=-1) > 0.0
+    best = None
+    for i0 in sorted({0, na // 3, (2 * na) // 3}):
+        near = int(np.argmin(np.linalg.norm(pb - pa[i0], axis=1)))
+        for shift in (0, 1, -1):
+            j0 = (near + shift) % nb
+            ia = (i0 + np.arange(na + 1)) % na  # positions along a, from the start, the start again at the end
+            jb = (j0 + np.arange(nb + 1)) % nb
+            A, B, UA, UB = pa[ia], pb[jb], up_a[ia], up_b[jb]
+
+            # step on a: triangle (a_i, a_i+1, b_j), new edge a_i+1 - b_j; step on b: (a_i, b_j+1, b_j), new edge a_i - b_j+1
+            ea = np.linalg.norm(A[1:, None, :] - B[None, :, :], axis=2)  # (na, nb + 1)
+            eb = np.linalg.norm(A[:, None, :] - B[None, 1:, :], axis=2)  # (na + 1, nb)
+            fa = against(A[:-1, None], A[1:, None], B[None, :], UA[:-1, None] + UA[1:, None] + UB[None, :])
+            fb = against(A[:, None], B[None, 1:], B[None, :-1], UA[:, None] + UB[None, 1:] + UB[None, :-1])
+            ca = ea / scale + np.where(fa, ZIP_AGAINST, 0.0)
+            cb = eb / scale + np.where(fb, ZIP_AGAINST, 0.0)
+            total = np.full((na + 1, nb + 1), np.inf)
+            move = np.zeros((na + 1, nb + 1), dtype=np.int8)
+            total[0, 0] = 0.0
+            for i in range(na + 1):
+                for j in range(nb + 1):
+                    if i == 0 and j == 0:
+                        continue
+                    x = total[i - 1, j] + ca[i - 1, j] if i else np.inf
+                    y = total[i, j - 1] + cb[i, j - 1] if j else np.inf
+                    total[i, j], move[i, j] = (x, 0) if x <= y else (y, 1)
+            if best is None or total[na, nb] < best[0]:
+                tris, i, j = [], na, nb
+                while i or j:
+                    if move[i, j] == 0:
+                        tris.append((a[ia[i - 1]], b[jb[j]], a[ia[i]]))
+                        i -= 1
+                    else:
+                        tris.append((a[ia[i]], b[jb[j - 1]], b[jb[j]]))
+                        j -= 1
+                best = (total[na, nb], tris)
+    tris = best[1]
+    t = points[np.asarray(tris)]
+    if ((np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]) * normal_at(t.mean(axis=1))).sum(axis=1) < 0).sum() > len(tris) / 2:
+        tris = [(x, z, y) for x, y, z in tris]
+    return tris
+
+
+def _snap(corners, points, choices: int = 8) -> np.ndarray:
+    """Per corner, the nearest of `points` no other corner has taken (of its `choices` nearest), so every corner of a
+    cut gets its own traced corner; the nearest when all are taken."""
+    out = np.empty(len(corners), dtype=np.int64)
+    taken: set[int] = set()
+    block = max(1, 2_000_000 // max(len(points), 1))
+    for s0 in range(0, len(corners), block):
+        d = ((corners[s0 : s0 + block, None, :] - points[None]) ** 2).sum(-1)
+        few = min(choices, d.shape[1])
+        near = np.argpartition(d, few - 1, axis=1)[:, :few]
+        near = np.take_along_axis(near, np.argsort(np.take_along_axis(d, near, 1), axis=1), 1)
+        for k, row in enumerate(near.tolist()):
+            pick = next((v for v in row if v not in taken), row[0])
+            taken.add(pick)
+            out[s0 + k] = pick
+    return out
+
+
+def _graph(points, tris):
+    """(start, to, length) of your original's edges, for `_trace`."""
+    from .faceskeleton import _adjacency
+
+    return _adjacency(len(points), np.asarray(tris, dtype=np.int64), points)
+
+
+def _trace(graph, corners):
+    """A closed path along the original's edges through these corners in turn (shortest path between each two), with
+    any back-and-forth cut out; None when it falls to fewer than three corners."""
+    import heapq
+
+    start, to, length = graph
+    out: list[int] = []
+    for k in range(len(corners)):
+        s, t = int(corners[k]), int(corners[(k + 1) % len(corners)])
+        if s == t:
+            continue
+        dist, parent, heap = {s: 0.0}, {}, [(0.0, s)]
+        while heap:
+            d, v = heapq.heappop(heap)
+            if v == t:
+                break
+            if d > dist[v]:
+                continue
+            for i in range(int(start[v]), int(start[v + 1])):
+                w, nd = int(to[i]), d + float(length[i])
+                if nd < dist.get(w, math.inf):
+                    dist[w], parent[w] = nd, v
+                    heapq.heappush(heap, (nd, w))
+        if t not in parent:
+            return None
+        step = [t]
+        while step[-1] != s:
+            step.append(parent[step[-1]])
+        out += step[::-1][:-1]
+    seen: dict[int, int] = {}
+    loop: list[int] = []
+    for v in out:  # a corner met twice: the excursion between is cut out
+        if v in seen:
+            del loop[seen[v] + 1 :]
+            seen = {w: i for i, w in enumerate(loop)}
+            continue
+        seen[v] = len(loop)
+        loop.append(v)
+    return loop if len(loop) >= 3 else None
+
+
+def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend: int = 1) -> Joined:
+    """The result with the patch put in, the faces round it built again from your original up to the patch's border.
+
+    The result faces the patch covers and `blend` rings of faces round them (the collar) are taken out. Your original's
+    triangles under that collar are cut out of it, the thin gaps to the patch border and to the kept result are zipped
+    with triangles, and the native reducer takes them down to about the collar's number of faces with every border point
+    locked (they join on them to the last digit). Pairing makes quads (the patch's and the result's quads kept whole,
+    no closing path through them), and pole turning tidies the collar. So the change of density is paid in triangles,
+    before pairing, and there is no strip between two finished meshes. `project` (points -> nearest points on the
+    original) puts a step-down band round a patch border much finer than the cut it meets (`step_band`)."""
+    from .chords import RELAX_PASSES, ChordReducer
+    from .flatquad import pair_and_close
+    from .topology import _turbo
+    from .types import MeshData
+
+    try:
+        from ..hardware import weld
+    except ImportError:  # triadq on its own (the tests)
+        from hardware import weld
+
     co = np.asarray(co, dtype=np.float64)
     faces = [tuple(int(v) for v in f) for f in faces]
     patch_co = np.asarray(patch_co, dtype=np.float64)
     patch_faces = [tuple(int(v) for v in f) for f in patch_faces]
-    if not faces or not patch_faces:
-        return Joined(why="Nothing to join: the result or the new quads are empty.")
-    if region is None:
-        region, _loops, why = covered(co, faces, patch_co, patch_faces, rings)
-        if why:
-            return Joined(why=why)
-    region = np.asarray(region, dtype=bool)
-    if not region.any():
-        return Joined(why="The new quads do not lie on the result.")
-    # patch faces turned to face the way the result faces there
+    src_co = np.asarray(src_co, dtype=np.float64)
+    stris = [tuple(int(v) for v in t) for t in np.asarray(src_tris, dtype=np.int64).reshape(-1, 3).tolist()]
+    if not faces or not patch_faces or not stris:
+        return Joined(why="Nothing to join: the result, your original or the new quads are empty.")
+    if _turbo is None or getattr(_turbo, "reducer", None) is None:
+        return Joined(why="Joining needs the add-on's native core, which is not loaded here.")
+    region, _loops, why = covered(co, faces, patch_co, patch_faces)
+    if why:
+        return Joined(why=why)
     taken = np.flatnonzero(region)
     near = taken[_nearest(_centres(patch_co, patch_faces), _centres(co, [faces[i] for i in taken.tolist()]))]
     if ((_newell(patch_co, patch_faces) * _newell(co, [faces[i] for i in near.tolist()])).sum(axis=1) < 0).sum() > len(patch_faces) / 2:
-        patch_faces = [f[::-1] for f in patch_faces]
+        patch_faces = [f[::-1] for f in patch_faces]  # turned to face the way the result does
     ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
     if pinched or not ploops:
         return Joined(why="The new quads have no clean border to join along.")
     table = _edge_table(faces)
     pairs = _pairs(table)
-    border = {e for e, users in table.items() if len(users) == 1}
-    region = _islands_in(pairs, _round_off(pairs, region), len(ploops))
-    if region.sum() > LEAK * len(faces):
+    own = {e for e, users in table.items() if len(users) == 1}
+    region = _tidy(pairs, region, len(ploops))
+    take = region.copy()
+    for _ in range(max(int(blend), 0)):  # the collar: rings of result faces round what the patch covers
+        take[pairs[take[pairs[:, 0]] | take[pairs[:, 1]]].ravel()] = True
+    take = _tidy(pairs, take, len(ploops))
+    if take.sum() > LEAK * len(faces):
         return Joined(why="The cut round the new quads grew over most of the result.")
-    # a patch border with nothing of the result beyond it (a ring stack ending at a tip the cut took in whole) is closed
-    hloops, _p = boundary_loops(faces, np.flatnonzero(~region))
-    holes = [lp for lp in hloops if not all(((a, b) if a < b else (b, a)) in border for a, b in zip(lp, lp[1:] + lp[:1]))]
-    if 0 < len(holes) < len(ploops):
-        hc = np.asarray([co[lp].mean(axis=0) for lp in holes])
-        far = sorted(ploops, key=lambda lp: -float(np.linalg.norm(hc - patch_co[lp].mean(axis=0), axis=1).min()))
-        for lp in far[: len(ploops) - len(holes)]:
-            patch_co, cap = cap_grid(patch_co, lp[::-1], project)  # against the patch's own run of the border
-            patch_faces = patch_faces + cap
-        ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
-        if pinched or not ploops:
-            return Joined(why="The new quads have no clean border to join along.")
-    return _lay(co, faces, patch_co, patch_faces, ploops, region, border, project)
-
-
-def _lay(co, faces, patch_co, patch_faces, ploops, region, border, project=None) -> Joined:
-    """One try of the join with this cut: the hole loops matched to the patch borders and the strips laid."""
-    kept_ids = np.flatnonzero(~region)
+    kept_ids = np.flatnonzero(~take)
     hloops, pinched = boundary_loops(faces, kept_ids)
     if pinched:
         return Joined(why="The cut round the new quads touches itself; try marks a little further from thin parts.")
-    hloops = [lp for lp in hloops if not all(((a, b) if a < b else (b, a)) in border for a, b in zip(lp, lp[1:] + lp[:1]))]
-    if len(hloops) != len(ploops):
-        return Joined(why=f"The new quads have {len(ploops)} border{'s' if len(ploops) != 1 else ''} but the cut in the result has {len(hloops)}.")
-    hc = np.asarray([co[lp].mean(axis=0) for lp in hloops])  # each patch border with the hole nearest to it, one to one
-    pairs, used = [], set()
-    for lp in sorted(ploops, key=len, reverse=True):
-        d = np.linalg.norm(hc - patch_co[lp].mean(axis=0), axis=1)
-        k = next(k for k in np.argsort(d).tolist() if k not in used)
-        used.add(k)
-        pairs.append((hloops[k], lp))
-    odd = [(len(h) + len(p)) % 2 == 1 for h, p in pairs]
-    if any(odd):
-        return Joined(why="A gap round the new quads has an odd number of points, so it cannot be closed with quads alone.", odd=odd, holes=[h for h, _p in pairs])
-    base = len(co)
-    allco = np.vstack((co, patch_co))
-    out = [faces[i] for i in kept_ids.tolist()]
-    new = [tuple(base + v for v in f) for f in patch_faces]
-    seam_faces = []
-    for h, p in pairs:
-        ring = [base + v for v in p][::-1]  # the patch border runs against the hole: turned to run with it
-        ids = list(h) + ring
-        seam_faces += [tuple(ids[v] for v in q) for q in strip_quads(co[h], allco[ring])]
-    allf = out + new + seam_faces
-    used_v = np.unique(np.concatenate([np.asarray(f) for f in allf]))
+    hloops = _not_own(hloops, own)
+    if 0 < len(hloops) < len(ploops):  # a ring stack ending at a tip the cut took in whole: that end is closed
+        hc = np.asarray([co[lp].mean(axis=0) for lp in hloops])
+        far = sorted(ploops, key=lambda lp: -float(np.linalg.norm(hc - patch_co[lp].mean(axis=0), axis=1).min()))
+        for lp in far[: len(ploops) - len(hloops)]:
+            patch_co, cap = cap_grid(patch_co, lp[::-1], project)
+            patch_faces = patch_faces + cap
+    laid = len(patch_faces)
+    if project is not None and hloops:  # a border much finer than the cut it meets: rows that step down to it first
+        # the cut it meets, as so many points round each border at the result's own median edge there (the cut's
+        # corner count misleads: a wider collar has a longer cut)
+        sizes = [np.linalg.norm(co[list(f)] - co[list(f[1:] + f[:1])], axis=1) for f in (faces[i] for i in np.flatnonzero(take).tolist())]
+        edge = float(np.median(np.concatenate(sizes)))
+        holes = []
+        for lp in ploops:
+            ring_pts = patch_co[lp]
+            length = float(np.linalg.norm(np.roll(ring_pts, -1, axis=0) - ring_pts, axis=1).sum())
+            holes.append(ring_pts[np.linspace(0, len(lp), max(int(round(length / max(edge, 1e-30))), 3), endpoint=False).astype(int)])
+        band_co, band_faces, band = step_band(patch_co, patch_faces, co, faces, project, holes)
+        if band.any():
+            patch_co, patch_faces = band_co, band_faces
+    ploops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
+    if pinched or len(hloops) != len(ploops):
+        return Joined(why=f"The new quads have {len(ploops)} border{'s' if len(ploops) != 1 else ''} but the cut in the result has {len(hloops)}.", holes=hloops)
+
+    # your original under the collar: under the taken faces, one triangle in from their edge, less what the patch covers
+    s_table = _edge_table(stris)
+    s_pairs = _pairs(s_table)
+    s_own = {e for e, users in s_table.items() if len(users) == 1}
+    inner, _l, why = covered(src_co, stris, patch_co, patch_faces)
+    if why:
+        return Joined(why=why)
+    inner = _tidy(s_pairs, inner, len(ploops))
+    s_centres = _centres(src_co, stris)
+    # the kept result's cut, traced on your original's edges: each cut corner's nearest original corner, joined by
+    # shortest paths along the original's edges; the triangles between that loop and the patch's cut are the ring
+    barrier = set()
+    graph = None
+    for h in hloops:
+        snap = _snap(co[h], src_co)
+        graph = graph or _graph(src_co, stris)
+        path = _trace(graph, snap.tolist())
+        if path is None:
+            return Joined(why="The faces round the new quads could not be traced on your original; try a wider Blend Width.", holes=hloops)
+        barrier |= {(a, b) if a < b else (b, a) for a, b in zip(path, path[1:] + path[:1])}
+    ring = ~inner
+    keys = list(s_table)
+    cut_pairs = np.asarray([s_table[e][:2] for e in keys if len(s_table[e]) >= 2 and e not in barrier], dtype=np.int64).reshape(-1, 2)
+    label = _components(len(stris), cut_pairs, ring)
+    touch = s_pairs[inner[s_pairs[:, 0]] != inner[s_pairs[:, 1]]]
+    near_cut = np.unique(np.where(inner[touch[:, 0]], touch[:, 1], touch[:, 0]))
+    ring &= np.isin(label, np.unique(label[near_cut]))
+    edge_of = np.asarray([[a, b] for a, b in barrier], dtype=np.int64).reshape(-1, 2)
+    near_trace = np.zeros(len(src_co), dtype=bool)
+    near_trace[edge_of.ravel()] = True
+    tri_arr = np.asarray(stris, dtype=np.int64)
+    for _ in range(TRACE_IN):  # step back from the traced loop, so the gap to the kept cut is a real strip, not slivers
+        off = ring & near_trace[tri_arr].any(axis=1)
+        ring &= ~off
+        near_trace[tri_arr[off].ravel()] = True
+    label = _components(len(stris), s_pairs, ring)
+    sizes = np.bincount(label[label >= 0], minlength=len(stris))
+    ring &= np.isin(label, np.argsort(-sizes)[: len(ploops)])  # one piece per border; crumbs go
+    if not ring.any():
+        return Joined(why="Your original has nothing under the faces round the new quads.")
+    rloops, pinched = boundary_loops(stris, np.flatnonzero(ring))
+    rloops = _not_own(rloops, s_own)
+    if pinched or len(rloops) != len(ploops) + len(hloops):
+        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+    is_inner = [sum(any(inner[u] for u in s_table[(a, b) if a < b else (b, a)]) for a, b in zip(lp, lp[1:] + lp[:1])) * 2 > len(lp) for lp in rloops]
+    ins = [lp for lp, k in zip(rloops, is_inner) if k]
+    outs = [lp for lp, k in zip(rloops, is_inner) if not k]
+    if len(ins) != len(ploops) or len(outs) != len(hloops):
+        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+
+    # one point list: the original, the patch, the result; zip each gap, lock every border point
+    n_s, n_p = len(src_co), len(patch_co)
+    allco = np.vstack((src_co, patch_co, co))
+    s_normals = np.cross(src_co[[t[1] for t in stris]] - src_co[[t[0] for t in stris]], src_co[[t[2] for t in stris]] - src_co[[t[0] for t in stris]])
+
+    def normal_at(points):
+        return s_normals[_nearest(points, s_centres)]
+
+    def matched(loops, others, at):
+        oc = np.asarray([at[lp].mean(axis=0) for lp in others])
+        return [(lp, others[int(np.argmin(np.linalg.norm(oc - src_co[lp].mean(axis=0), axis=1)))]) for lp in loops]
+
+    tris = [stris[i] for i in np.flatnonzero(ring).tolist()]
+    for a_loop, p_loop in matched(ins, ploops, patch_co):
+        tris += _zipped(allco, a_loop, [n_s + v for v in p_loop], normal_at)
+    for a_loop, h_loop in matched(outs, hloops, co):
+        tris += _zipped(allco, a_loop, [n_s + n_p + v for v in h_loop], normal_at)
+    seen_t: dict[frozenset, int] = {}
+    for t in tris:  # two triangles the merge laid on the same three corners are a fold of zero size: both go
+        seen_t[frozenset(t)] = seen_t.get(frozenset(t), 0) + 1
+    tris = [t for t in tris if seen_t[frozenset(t)] == 1]
+    want = {(min(a, b), max(a, b)) for lp in ploops for a, b in zip([n_s + v for v in lp], [n_s + v for v in lp[1:] + lp[:1]])}
+    want |= {(min(a, b), max(a, b)) for lp in hloops for a, b in zip([n_s + n_p + v for v in lp], [n_s + n_p + v for v in lp[1:] + lp[:1]])}
+    t_table = _edge_table(tris)
+    loose = {e for e, users in t_table.items() if len(users) == 1}
+    if loose != want or any(len(users) > 2 for users in t_table.values()):
+        return Joined(why="The faces round the new quads could not be cut cleanly out of your original; try a wider Blend Width.", holes=hloops)
+    used = np.unique(np.asarray(tris).ravel())
     remap = np.full(len(allco), -1, dtype=np.int64)
-    remap[used_v] = np.arange(len(used_v))
-    nfaces = [tuple(int(remap[v]) for v in f) for f in allf]
-    k0, k1 = len(out), len(out) + len(new)
-    is_patch = np.zeros(len(nfaces), dtype=bool)
-    is_patch[k0:k1] = True
-    seam = np.zeros(len(nfaces), dtype=bool)
-    seam[k1:] = True
-    taken = np.flatnonzero(region)
-    nco = allco[used_v]
-    parent = np.empty(len(nfaces), dtype=np.int64)
-    parent[:k0] = kept_ids
-    parent[k0:] = taken[_nearest(_centres(nco, nfaces[k0:]), _centres(co, [faces[i] for i in taken.tolist()]))]
-    j = Joined(nco, nfaces, parent, is_patch, seam, region)
-    j.old = allf
-    j.holes = [h for h, _p in pairs]
-    j.folded_seam = int(folded_quads(nco, nfaces[k1:]).sum())
-    j.open_edges = _open_edges(nfaces) - _open_edges(faces)
-    if j.open_edges:
+    remap[used] = np.arange(len(used))
+    locked = np.zeros(len(used), dtype=bool)
+    locked[remap[[n_s + v for lp in ploops for v in lp] + [n_s + n_p + v for lp in hloops for v in lp]]] = True
+    run = _turbo.reducer(allco[used], [tuple(int(remap[v]) for v in t) for t in tris], locked, 12)
+    collar = int(take.sum() - region.sum())
+    lco, flat = run.level(max(2 * collar, int(locked.sum())))  # about the collar's own faces again, as triangles
+    lco = np.asarray(lco, dtype=np.float64).reshape(-1, 3)
+    ltris = [tuple(t) for t in np.asarray(flat).reshape(-1, 3).tolist()]
+
+    # pair with the patch and one ring of kept faces round the cut as fixed neighbours; nothing passes through them
+    on_cut = {v for lp in hloops for v in lp}
+    hold = np.asarray([not take[i] and any(v in on_cut for v in f) for i, f in enumerate(faces)], dtype=bool)
+    hold_ids = np.flatnonzero(hold).tolist()
+    piece_co = np.vstack((lco, patch_co, co))
+    piece = ltris + [tuple(len(lco) + v for v in f) for f in patch_faces] + [tuple(len(lco) + n_p + v for v in faces[i]) for i in hold_ids]
+    border = {p.tobytes() for p in patch_co[[v for lp in ploops for v in lp]]} | {p.tobytes() for p in co[[v for lp in hloops for v in lp]]}
+    piece_co, piece = weld(piece_co, piece, only=np.asarray([p.tobytes() in border for p in piece_co]))
+    fixed = frozenset(frozenset(f) for f in piece[len(ltris) :])
+    paired, _report = pair_and_close(MeshData(np.asarray(piece_co), piece, ["0"] * len(piece)), seed_count=2, force_quads=True,
+                                     keep_quads=True, join_triangles=True, blocked=fixed)
+    p_co = np.asarray(paired.vertices, dtype=np.float64)
+    p_faces = [tuple(int(v) for v in f) for f in paired.faces]
+    held_at = {_key(co, faces[i]): i for i in hold_ids}
+    patch_keys = {_key(patch_co, f) for f in patch_faces}
+    recipe_keys = {_key(patch_co, f) for f in patch_faces[:laid]}
+    kinds = [2 if _key(p_co, f) in held_at else 1 if _key(p_co, f) in patch_keys else 0 for f in p_faces]
+
+    # pole turning in the collar only (its border corners stay), then everything welded on the shared points
+    c_co, c_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 0])
+    if c_faces:
+        turner = ChordReducer(MeshData(c_co, c_faces, ["0"] * len(c_faces)))
+        turner.turn_poles()
+        turner.relax(RELAX_PASSES)  # even the collar's quads on the surface; its border corners are locked
+        evened = turner.result()
+        c_co, c_faces = np.asarray(evened.vertices, dtype=np.float64), [tuple(int(v) for v in f) for f in evened.faces]
+    q_co, q_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 1])
+    h_co, h_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 2])  # the held ring, as it was
+    rest = np.flatnonzero(~take & ~hold)
+    out_co = np.vstack((co, h_co, q_co, c_co))
+    out_faces = [faces[i] for i in rest.tolist()] + [tuple(len(co) + v for v in f) for f in h_faces]
+    out_faces += [tuple(len(co) + len(h_co) + v for v in f) for f in q_faces]
+    out_faces += [tuple(len(co) + len(h_co) + len(q_co) + v for v in f) for f in c_faces]
+    n_kept = len(rest) + len(h_faces)
+    shared = {p.tobytes() for p in p_co}
+    out_co, out_faces = weld(out_co, out_faces, only=np.asarray([p.tobytes() in shared for p in out_co]))
+    out_co, out_faces, _u = _compact(np.asarray(out_co), out_faces)
+    is_patch = np.zeros(len(out_faces), dtype=bool)
+    is_patch[n_kept : n_kept + len(q_faces)] = True
+    seam = np.zeros(len(out_faces), dtype=bool)
+    seam[n_kept + len(q_faces) :] = True
+    parent = np.empty(len(out_faces), dtype=np.int64)
+    parent[: len(rest)] = rest
+    parent[len(rest) : n_kept] = [held_at[_key(h_co, f)] for f in h_faces]
+    t_ids = np.flatnonzero(take | hold)
+    parent[n_kept:] = t_ids[_nearest(_centres(out_co, out_faces[n_kept:]), _centres(co, [faces[i] for i in t_ids.tolist()]))]
+    j = Joined(out_co, out_faces, parent, is_patch, seam, take)
+    j.holes = hloops
+    j.laid = np.asarray([is_patch[k] and _key(out_co, f) in recipe_keys for k, f in enumerate(out_faces)], dtype=bool)
+    j.recipe_cut = laid - int(j.laid.sum())
+    j.folded_seam = int(folded_quads(out_co, [out_faces[k] for k in np.flatnonzero(seam).tolist()]).sum())
+    j.open_edges = _open_edges(out_faces) - _open_edges(faces)
+    if j.open_edges > 0 or any(len(users) > 2 for users in _edge_table(out_faces).values()):
         j.why = "The join left an opening in the mesh."
+    elif not all(len(f) == 4 for f in out_faces):
+        j.why = "The faces round the new quads did not all come out as quads."
     return j
+
+
+def _key(points, face):
+    return frozenset(points[v].tobytes() for v in face)
+
+
+def _compact(points, faces):
+    if not faces:
+        return np.zeros((0, 3)), [], np.zeros(0, dtype=np.int64)
+    used = np.unique(np.concatenate([np.asarray(f) for f in faces]))
+    remap = np.full(len(points), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return points[used], [tuple(int(remap[v]) for v in f) for f in faces], used
 
 
 def _newell(co, faces) -> np.ndarray:
