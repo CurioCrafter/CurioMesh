@@ -109,6 +109,20 @@ class SphereJoin(unittest.TestCase):
         self.assertEqual(len(cand.parent), len(cand.faces))
         self.assertTrue(np.allclose(base.co, co))
 
+    def test_meet_is_finish_of_prepare(self):
+        co, faces = quad_sphere(8)
+        sco, sf = quad_sphere(24)
+        stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+        project = RF.projector(sco, stris)
+        centre, edge = project(np.array([[0.3, 0.2, 1.0], [0.3, 0.7, 0.8]]))
+        pc, pf, _info = R.rings_round_patch(sco, stris, centre, float(np.linalg.norm(edge - centre)), 0.25, project=project)
+        whole = J.meet(co, faces, pc, pf, sco, stris, project, 1)
+        prep = J.prepare(co, faces, pc, pf, sco, stris, project, 1)
+        halves = J.finish(prep)
+        self.assertEqual(whole.faces, halves.faces)
+        self.assertTrue(np.array_equal(whole.co, halves.co))
+        self.assertEqual(J.finish(prep).faces, halves.faces)  # the reducer run is only read: the same again
+
     def test_empty_inputs_say_why(self):
         co, faces = quad_sphere(2)
         tris = np.asarray([(f[0], f[1], f[2]) for f in faces] + [(f[0], f[2], f[3]) for f in faces])

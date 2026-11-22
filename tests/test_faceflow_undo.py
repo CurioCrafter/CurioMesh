@@ -73,6 +73,22 @@ class MarksAndUndo(unittest.TestCase):
         self.assertEqual(redo.refusal, "")
         self.assertEqual(len(redo.faces), len(cand.faces))
 
+    def test_kept_under_a_tiny_mark_move_with_keep_going(self):
+        # the face count may change under a 1e-6 move (the test below); being kept may not: Keep going tries several
+        # collar sizes and keeps the best (plan v10 W1), and Again rebuilds the join it kept
+        base, trial = sphere_base(), R.RingsRound()
+        corners = np.argsort(-base.co[:, 2])
+        points = trial.on_source(base, dict(trial.defaults, centre=int(corners[0]), reach=int(corners[40])))
+        for nudge in (0.0, 1e-6):
+            moved = json.dumps({k: (p + (nudge if k == "reach" else 0.0)).tolist() for k, p in points.items()})
+            settings = dict(trial.defaults, marks=moved, keep_going=True)
+            cand = T.finish(trial.run(base, settings))
+            self.assertEqual(cand.refusal, "", nudge)
+            kept = trial.kept_settings(base, settings)
+            self.assertIn("join_size", kept)
+            again = T.finish(trial.run(base, dict(trial.defaults, **kept)))
+            self.assertEqual(len(again.faces), len(cand.faces))
+
     @unittest.expectedFailure  # the join's greedy steps (reducer, pairing, pole turning) and its guards flip on tiny moves
     def test_a_tiny_mark_move_builds_the_same(self):
         # a 1e-6 move of a Rings Round mark gives 24 or 32 ring sides and 437 to 566 faces: the sides are chosen the same

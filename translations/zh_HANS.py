@@ -2278,4 +2278,5 @@ MESSAGES = {
     "Blend Width": "混合宽度",
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新四边面周围的面环，会根据你的原始网格重新构建，因此与新四边面无缝衔接。调高可能耗时更久",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "当连接被拒绝时，只要被拒绝的面在减少，就会把环加宽一圈再试一次",
+    "Keep going tried {0} joins and kept the best.": "继续试了 {0} 种接合，保留了最好的一种。",
 }

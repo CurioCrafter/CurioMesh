@@ -2278,4 +2278,5 @@ MESSAGES = {
     "Blend Width": "ブレンド幅",
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新しい四角面の周りの面のリングです。元のメッシュから作り直すので、継ぎ目なく新しい四角面とつながります。高くすると時間がかかることがあります",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "結合が拒否されたとき、拒否される面が減っている間は、リングを 1 つ広げてやり直します",
+    "Keep going tried {0} joins and kept the best.": "続けるで {0} 通りの結合を試し、最も良いものを残しました。",
 }

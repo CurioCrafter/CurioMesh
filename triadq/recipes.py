@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 
 import numpy as np
 
@@ -247,6 +248,7 @@ def _guarded(base: T.Base, j):
     share = float((stretch(base.co, taken)[0] > STRETCH_ASPECT).mean()) if taken else 0.0
     collar = ~edge_of_patch & ~j.laid[new]
     allowed = int(math.floor(share * int(collar.sum())))
+    j.long_allowed, j.long_used = allowed, int((long_ & collar & (off <= STRETCH_OFF)).sum())  # for the best-of choice
     stretched = int((off > STRETCH_OFF).sum()) + int((long_ & edge_of_patch).sum()) + max(0, int((long_ & collar & (off <= STRETCH_OFF)).sum()) - allowed)
     if folded:
         return None, folded + crossing + stretched, f"{folded} of the new quads would fold."
@@ -260,28 +262,111 @@ def _guarded(base: T.Base, j):
     return cand, 0, ""
 
 
-def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False):
-    """(Candidate or None, Joined, Blend Width used) of the patch put into the result with `facejoin.meet`, guarded.
-    With `keep_going` a refused join is tried again one ring of collar wider: past every build failure (it never counts
-    as the best), and past a guard refusal while the refused count falls. It stops on a refusal no width can change (the
-    cut grew over most of the result, among others) or when a wider collar takes no more faces; then the best guard
-    refusal seen is returned. Once a join has built, two wider widths in a row that fail to build for the same reason
-    are no gain: it stops there and says so (`Joined.unbuilt`), so Keep going from a wider Blend Width looks further.
-    No number of tries is capped."""
+SIZE_STEP = 0.1  # the collar sizes best-of tries: its own size times 1, 0.9, 1.1, 0.8, 1.2, ... (plan v10 W1)
+
+
+def _sizes(prep, first: float = 0.0):
+    """(factor, faces wanted) for the collar sizes to try, `first` (a size remembered for Again) before them. Each side
+    ends by itself: below at the collar's locked point count, above at the cut's own triangle count."""
+    seen = set()
+    if first > 0.0:
+        n = max(int(round(prep.wanted * first)), prep.locked)
+        seen.add(n)
+        yield first, n
+    if prep.wanted not in seen:
+        seen.add(prep.wanted)
+        yield 1.0, prep.wanted
+    down = up = True
+    k = 1
+    while down or up:
+        for sign in (-1, 1):
+            if not (down if sign < 0 else up):
+                continue
+            f = round(1.0 + sign * SIZE_STEP * k, 6)
+            n = int(round(2 * prep.collar * f))
+            if sign < 0 and (f <= 0.0 or n < prep.locked):
+                down = False
+            elif sign > 0 and n > prep.triangles:
+                up = False
+            elif n not in seen:
+                seen.add(n)
+                yield f, n
+        k += 1
+
+
+def _margin(j) -> bool:
+    """Kept with room to spare: at least one long quad fewer than allowed, or none at all (none at the border: that
+    refuses). A join with no long quad cannot do better, even where none are allowed."""
+    used = getattr(j, "long_used", 0)
+    return used == 0 or used <= getattr(j, "long_allowed", 0) - 1
+
+
+def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False, first=None, stopped=lambda: False):
+    """(Candidate or None, Joined, Blend Width used) of the patch put into the result with `facejoin.prepare/finish`,
+    guarded. The join is a draw (a tiny mark move can flip it), so with `keep_going` each Blend Width tries several
+    collar sizes from one `prepare` (`_sizes`) and stops at the first join kept with margin (`_margin`); when the sizes
+    run out the best kept one wins (fewest long quads over allowed; ties to the earlier size). None kept: one ring of
+    collar wider, past every build failure (it never counts as the best), and past a guard refusal while the refused
+    count falls. It stops on a refusal no width can change (the cut grew over most of the result, among others) or
+    when a wider collar takes no more faces; then the best guard refusal seen is returned. Once a join has built, two
+    wider widths in a row that fail to build for the same reason are no gain: it stops there and says so
+    (`Joined.unbuilt`). Without `keep_going` only the collar's own size is tried (the quick preview). `first`
+    (Blend Width, size) is tried before anything else: what Again rebuilds. `stopped()` is read between tries.
+    No number of tries is capped. `Joined.tries` and `Joined.size` say how many joins were tried and which size won."""
     src_co, src_tris = _source(base)
-    blend = first = max(int(blend), 0)
+    blend = start = max(int(blend), 0)
     best = None
     taken_before = -1
     failed: list = []  # the build failures since the last join that built: (Blend Width, why)
-    while True:
-        j = facejoin.meet(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, blend)
-        cand, refused, why = _guarded(base, j)
-        j.tried = (first, blend)
+    tries = 0
+
+    def one(width, first_size=0.0, single=False):
+        """(Candidate or None, Joined, refused) of the best try at this width; returns early on a join kept with margin."""
+        nonlocal tries
+        prep = facejoin.prepare(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, width)
+        if isinstance(prep, facejoin.Joined):
+            tries += 1
+            cand, refused, why = _guarded(base, prep)
+            prep.why = why
+            return cand, prep, refused
+        kept = refused_best = None
+        for size, wanted in _sizes(prep, first_size):
+            if (kept or refused_best) and stopped():
+                break
+            j = facejoin.finish(prep, wanted)
+            j.size, j.width = size, width
+            tries += 1
+            cand, refused, why = _guarded(base, j)
+            if cand is not None:
+                if _margin(j) or not keep_going or single:
+                    return cand, j, 0
+                score = j.long_used - j.long_allowed
+                if kept is None or score < kept[0]:
+                    kept = (score, cand, j)
+            else:
+                j.why = why
+                if refused_best is None or refused < refused_best[0]:
+                    refused_best = (refused, j)
+            if not keep_going or single:
+                break
+        if kept is not None:
+            return kept[1], kept[2], 0
+        return None, refused_best[1], refused_best[0]
+
+    def done(cand, j, width):
+        j.tried, j.tries = (start, width), tries
+        return cand, j, width
+
+    if first is not None and int(first[0]) >= 0:  # Again: the pair that was kept, before anything else
+        cand, j, _r = one(int(first[0]), float(first[1]), single=True)  # the same join, kept or not
         if cand is not None:
-            return cand, j, blend
-        j.why = why
+            return done(cand, j, int(first[0]))
+    while True:
+        cand, j, refused = one(blend)
+        if cand is not None:
+            return done(cand, j, blend)
         taken = -1 if j.taken is None else int(j.taken.sum())
-        if j.final or not keep_going or taken <= taken_before or (j.taken is not None and j.taken.all()):
+        if j.final or not keep_going or stopped() or taken <= taken_before or (j.taken is not None and j.taken.all()):
             break
         if refused < math.inf:  # a guard refusal: go on only while it refuses fewer than the best so far
             if best is not None and refused >= best[0]:
@@ -296,8 +381,8 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
         taken_before = taken
         blend += 1
     if best is None:
-        return None, j, blend
-    best[1].tried = (first, blend)
+        return done(None, j, blend)
+    best[1].tried, best[1].tries = (start, blend), tries
     return None, best[1], best[2]
 
 
@@ -363,10 +448,20 @@ class Recipe(T.Trial):
         done = base.project(np.asarray([marks[k] for k in keys]))
         return {k: np.asarray(p, dtype=np.float64) for k, p in zip(keys, done)}
 
+    def _key(self, base: T.Base, settings: dict) -> str:
+        """What a run's join choice belongs to: the marks on your original and every setting but the choice itself."""
+        marks = {k: [float(x) for x in p] for k, p in self.on_source(base, settings).items()}
+        rest = {k: v for k, v in settings.items() if k not in self.picks and k not in ("marks", "join_blend", "join_size")}
+        return json.dumps([marks, rest, len(base.faces)], sort_keys=True, default=str)
+
     def kept_settings(self, base: T.Base, settings: dict) -> dict:
-        """The settings to remember after Apply: the marks as points (the corners they were clicked on are gone)."""
+        """The settings to remember after Apply: the marks as points (the corners they were clicked on are gone), and
+        the Blend Width and collar size the kept join used, so Again builds the same join first."""
         out = {k: v for k, v in settings.items() if k not in self.picks}
         out["marks"] = json.dumps({k: [float(x) for x in p] for k, p in self.on_source(base, settings).items()})
+        chosen = getattr(self, "_chosen", None)
+        if chosen is not None and chosen[0] == self._key(base, settings):
+            out["join_blend"], out["join_size"] = chosen[1]
         return out
 
     def pick_at(self, base: T.Base, settings: dict, kind: str, face: int, point) -> int:
@@ -391,13 +486,16 @@ class Recipe(T.Trial):
             return T.Candidate(None, refusal=f"Place the {self.mark_words.get(missing[0], missing[0])} mark first.")
         yield 0.05
 
+        halt = threading.Event()  # Stop (the preview closed): no more tries after the one running
+        first = (int(settings.get("join_blend", -1)), float(settings.get("join_size", 1.0)))  # Again: the kept join first
+
         def work():
             try:
                 co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
             except ValueError as exc:
                 return None, None, None, str(exc)
             blend, going = int(settings.get("blend", 1)), bool(settings.get("keep_going", False)) and not rough
-            cand, j, blend = joined(base, co, faces, blend, going)
+            cand, j, blend = joined(base, co, faces, blend, going, first, halt.is_set)
             info["blend"] = blend
             if cand is None and j.holes and "spokes" in info and not int(settings.get("spokes", 0)):
                 # the strip folds (or its gap is odd) where the two loops have very different counts: once more with
@@ -408,13 +506,16 @@ class Recipe(T.Trial):
                         co, faces, info2 = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=again))
                     except ValueError:
                         return cand, j, info, ""
-                    cand2, j2, blend2 = joined(base, co, faces, blend, going)
+                    cand2, j2, blend2 = joined(base, co, faces, blend, going, None, halt.is_set)
                     if cand2 is not None:
                         info2["blend"] = blend2
                         return cand2, j2, info2, ""
             return cand, j, info, ""
 
-        cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
+        try:
+            cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
+        finally:
+            halt.set()
         if err:
             return T.Candidate(None, refusal=f"Kept as it was: {err}.")
         if cand is None:
@@ -426,6 +527,9 @@ class Recipe(T.Trial):
         cand.note = self.words(info)
         if int(info.get("blend", 1)) > int(settings.get("blend", 1)):
             cand.note += f"; Keep going widened Blend Width to {int(info['blend'])}"
+        if getattr(j, "tries", 1) > 1:
+            cand.note += f"  Keep going tried {j.tries} joins and kept the best."  # its own part of the card (translated)
+        self._chosen = (self._key(base, settings), (int(info.get("blend", 1)), float(getattr(j, "size", 1.0))))
         cand.found = np.asarray(list(marks.values()), dtype=np.float64).reshape(-1, 3)
         yield 1.0
         return cand

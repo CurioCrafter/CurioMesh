@@ -2278,4 +2278,5 @@ MESSAGES = {
     "Blend Width": "Ancho de mezcla",
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "Anillos de caras alrededor de los quads nuevos que se construyen de nuevo desde tu original, para que encajen con los quads nuevos sin costura. Más alto puede tardar más",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "Cuando se rechaza la unión, vuelve a intentarlo con un anillo más ancho mientras se rechacen menos caras",
+    "Keep going tried {0} joins and kept the best.": "Seguir probó {0} uniones y se quedó con la mejor.",
 }

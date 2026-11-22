@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -578,7 +579,14 @@ def _pair_collar(points, tris, free, project):
 
 
 def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend: int = 1) -> Joined:
-    """The result with the patch put in, the faces round it built again from your original up to the patch's border.
+    """`finish(prepare(...))`: the join at the collar's own number of faces (see `prepare` and `finish`)."""
+    prep = prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project, blend)
+    return prep if isinstance(prep, Joined) else finish(prep)
+
+
+def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend: int = 1):
+    """Everything of the join up to the reducer run (a Joined that says why when it cannot build, else what `finish`
+    reads). The join as a whole: the result with the patch put in, the faces round it built again from your original up to the patch's border.
 
     The result faces the patch covers and `blend` rings of faces round them (the collar) are taken out. Your original's
     triangles under that collar are cut out of it, the thin gaps to the patch border and to the kept result are zipped
@@ -587,15 +595,7 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     no closing path through them), and pole turning tidies the collar. So the change of density is paid in triangles,
     before pairing, and there is no strip between two finished meshes. `project` (points -> nearest points on the
     original) puts a step-down band round a patch border much finer than the cut it meets (`step_band`)."""
-    from .chords import RELAX_PASSES, ChordReducer
-    from .flatquad import pair_and_close
     from .topology import _turbo
-    from .types import MeshData
-
-    try:
-        from ..hardware import weld
-    except ImportError:  # triadq on its own (the tests)
-        from hardware import weld
 
     co = np.asarray(co, dtype=np.float64)
     faces = [tuple(int(v) for v in f) for f in faces]
@@ -744,7 +744,27 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     locked[remap[[n_s + v for lp in ploops for v in lp] + [n_s + n_p + v for lp in hloops for v in lp]]] = True
     run = _turbo.reducer(allco[used], [tuple(int(remap[v]) for v in t) for t in tris], locked, 12)
     collar = int(take.sum() - region.sum())
-    lco, flat = run.level(max(2 * collar, int(locked.sum())))  # about the collar's own faces again, as triangles
+    return SimpleNamespace(co=co, faces=faces, patch_co=patch_co, patch_faces=patch_faces, project=project, laid=laid, ploops=ploops,
+                           hloops=hloops, take=take, run=run, collar=collar, locked=int(locked.sum()), triangles=len(tris),
+                           wanted=max(2 * collar, int(locked.sum())))
+
+
+def finish(prep, faces_wanted: int | None = None) -> Joined:
+    """The join from a `prepare`: the collar's triangles read off the reducer run at `faces_wanted` (by default about
+    the collar's own faces again, twice as many triangles), paired into quads round the patch, poles turned, welded.
+    The reducer run is only read, so one `prepare` serves any number of `finish` calls."""
+    from .chords import RELAX_PASSES, ChordReducer
+    from .flatquad import pair_and_close
+    from .types import MeshData
+
+    try:
+        from ..hardware import weld
+    except ImportError:  # triadq on its own (the tests)
+        from hardware import weld
+
+    co, faces, patch_co, patch_faces, project = prep.co, prep.faces, prep.patch_co, prep.patch_faces, prep.project
+    laid, ploops, hloops, take, n_p = prep.laid, prep.ploops, prep.hloops, prep.take, len(prep.patch_co)
+    lco, flat = prep.run.level(int(prep.wanted if faces_wanted is None else faces_wanted))
     lco = np.asarray(lco, dtype=np.float64).reshape(-1, 3)
     ltris = [tuple(t) for t in np.asarray(flat).reshape(-1, 3).tolist()]
     border = {p.tobytes() for p in patch_co[[v for lp in ploops for v in lp]]} | {p.tobytes() for p in co[[v for lp in hloops for v in lp]]}
