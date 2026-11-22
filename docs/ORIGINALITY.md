@@ -72,6 +72,29 @@ Names in the panel are plain descriptions of what each control does. A few are s
 (Mark Sharp, Crease, Holding Edges, Multires, LOD), used in their ordinary meaning.
 
 When a new algorithm is added, add a row here and cite its paper in the module.
+## Links for the Face Flow rows
+
+The papers named in the `ringfamily`, `faceskeleton`, `headlayout` and `facejoin` rows above, with where to read them.
+
+- Crane, Weischedel and Wardetzky 2013, Geodesics in Heat: <https://doi.org/10.1145/2516971.2516977>
+- Lorensen and Cline 1987, Marching Cubes (the 2D form is used): <https://doi.org/10.1145/37402.37422>
+- Botsch and Kobbelt 2004, A remeshing approach to multiresolution modeling: <https://doi.org/10.1145/1057432.1057457>
+- Lawson 1977, Software for C1 Surface Interpolation (edge turns towards Delaunay): <https://doi.org/10.1016/B978-0-12-587260-7.50011-X>
+- Levy, Petitjean, Ray and Maillot 2002, Least squares conformal maps: <https://doi.org/10.1145/566570.566590>
+- Tutte 1963, How to Draw a Graph: <https://doi.org/10.1112/plms/s3-13.1.743>
+- Floater 1997, Parametrization and smooth approximation of surface triangulations: <https://doi.org/10.1016/S0167-8396(96)00031-3>
+- Pinkall and Polthier 1993, Computing Discrete Minimal Surfaces and Their Conjugates (cotangent weights): <https://doi.org/10.1080/10586458.1993.10504266>
+- Bookstein 1989, Principal warps: thin-plate splines: <https://doi.org/10.1109/34.24792>
+- Catmull and Rom 1974, A class of local interpolating splines: <https://doi.org/10.1016/B978-0-12-079050-0.50020-5>
+- Gordon and Hall 1973, Transfinite element methods: <https://doi.org/10.1007/BF01436298>
+- Dijkstra 1959, A note on two problems in connexion with graphs: <https://doi.org/10.1007/BF01386390>
+- Moller and Trumbore 1997, Fast, Minimum Storage Ray-Triangle Intersection: <https://doi.org/10.1080/10867651.1997.10487468>
+- Taubin 1995, A signal processing approach to fair surface design: <https://doi.org/10.1145/218380.218473>
+- Fuchs, Kedem and Uselton 1977, Optimal surface reconstruction from planar contours: <https://doi.org/10.1145/359842.359846>
+- Edmonds 1965, Paths, Trees, and Flowers: <https://doi.org/10.4153/CJM-1965-045-4>
+- Coons 1967, Surfaces for computer-aided design of space forms (MIT report): no stable open link found, not linked.
+- Ericson 2004, Real-Time Collision Detection (book, closest point on a triangle): <https://www.routledge.com/Real-Time-Collision-Detection/Ericson/p/book/9781558607323>
+
 <!-- main-only: uv begin -->
 
 ## UV system (GitHub build only)

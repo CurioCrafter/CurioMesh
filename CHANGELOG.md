@@ -23,6 +23,20 @@
   the look changes after baking) before anything changes; drag a mark and the preview follows. Apply is one Ctrl+Z and
   one History step; Again opens on the same marks. If the new quads would fold, pass through other faces or change the
   look by more than Most Detail Loss after baking, the part stays as it was and the card says why.
+- **Keep going tries several joins and keeps the best.** When a face tool joins its new quads to your mesh, Keep going now
+  tries the join at several ring widths and keeps the one with the best quads, and says how many it tried. Again opens
+  on the kept join.
+- **Auto Fix puts a Face Flow part back where your marks were.** When you kept the marks of a face, ring stack or rings-round
+  part, Auto Fix places it again there first, judged against your original, and its later passes work round it.
+- **The fixes of this release:** the join's collar is turned and evened so most of it pairs into quads; kept marks keep
+  full precision, so Again gives the same faces you applied; new quads face the way the original does; a held-back part says
+  what keeping it would take (look change, faces added, the limit) and follows Most Detail Loss live; the step-down band
+  between fine new rows and the coarser rows round it is spaced by length.
+
+### Known limits
+- Face Layout is made for human faces. Other heads, animals and masks may be refused or need other tools.
+- The face count can change when a mark moves, even a little: the join is sensitive to where the cut falls.
+- Previews on big scans can take minutes. Stop works at any time.
 
 ## 0.9.9 - 2026-11-11
 

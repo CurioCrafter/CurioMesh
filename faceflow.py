@@ -19,9 +19,10 @@ from .triadq import faceskeleton as FS
 from .triadq import recipes as R
 
 PICK = tidytools.PICK
+SHOW_RING_STACK = False  # 1.0: the button ships only if its gate passes; the tool and its tests stay
 MARKS_TIP = "The marks kept last time, as points on your original mesh. Empty: click them in the viewport"
 BLEND_TIP = "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer"
-GOING_TIP = "When the join is refused, tries again one ring wider while fewer faces are refused"
+GOING_TIP = "When the join is refused, tries again one ring wider while fewer faces are refused, and tries several joins and keeps the best"
 
 
 class _Recipe(tidytools._Tool):
@@ -113,7 +114,8 @@ def draw(layout, gs) -> None:
         return
     col.operator("curiomesh.recipe_face", text=tr("Face Layout"), icon="USER")
     row = col.row(align=True)
-    row.operator("curiomesh.recipe_ring_stack", text=tr("Ring Stack"), icon="MESH_CYLINDER")
+    if SHOW_RING_STACK:
+        row.operator("curiomesh.recipe_ring_stack", text=tr("Ring Stack"), icon="MESH_CYLINDER")
     row.operator("curiomesh.recipe_rings_round", text=tr("Rings Round"), **icons.kw("tool_ring", "MESH_CIRCLE"))
 
 
