@@ -114,8 +114,6 @@ class SphereJoin(unittest.TestCase):
         flipped[new] *= -1.0
         self.assertEqual(int(T.bad_faces(base, cand.co, cand.faces, cand.parent, facing=flipped).sum()), int(new.sum()))
 
-    # Recipe refuses: "Kept as it was: the rings could not reach the other end." (stretch 3, 8x8 result: "...the cut round the new quads grew over most of the result.")
-    @unittest.expectedFailure
     def test_ring_stack_on_a_tube_is_kept_closed_all_quads(self):
         stretch = np.array([1.0, 1.0, 4.0])  # a quad sphere pulled along z: a closed rounded tube
         co, faces = quad_sphere(14)

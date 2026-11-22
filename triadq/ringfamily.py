@@ -768,8 +768,11 @@ def build(co, tris, seed: Seed, spokes: int, rings: int, growth: float = 1.2, re
         sco, stris, old = _sub(co, tris, keep)
         remap = np.full(len(co), -1, np.int64)
         remap[old] = np.arange(len(old))
-        da, _h = _heat_distance(sco, stris, remap[src], smooth)
-        db, _h = _heat_distance(sco, stris, remap[src_b], smooth)
+        # a chain corner whose every triangle crosses to the far side is not in the cut: remap -1, which as an index
+        # would make the cut's last point a source of both fields (a wrong distance next to one end)
+        sa, sb = remap[src], remap[src_b]
+        da, _h = _heat_distance(sco, stris, sa[sa >= 0], smooth)
+        db, _h = _heat_distance(sco, stris, sb[sb >= 0], smooth)
         f = da / np.maximum(da + db, 1e-300)
         levels = _levels("tube", rings, growth, None, h)
     if project is None:
