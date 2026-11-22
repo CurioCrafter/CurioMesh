@@ -617,8 +617,8 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     src_tris = np.asarray(src_tris, dtype=np.int64).reshape(-1, 3)
     if not faces or not patch_faces or not len(src_tris):
         return Joined(why="Nothing to join: the result, your original or the new quads are empty.", final=True)
-    if _turbo is None or getattr(_turbo, "reducer", None) is None:
-        return Joined(why="Joining needs the add-on's native core, which is not loaded here.", final=True)
+    if _turbo is None or not hasattr(getattr(_turbo, "native", lambda: None)(), "Reducer"):  # off (CURIOMESH_TURBO=0) or missing
+        return Joined(why="Joining needs the add-on's fast core, which is off or not loaded here.", final=True)
     region, _loops, why = covered(co, faces, patch_co, patch_faces)
     if why:
         return Joined(why=why, final=True)  # the patch and the result alone: the same at any Blend Width
@@ -808,6 +808,8 @@ def _under(co, faces, patch_co, patch_faces, ploops, hloops, take, region, proje
     locked = np.zeros(len(used), dtype=bool)
     locked[remap[[n_s + v for lp in ploops for v in lp] + [n_s + n_p + v for lp in hloops for v in lp]]] = True
     run = _turbo.reducer(allco[used], [tuple(int(remap[v]) for v in t) for t in tris], locked, 12)
+    if run is None:
+        return Joined(why="Joining needs the add-on's fast core, which is off or not loaded here.", final=True, taken=take)
     collar = int(take.sum() - region.sum())
     return SimpleNamespace(co=co, faces=faces, patch_co=patch_co, patch_faces=patch_faces, project=project, laid=laid, ploops=ploops,
                            hloops=hloops, take=take, run=run, collar=collar, locked=int(locked.sum()), triangles=len(tris),

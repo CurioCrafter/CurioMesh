@@ -23,6 +23,11 @@ from triadq import recipes as R  # noqa: E402
 from triadq import ringfamily as RF  # noqa: E402
 from triadq import trial as T  # noqa: E402
 from triadq.checks import folded_quads  # noqa: E402
+from triadq.topology import _turbo  # noqa: E402
+
+# the join reduces with the fast core; with CURIOMESH_TURBO=0 (or no core) it refuses in plain words instead
+FAST = _turbo is not None and hasattr(_turbo.native(), "Reducer")
+NO_FAST = "the join needs the fast core (CURIOMESH_TURBO=0 or no native core): it refuses, see test_no_fast_core_refuses_in_words"
 
 
 def quad_sphere(n):
@@ -62,6 +67,28 @@ def closed(faces) -> bool:
     return all(c == 2 for c in use.values())
 
 
+class NoFastCore(unittest.TestCase):
+    def test_no_fast_core_refuses_in_words(self):
+        co, faces = quad_sphere(8)
+        sco, sf = quad_sphere(24)
+        stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+        project = RF.projector(sco, stris)
+        centre, edge = project(np.array([[0.3, 0.2, 1.0], [0.3, 0.7, 0.8]]))
+        pc, pf, _info = R.rings_round_patch(sco, stris, centre, float(np.linalg.norm(edge - centre)), 0.25, project=project)
+        before = os.environ.get("CURIOMESH_TURBO")
+        os.environ["CURIOMESH_TURBO"] = "0"
+        try:
+            j = J.meet(co, faces, pc, pf, sco, stris, project, 1)
+        finally:
+            if before is None:
+                del os.environ["CURIOMESH_TURBO"]
+            else:
+                os.environ["CURIOMESH_TURBO"] = before
+        self.assertIn("fast core", j.why)
+        self.assertTrue(j.final and j.co is None)
+
+
+@unittest.skipUnless(FAST, NO_FAST)
 class SphereJoin(unittest.TestCase):
     def test_rings_round_a_point_joined_into_a_quad_sphere(self):
         co, faces = quad_sphere(8)

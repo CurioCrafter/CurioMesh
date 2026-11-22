@@ -18,7 +18,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parent))
 from triadq import recipes as R  # noqa: E402
 from triadq import ringfamily as RF  # noqa: E402
 from triadq import trial as T  # noqa: E402
-from test_facejoin import quad_sphere  # noqa: E402
+from test_facejoin import FAST, NO_FAST, quad_sphere  # noqa: E402
 
 
 def sphere_base(source=True):
@@ -49,6 +49,7 @@ class Guards(unittest.TestCase):
         self.assertEqual(trial.waiting(dict(trial.defaults, marks="{not json")), "end_a")
 
 
+@unittest.skipUnless(FAST, NO_FAST)
 class MarksAndUndo(unittest.TestCase):
     def test_marks_survive_apply_and_one_moves_alone(self):
         base, trial = sphere_base(), R.RingsRound()
