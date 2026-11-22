@@ -126,6 +126,22 @@ class RedrawTests(unittest.TestCase):
         self.assertEqual(topology_summary(reducer.result()).boundary_edges, 0)
 
 
+class KeptTurnsTests(unittest.TestCase):
+    def test_a_turn_that_adds_a_bad_face_goes_back_and_the_rest_stay_unless_loop_quality_falls(self):
+        from triadq.chords import kept_turns
+
+        old = [(k, k + 1, k + 7, k + 6) for k in range(5)]  # a row of five quads
+        new = list(old)
+        for f in (0, 3):  # spin the edge between quads f and f + 1 (hexagon a b c d e g, other diagonal)
+            a, b, c, d, e, g = f, f + 1, f + 2, f + 8, f + 7, f + 6
+            new[f], new[f + 1] = (a, b, c, d), (d, e, g, a)
+        bad_if_first_turned = lambda faces: (np.array([tuple(faces[0]) != old[0]] + [False] * 4), faces)  # noqa: E731
+        kept = kept_turns(old, new, bad_if_first_turned, lambda faces: sum(tuple(f) != o for f, o in zip(faces, old)))
+        self.assertEqual(kept[:2], old[:2])  # the turn that made a bad face is undone
+        self.assertEqual(kept[3:], new[3:])  # the other one stays
+        self.assertIsNone(kept_turns(old, new, bad_if_first_turned, lambda faces: -sum(tuple(f) != o for f, o in zip(faces, old))))
+
+
 class JudgeTests(unittest.TestCase):
     def setUp(self):
         size = 64

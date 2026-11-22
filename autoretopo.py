@@ -32,8 +32,8 @@ from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 from .triadq import tasks
-from .triadq import bakescore, cases, checks, detail, hardsurf, issues, parts, patch, patterns, redo, repair, special, views
-from .triadq.chords import ChordReducer, PictureJudge
+from .triadq import bakescore, cases, checks, detail, hardsurf, issues, loopscore, parts, patch, patterns, redo, repair, special, views
+from .triadq.chords import ChordReducer, PictureJudge, kept_turns
 from .triadq.budget import Level, allocate, allocate_to_faces, best_levels, hottest, next_ask, run_steps, vertex_heat, vertex_heat_steps
 from .triadq.fit import fit_vertices, vertex_parts
 from .triadq.flatquad import FlatQuadOptions, _close_pieces, _face_frames, flat_quad_remesh, flatten_regions, pair_and_close
@@ -1671,7 +1671,18 @@ class AutoJob:
         reducer.freeze(np.flatnonzero(np.isin(owner, rebuilt)).tolist(), renamed=True)
         if not reducer.turn_poles():
             return mesh
-        return MeshData(mesh.vertices, [tuple(face) for face in reducer.faces], list(reducer.materials))
+
+        def check(faces):  # the Issue Finder's serious kinds on the whole result, copies included
+            full, back = self._with_copies(MeshData(mesh.vertices, faces, mesh.face_materials), owner)
+            found = checks.defects(full.vertices, full.faces, self.co, self.faces)
+            return found.inward | found.folded_over | found.crossing, full.faces if not self.twins else [back[list(f)] for f in full.faces]
+
+        def quality(faces):  # the Loop Quality the user sees
+            full, _back = self._with_copies(MeshData(mesh.vertices, faces, mesh.face_materials), owner)
+            return loopscore.loop_quality(full.vertices, full.faces)["quality"]
+
+        kept = kept_turns(mesh.faces, reducer.faces, check, quality)
+        return mesh if kept is None else MeshData(mesh.vertices, kept, list(mesh.face_materials))
 
     def _score(self, points, faces) -> None:
         try:

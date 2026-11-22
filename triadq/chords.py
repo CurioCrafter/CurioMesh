@@ -247,6 +247,56 @@ def _aspect(quad) -> float:
     return max(sides) / max(min(sides), 1e-30)
 
 
+def turn_groups(old, new) -> list[list[int]]:
+    """The faces spinning edges changed, in groups that share an edge before or after: each group covers the same area
+    as before, so putting one group's old faces back leaves a whole mesh."""
+    changed = [k for k in range(len(old)) if tuple(old[k]) != tuple(new[k])]
+    parent = {k: k for k in changed}
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    by_edge: dict[tuple[int, int], int] = {}
+    for k in changed:
+        for face in (tuple(old[k]), tuple(new[k])):
+            for a, b in zip(face, face[1:] + face[:1]):
+                parent[root(by_edge.setdefault((min(a, b), max(a, b)), k))] = root(k)
+    groups: dict[int, list[int]] = {}
+    for k in changed:
+        groups.setdefault(root(k), []).append(k)
+    return list(groups.values())
+
+
+def kept_turns(old, new, check, quality):
+    """The spun faces `new` judged as a whole against `old` (same faces, edges spun): groups of turns touching a face
+    that is bad now and was not before go back until there are no more bad faces than before; then all of it goes
+    back if Loop Quality fell. `check(faces)` -> (bad mask per face of the result, corners per face in these vertex
+    numbers); the result may have more faces than `faces` (copies), always in the same order. `quality(faces)` -> the
+    Loop Quality the user sees. Returns the kept faces, or None when no turn is kept."""
+    old = [tuple(f) for f in old]
+    faces = [tuple(f) for f in new]
+    was = check(old)[0]
+    groups = turn_groups(old, faces)
+    while groups:
+        bad, corners = check(faces)
+        if bad.sum() <= was.sum():
+            break
+        marked = {int(v) for i in np.flatnonzero(bad & ~was).tolist() for v in corners[i]}
+        hit = [any(v in marked for k in g for v in faces[k]) for g in groups]
+        if not any(hit):  # worse, and not where any turn is: keep none
+            return None
+        for group in (g for g, h in zip(groups, hit) if h):
+            for k in group:
+                faces[k] = old[k]
+        groups = [g for g, h in zip(groups, hit) if not h]
+    if not groups or quality(faces) < quality(old):
+        return None
+    return faces
+
+
 class ChordReducer(QuadReducer):
     """`QuadReducer` that also redraws messy patches as grids, spins edges at poles, and prefers collapses that cancel poles."""
 
