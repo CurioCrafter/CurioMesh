@@ -131,6 +131,27 @@ class Trace(unittest.TestCase):
         self.assertEqual(J._no_spurs([0, 1, 2, 3, 1]), [1, 2, 3])
 
 
+class PairCollar(unittest.TestCase):
+    def test_a_strip_with_a_locked_border_pairs_with_no_triangle_left(self):
+        nx, ny = 6, 3
+        rng = np.random.default_rng(1)
+        inside = [0 < x < nx and 0 < y < ny for x in range(nx + 1) for y in range(ny + 1)]
+        co = np.asarray([(x, y, 0.0) for x in range(nx + 1) for y in range(ny + 1)], dtype=float)
+        co[inside, :2] += 0.3 * rng.standard_normal((sum(inside), 2))
+        tris = []
+        for x in range(nx):
+            for y in range(ny):
+                a, b, c, d = x * (ny + 1) + y, (x + 1) * (ny + 1) + y, (x + 1) * (ny + 1) + y + 1, x * (ny + 1) + y + 1
+                tris += [(a, b, c), (a, c, d)]
+        free = np.asarray(inside)
+        out, quads, left = J._pair_collar(co, tris, free, None)
+        self.assertEqual(len(left), 0)
+        self.assertEqual(len(quads), len(tris) // 2)
+        self.assertTrue(np.array_equal(out[~free], co[~free]))  # the border stays to the last digit
+        from triadq.topology import quads_locally_valid
+        self.assertTrue(quads_locally_valid(out, np.asarray(quads)).all())
+
+
 class StepBand(unittest.TestCase):
     def test_units_go_where_the_border_is_dense(self):
         from triadq.headlayout import step_units, _spread

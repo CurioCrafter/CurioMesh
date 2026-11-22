@@ -383,6 +383,199 @@ def _no_spurs(loop: list[int]) -> list[int]:
     return out
 
 
+# --------------------------------------------------------------------------- the collar's triangles, made to pair
+
+
+def _half_edges(tris):
+    """{(u, v): (triangle, its third corner)} for every side as the triangle runs it."""
+    return {(t[k], t[(k + 1) % 3]): (i, t[(k + 2) % 3]) for i, t in enumerate(tris) for k in range(3)}
+
+
+def _inner_pairs(tris):
+    """(triangle i, triangle j, quad (third of i, x, third of j, y)) per inner side x-y the two run opposite ways, in
+    sorted order; the quad's corners run as the engine's pairing builds them."""
+    half = _half_edges(tris)
+    out = []
+    for (x, y), (i, oi) in sorted(half.items()):
+        if x < y and (y, x) in half:
+            j, oj = half[(y, x)]
+            if i != j and oi != oj:
+                out.append((i, j, (oi, x, oj, y)))
+    return out
+
+
+def _angle(co, at, p, q):
+    """Angle at `at` between the sides to `p` and `q` (arrays of point ids), in radians."""
+    u, w = co[p] - co[at], co[q] - co[at]
+    c = (u * w).sum(-1) / np.maximum(np.linalg.norm(u, axis=-1) * np.linalg.norm(w, axis=-1), 1e-300)
+    return np.arccos(np.clip(c, -1.0, 1.0))
+
+
+def _fold_deg(co, quads):
+    """How far the two triangles of each pair quad (third of i, x, third of j, y) fold against each other, degrees."""
+    q = co[quads]
+    n1 = np.cross(q[:, 1] - q[:, 0], q[:, 3] - q[:, 0])
+    n2 = np.cross(q[:, 3] - q[:, 2], q[:, 1] - q[:, 2])
+    c = (n1 * n2).sum(1) / np.maximum(np.linalg.norm(n1, axis=1) * np.linalg.norm(n2, axis=1), 1e-300)
+    return np.degrees(np.arccos(np.clip(c, -1.0, 1.0)))
+
+
+def _valid_pairs(co, tris) -> int:
+    from .topology import quads_locally_valid
+
+    quads = np.asarray([p[2] for p in _inner_pairs(tris)], dtype=np.int64).reshape(-1, 4)
+    return int(quads_locally_valid(co, quads).sum()) if len(quads) else 0
+
+
+def _turn_edges(co, tris) -> int:
+    """Edge turns towards Delaunay (Lawson 1977), in place: an inner side turns when the two angles facing it sum to
+    more than 180 degrees, the new side is not there yet, both new triangles face the way the old pair did and the old
+    pair folds less than the warp a quad may have. Sweeps in sorted order until one turns nothing. A collar's border
+    sides have one triangle, so they never turn."""
+    from .topology import MAX_QUAD_WARP_DEGREES
+
+    limit = math.cos(math.radians(MAX_QUAD_WARP_DEGREES))
+    turned, seen = 0, set()
+    while True:
+        state = tuple(sorted(tuple(sorted(t)) for t in tris))
+        if state in seen:  # back to an earlier set of triangles: turning further would go round for ever
+            return turned
+        seen.add(state)
+        half = _half_edges(tris)
+        used, did = set(), 0
+        for (a, b), (i, c) in sorted(half.items()):
+            if a > b or (b, a) not in half:
+                continue
+            j, d = half[(b, a)]
+            if i in used or j in used or c == d or (c, d) in half or (d, c) in half:
+                continue
+            if float(_angle(co, c, a, b) + _angle(co, d, a, b)) <= math.pi + 1e-9:
+                continue
+            o1, o2 = np.cross(co[b] - co[a], co[c] - co[a]), np.cross(co[a] - co[b], co[d] - co[b])
+            if float(o1 @ o2) < limit * float(np.linalg.norm(o1) * np.linalg.norm(o2)):
+                continue  # across a crease: kept
+            old = o1 + o2
+            n1, n2 = np.cross(co[d] - co[a], co[c] - co[a]), np.cross(co[b] - co[d], co[c] - co[d])
+            if float(n1 @ old) <= 0.0 or float(n2 @ old) <= 0.0:
+                continue
+            tris[i], tris[j] = [a, d, c], [d, b, c]
+            used |= {i, j}
+            did += 1
+        turned += did
+        if not did:
+            return turned
+
+
+def _smoothed(co, faces, free, project):
+    """Each free point half-way toward the middle of its neighbours along the faces' sides, sideways only (its normal
+    part taken out), then put back on the original by `project` (tangential smoothing, Botsch and Kobbelt 2004)."""
+    co = np.asarray(co, dtype=np.float64)
+    a = np.concatenate([np.asarray(f) for f in faces])
+    b = np.concatenate([np.roll(np.asarray(f), -1) for f in faces])
+    total, count, normal = np.zeros_like(co), np.zeros(len(co)), np.zeros_like(co)
+    for u, v in ((a, b), (b, a)):
+        np.add.at(total, u, co[v])
+        np.add.at(count, u, 1.0)
+    for f in faces:
+        p = co[list(f)]
+        normal[list(f)] += np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0)
+    move = free & (count > 0)
+    step = total[move] / count[move, None] - co[move]
+    n = normal[move] / np.maximum(np.linalg.norm(normal[move], axis=1, keepdims=True), 1e-300)
+    out = co.copy()
+    out[move] = co[move] + 0.5 * (step - n * (step * n).sum(axis=1, keepdims=True))
+    if project is not None and move.any():
+        out[move] = project(out[move])
+    return out
+
+
+def _pairable(points, tris, free, project):
+    """(points, triangles) of the collar's triangles turned and evened so that more neighbouring pairs make a good quad:
+    edge turns, then a smoothing step, round after round while the count of pairs that pass `quads_locally_valid` rises;
+    the best round is kept. Only free points move."""
+    co = np.asarray(points, dtype=np.float64).copy()
+    tris = [list(t) for t in tris]
+    best = (_valid_pairs(co, tris), co, [t[:] for t in tris])
+    while True:
+        _turn_edges(co, tris)
+        co = _smoothed(co, tris, free, project)
+        n = _valid_pairs(co, tris)
+        if n <= best[0]:
+            return best[1], best[2]
+        best = (n, co.copy(), [t[:] for t in tris])
+
+
+ROUND_CORNER = 170.0  # degrees: a pair quad's corner this straight counts as roundable when its point may move
+
+
+def _pair_collar(points, tris, free, project):
+    """(points, quads, triangles left) of the collar's triangles paired into quads. A maximum matching over the pairs that
+    make a valid quad (Edmonds' blossoms, as the add-on's pairing), then grown over the "roundable" pairs (folded under
+    the quad warp limit, every corner of `ROUND_CORNER` degrees or more on a free point); the free points are evened on
+    the mixed mesh while more quads pass, and every quad that still fails `quads_locally_valid` goes back to its two
+    triangles. Nothing here loosens that check."""
+    from .engine import _augment_matching, _min_scaled_jacobians
+    from .topology import MAX_QUAD_WARP_DEGREES, quads_locally_valid
+
+    co, tris = _pairable(points, tris, free, project)
+    pairs = _inner_pairs(tris)
+    if not pairs:
+        return co, [], [tuple(t) for t in tris]
+    quads = np.asarray([p[2] for p in pairs], dtype=np.int64)
+    valid = quads_locally_valid(co, quads)
+    corners = np.degrees(np.stack([
+        _angle(co, quads[:, 0], quads[:, 1], quads[:, 3]),
+        _angle(co, quads[:, 1], quads[:, 0], quads[:, 3]) + _angle(co, quads[:, 1], quads[:, 2], quads[:, 3]),
+        _angle(co, quads[:, 2], quads[:, 1], quads[:, 3]),
+        _angle(co, quads[:, 3], quads[:, 0], quads[:, 1]) + _angle(co, quads[:, 3], quads[:, 2], quads[:, 1]),
+    ], axis=1))
+    roundable = ~valid & (_fold_deg(co, quads) < MAX_QUAD_WARP_DEGREES) & ((corners < ROUND_CORNER) | free[quads]).all(axis=1)
+    score = _min_scaled_jacobians(co[quads])
+
+    def allowed(mask):
+        out: dict[int, list] = {}
+        for k in np.flatnonzero(mask).tolist():
+            i, j, q = pairs[k]
+            out.setdefault(i, []).append((float(score[k]), j, q))
+            out.setdefault(j, []).append((float(score[k]), i, q))
+        for v in out.values():
+            v.sort(key=lambda s: -s[0])
+        return out
+
+    order = list(range(len(tris)))
+    mate: dict[int, int] = {}
+    first = allowed(valid)
+    for i in order:  # the best-shaped valid partner first, then a maximum matching, then over the roundable pairs too
+        if i not in mate:
+            other = next((o for _s, o, _q in first.get(i, ()) if o not in mate), None)
+            if other is not None:
+                mate[i], mate[other] = other, i
+    _augment_matching(mate, first, order)
+    _augment_matching(mate, allowed(valid | roundable), order)
+    quad_of = {(min(i, j), max(i, j)): q for i, j, q in pairs}
+    made = [(min(i, j), max(i, j)) for i, j in mate.items() if i < j]
+
+    def mixed():
+        return [quad_of[m] for m in made] + [tuple(tris[i]) for i in order if i not in mate]
+
+    def passing(c):
+        return int(quads_locally_valid(c, np.asarray([quad_of[m] for m in made], dtype=np.int64).reshape(-1, 4)).sum()) if made else 0
+
+    best = passing(co)
+    while made:  # round the straight corners: even the free points on the mixed mesh while more quads pass
+        moved = _smoothed(co, mixed(), free, project)
+        n = passing(moved)
+        if n <= best:
+            break
+        co, best = moved, n
+    ok = quads_locally_valid(co, np.asarray([quad_of[m] for m in made], dtype=np.int64).reshape(-1, 4)) if made else np.zeros(0, bool)
+    for m, good in zip(made, ok.tolist()):
+        if not good:  # still fails today's rule: back to its two triangles
+            del mate[m[0]], mate[m[1]]
+    made = [m for m, good in zip(made, ok.tolist()) if good]
+    return co, [quad_of[m] for m in made], [tuple(tris[i]) for i in order if i not in mate]
+
+
 def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend: int = 1) -> Joined:
     """The result with the patch put in, the faces round it built again from your original up to the patch's border.
 
@@ -553,16 +746,22 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     lco, flat = run.level(max(2 * collar, int(locked.sum())))  # about the collar's own faces again, as triangles
     lco = np.asarray(lco, dtype=np.float64).reshape(-1, 3)
     ltris = [tuple(t) for t in np.asarray(flat).reshape(-1, 3).tolist()]
+    border = {p.tobytes() for p in patch_co[[v for lp in ploops for v in lp]]} | {p.tobytes() for p in co[[v for lp in hloops for v in lp]]}
+
+    # the collar's triangles turned and evened so that most pair into good quads, then paired (border points stay)
+    free = np.asarray([p.tobytes() not in border for p in lco], dtype=bool)
+    free[[v for e, users in _edge_table(ltris).items() if len(users) == 1 for v in e]] = False
+    lco, lquads, ltris = _pair_collar(lco, ltris, free, project)
+    lfaces = list(lquads) + list(ltris)
 
     # pair with the patch and one ring of kept faces round the cut as fixed neighbours; nothing passes through them
     on_cut = {v for lp in hloops for v in lp}
     hold = np.asarray([not take[i] and any(v in on_cut for v in f) for i, f in enumerate(faces)], dtype=bool)
     hold_ids = np.flatnonzero(hold).tolist()
     piece_co = np.vstack((lco, patch_co, co))
-    piece = ltris + [tuple(len(lco) + v for v in f) for f in patch_faces] + [tuple(len(lco) + n_p + v for v in faces[i]) for i in hold_ids]
-    border = {p.tobytes() for p in patch_co[[v for lp in ploops for v in lp]]} | {p.tobytes() for p in co[[v for lp in hloops for v in lp]]}
+    piece = lfaces + [tuple(len(lco) + v for v in f) for f in patch_faces] + [tuple(len(lco) + n_p + v for v in faces[i]) for i in hold_ids]
     piece_co, piece = weld(piece_co, piece, only=np.asarray([p.tobytes() in border for p in piece_co]))
-    fixed = frozenset(frozenset(f) for f in piece[len(ltris) :])
+    fixed = frozenset(frozenset(f) for f in piece[len(lfaces) :])
     paired, _report = pair_and_close(MeshData(np.asarray(piece_co), piece, ["0"] * len(piece)), seed_count=2, force_quads=True,
                                      keep_quads=True, join_triangles=True, blocked=fixed)
     p_co = np.asarray(paired.vertices, dtype=np.float64)

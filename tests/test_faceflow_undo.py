@@ -76,7 +76,8 @@ class MarksAndUndo(unittest.TestCase):
     @unittest.expectedFailure  # the join's greedy steps (reducer, pairing, pole turning) and its guards flip on tiny moves
     def test_a_tiny_mark_move_builds_the_same(self):
         # a 1e-6 move of a Rings Round mark gives 24 or 32 ring sides and 437 to 566 faces: the sides are chosen the same
-        # (24), but the first join passes or fails its guards by one quad and the retry takes the cut's 32
+        # (24), but the first join passes or fails its guards by one quad and the retry takes the cut's 32. With the
+        # collar paired first (plan v9 steps 1 and 2) all three moves keep 24 sides, but give 461, 429 and 445 faces
         base, trial = sphere_base(), R.RingsRound()
         corners = np.argsort(-base.co[:, 2])
         points = trial.on_source(base, dict(trial.defaults, centre=int(corners[0]), reach=int(corners[40])))
