@@ -94,6 +94,14 @@ class AutoMarks(unittest.TestCase):
         cand.numbers["per100"] = ("poles 33.0 -> 43.2 per 100", -1)
         self.assertEqual(A.verdict(None, p), "worse")
 
+    def test_again_asks_for_the_size_the_loop_tried(self):
+        from types import SimpleNamespace
+
+        prep = SimpleNamespace(wanted=60, collar=20, locked=60, triangles=1000)  # more locked points than twice the collar
+        tried = dict(R._sizes(prep))
+        for factor in (1.0, 1.1, 1.3):
+            self.assertEqual(next(R._sizes(prep, factor)), (factor, tried[factor]))
+
 
 if __name__ == "__main__":
     unittest.main()

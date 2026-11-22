@@ -270,7 +270,7 @@ def _sizes(prep, first: float = 0.0):
     ends by itself: below at the collar's locked point count, above at the cut's own triangle count."""
     seen = set()
     if first > 0.0:
-        n = max(int(round(prep.wanted * first)), prep.locked)
+        n = prep.wanted if first == 1.0 else int(round(2 * prep.collar * first))  # the loop's own mapping, so Again rebuilds the kept join
         seen.add(n)
         yield first, n
     if prep.wanted not in seen:
