@@ -31,14 +31,18 @@ class _Recipe(tidytools._Tool):
         return "WHOLE"  # a recipe finds its own region from the marks
 
     def _pick(self, context) -> dict:
-        """Your original mesh as triangles: the new quads are laid on it (kept with the source's other lookups)."""
-        co, faces = tidylive._source()
-        if co is None:
-            return {}
-        kept = tidylive._source_kept(co)
-        if "tris" not in kept:
-            kept["tris"] = FS.triangles_of(faces)
-        return {"source": (co, kept["tris"])}
+        return source_pick()
+
+
+def source_pick() -> dict:
+    """Your original mesh as triangles: the new quads are laid on it (kept with the source's other lookups)."""
+    co, faces = tidylive._source()
+    if co is None:
+        return {}
+    kept = tidylive._source_kept(co)
+    if "tris" not in kept:
+        kept["tris"] = FS.triangles_of(faces)
+    return {"source": (co, kept["tris"])}
 
 
 def _mark(name: str, words: str):

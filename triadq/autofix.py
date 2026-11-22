@@ -97,7 +97,8 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
         return "worse"
     if a.loops is not None and b.loops is not None and a.loops < b.loops - MIN_GAIN:
         return "worse"
-    if a.poles is not None and b.poles is not None and a.poles > b.poles:
+    per100 = proposal.cand.numbers.get("per100")  # a recipe adds faces on purpose: its poles count per 100 corners
+    if (per100[1] < 0) if per100 is not None else (a.poles is not None and b.poles is not None and a.poles > b.poles):
         return "worse"
     if not _fits(proposal, budget):
         return "look"
@@ -197,6 +198,7 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
     not better is skipped and the mesh stays as it was before it."""
     cur, origin, changed = base, np.arange(len(base.faces)), False
     fixed, left, last = [], [], None
+    facing = np.zeros((len(base.faces), 3))  # per face of `cur`: the way a kept step's new faces should face (zeros: the parent's)
     for k, sp in enumerate(spots):
         here = np.isin(origin, np.asarray(sp.faces, dtype=np.int64))
         scope = here & cur.scope
@@ -234,10 +236,14 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
             left.append((sp, why))
             continue
         changed |= cand.faces is not None
+        given = np.asarray(cand.facing, dtype=np.float64) if cand.facing is not None and len(cand.facing) == len(faces) else np.zeros((len(faces), 3))
+        facing = np.where(given.any(axis=1, keepdims=True), given, np.where((parent >= 0)[:, None], facing[np.clip(parent, 0, max(len(facing) - 1, 0))], 0.0))
         cur, origin, last = T.rebase(cur, T.Candidate(co, faces=None if cand.faces is None else list(faces), parent=parent)), new_origin, cand
         fixed.append(sp)
         yield (k + 1) / len(spots)
     out = T.Candidate(cur.co.copy(), faces=list(cur.faces) if changed else None, parent=origin.copy() if changed else None, exact=not rough)
+    if changed and facing.any():  # judged as the button judges them: a recipe's new quads by your original under them
+        out.facing = facing
     if last is not None:
         out.note, out.lines = last.note, last.lines if not changed else None
         out.uv, out.uv_cand = last.uv, last.uv_cand
@@ -441,8 +447,11 @@ PASSES = (  # AUTO_FIX.md 3.2: (group switch, module, class, kinds or None for a
     ("uv", "uvtrial", "SeamFit", None),  # main-only: uv
     ("uv", "uvtrial", "BakeSpots", None),  # main-only: uv
     ("leftovers", "tidytools", "PreviewTidy", ("slivers",)),
+    ("marks", "recipes", "FaceLayout", None),  # after the other tools (plan v10 W4): only where you kept the marks
+    ("marks", "recipes", "RingStack", None),
+    ("marks", "recipes", "RingsRound", None),
 )
-GROUPS = ("leftovers", "seam", "poles", "patches", "hard", "rows", "shape")
+GROUPS = ("leftovers", "seam", "poles", "patches", "hard", "rows", "shape", "marks")
 GROUPS = GROUPS + ("uv",)  # main-only: uv
 
 
@@ -501,7 +510,7 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
         kept, gain, carried = carried, carried, False
         first_before = None
         for i, (cls, kinds) in enumerate(plan):
-            if first and i < start:
+            if (first and i < start) or (rnd > 1 and getattr(cls, "once", False)):
                 continue
             why = stopped() if stopped is not None else ""
             if why:
@@ -515,7 +524,8 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
                 continue
             found = True
             s = dict(settings.get(cls.__name__, {}))
-            p = yield from _relay(propose(trial, base, s, spots, look, budget), rnd, i, trial, len(spots))
+            lk, bd = look.of(trial, budget) if hasattr(look, "of") else (look, budget)  # a recipe's look is judged after baking, as its button does
+            p = yield from _relay(propose(trial, base, s, spots, lk, bd), rnd, i, trial, len(spots))
             yield Event("left" if p.reason else "kept", rnd, i, trial, p, len(spots), 1.0, p.words)
             first_before = first_before or p.before
             if not p.reason:

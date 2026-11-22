@@ -493,6 +493,12 @@ def measure(base: Base, cand: Candidate, stages=("poles", "move", "look"), look=
         yield
     if "faces" in stages:
         cand.numbers["faces"] = (len(base.faces), len(faces))
+    if "per100" in stages and cand.faces is not None and "per100" not in cand.numbers:  # a recipe's run sets it; Auto Fix's spot path does not
+        from .recipes import per100
+
+        b, a = per100(base.co, base.faces), per100(co_after, faces)
+        cand.numbers["per100"] = (f"poles {b:.1f} -> {a:.1f} per 100", 1 if a < b - 0.05 else -1 if a > b + 0.05 else 0)
+        yield
     if "move" in stages and cand.moved is not None:
         cand.numbers["move"] = float(cand.moved.max()) if len(cand.moved) else 0.0
     if "tidy" in stages:

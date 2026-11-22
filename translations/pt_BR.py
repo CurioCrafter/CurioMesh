@@ -2284,4 +2284,9 @@ MESSAGES = {
     "Step 2 of 5: searching. You can keep using Blender, or press Stop": "Passo 2 de 5: pesquisando. Você pode continuar usando o Blender, ou pressionar Parar",
     "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "Passo 3 de 5: o Auto Fix está arrumando o resultado. Parar mantém o que ele já corrigiu",
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "O Auto Fix não achou nada que valesse a pena manter: nenhuma correção melhorou os quadrados, então o resultado ficou como estava.",
+    "Kept Marks": "Marcas Guardadas",
+    "Kept marks": "Marcas guardadas",
+    "Places Face Layout, Ring Stack and Rings Round again on the new result where you kept their marks with Apply": "Coloca de novo o Layout do Rosto, a Pilha de Anéis e os Anéis em Volta no novo resultado onde você guardou as marcas com Aplicar",
+    "The marks and settings each recipe (Face Layout, Ring Stack, Rings Round) was last kept with, so Auto Fix places it again on a new result": "As marcas e os ajustes com que cada receita (Layout do Rosto, Pilha de Anéis, Anéis em Volta) foi guardada por último, para o Auto Fix colocá-la de novo em um novo resultado",
+    "places Face Layout and the rings again where you kept their marks": "coloca de novo o layout do rosto e os anéis onde você guardou as marcas",
 }

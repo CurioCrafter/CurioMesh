@@ -35,6 +35,7 @@ GROUP_TEXT = {  # the seven ticks of the popover: (label, what it fixes), AUTO_F
     "hard": ("Hard edges", "wavy edges, edges off the crease, bumpy flat panels"),
     "rows": ("Rows", "wiggly strips, uneven widths, bunched bands"),
     "shape": ("Quad shape", "pinched poles, slanted quads, sizes, lumpy spacing"),
+    "marks": ("Kept marks", "places Face Layout and the rings again where you kept their marks"),
 }
 GROUP_TEXT["uv"] = ("UV seams", "moves edges onto your mesh's UV seams")  # main-only: uv
 GROUP_TIPS = {
@@ -61,6 +62,7 @@ class CURIOMESH_PG_autofix(bpy.types.PropertyGroup):
     hard: bpy.props.BoolProperty(name="Hard edges", description="Straightens wavy hard edges, moves edges back onto the crease and presses bumpy flat panels flat", default=True)
     rows: bpy.props.BoolProperty(name="Rows", description="Straightens wiggly strips, evens uneven strip widths and bunched bands", default=True)
     shape: bpy.props.BoolProperty(name="Quad shape", description="Opens up pinched poles and evens slanted quads, sizes and lumpy spacing", default=True)
+    marks: bpy.props.BoolProperty(name="Kept marks", description="Places Face Layout, Ring Stack and Rings Round again on the new result where you kept their marks with Apply", default=True)
     uv: bpy.props.BoolProperty(name="UV seams", description="Moves edges onto the UV seams of your mesh where the look allows", default=True)  # main-only: uv
     seen: bpy.props.BoolProperty(name="Seen", description="The first-time note under the Auto Fix result was read", default=False, options={"HIDDEN"})
     open: bpy.props.BoolProperty(name="Details", description="Show what each fix did", default=False)
@@ -73,13 +75,21 @@ class _Look:
     """The camera check for Auto Fix. A new `_looker` per pass (its newest-pictures cache is keyed by array identity),
     and it holds on to the arrays it was last asked about, so an identity can never be reused under it."""
 
-    def __init__(self, src_co, src_faces):
-        self.src = (src_co, src_faces)
+    def __init__(self, src_co, src_faces, baked: bool = False, cap=None, detail: float = 0.0):
+        self.src, self.baked, self.cap, self.detail = (src_co, src_faces), baked, cap, detail
         self.fresh()
 
     def fresh(self):
-        self.inner = tidylive._looker(*self.src)
+        self.inner = tidylive._looker(*self.src, self.baked)
         self.keep = None
+
+    def of(self, trial, budget):
+        """(look, budget) for one pass. A tool judged after baking (the recipes) gets a baked camera check and its
+        button's budget: Most Detail Loss from the result as the pass finds it (off: Auto's own polish test)."""
+        if not getattr(trial, "baked_look", False):
+            return self, budget
+        cap, detail = self.cap, self.detail
+        return _Look(*self.src, baked=True), ((lambda before: before + cap) if cap is not None else (lambda before: max(1.1 * detail, before)))
 
     def __call__(self, co, faces):
         self.keep = (co, faces)
@@ -91,6 +101,18 @@ class _Look:
 
 
 # --------------------------------------------------------------------------- the job
+
+
+def _kept_marks(scene) -> dict:
+    """{recipe name: the settings Apply kept it with}, for the recipes whose marks Auto Fix places again."""
+    import json
+
+    ts = history.settings(scene)
+    try:
+        kept = json.loads(getattr(ts, "recipe_marks", "") or "{}") if ts is not None else {}
+    except ValueError:
+        return {}
+    return kept if isinstance(kept, dict) else {}
 
 
 def _g():
@@ -146,6 +168,11 @@ class AutoFixJob:
 
             self.plane = tidytools._mirror_plane(bpy.context)
         pick = dict(self.plane, angle=self.scene.curiomesh_guided.hs_angle)  # Hard Edges: the angle in use now
+        kept = _kept_marks(self.scene)
+        if kept and src_co is not None:  # the recipes whose marks were kept: they place themselves again (`Recipe.spots`)
+            from . import faceflow
+
+            pick.update(recipes=kept, source=faceflow.source_pick()["source"])
         return T.make_base(co, faces, scope=np.ones(len(faces), dtype=bool), project=project, mirror=(mirror[0], mirror[1]) if mirror else None, pick=pick, facing=facing, labels=tidylive._labels(res, co), kinds=tidylive._kinds(res))
 
     def stopped(self) -> str:
@@ -162,7 +189,7 @@ class AutoFixJob:
         src_co, src_faces = tidylive._source()
         budget = None
         if src_co is not None:
-            self.look = _Look(src_co, src_faces)
+            self.look = _Look(src_co, src_faces, cap=self.gs_cap, detail=self.detail)
             self.status = "measuring the look"
             before = yield from self._pump(self.look(np.asarray(res["co"], dtype=np.float64), res["faces"]))
             budget = (before + self.gs_cap) if self.gs_cap is not None else max(1.1 * self.detail, before)

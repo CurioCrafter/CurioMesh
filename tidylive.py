@@ -1593,6 +1593,10 @@ def _remember(context, idname: str, name: str, numbers: str, settings: dict) -> 
         return
     ts.last_tool, ts.last_name, ts.last_numbers = idname, name, numbers
     ts.last_settings = json.dumps({k: v for k, v in settings.items() if isinstance(v, (int, float, bool, str)) and k != "row"})  # Again opens a report on its list
+    if settings.get("marks"):  # a recipe: Auto Fix places it again on the next result (`Recipe.spots`)
+        kept = json.loads(getattr(ts, "recipe_marks", "") or "{}")
+        kept[name] = json.loads(ts.last_settings)
+        ts.recipe_marks = json.dumps(kept)
 
 
 def register() -> None:

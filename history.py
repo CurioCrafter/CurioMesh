@@ -432,6 +432,7 @@ class CURIOMESH_PG_tools(bpy.types.PropertyGroup):
     last_name: bpy.props.StringProperty(name="Last Tool Name", description="The name of the last tool you kept", default="")
     last_numbers: bpy.props.StringProperty(name="Last Numbers", description="What the last tool you kept changed", default="")
     last_settings: bpy.props.StringProperty(name="Last Settings", description="The settings the last tool was kept with", default="")
+    recipe_marks: bpy.props.StringProperty(name="Kept Marks", description="The marks and settings each recipe (Face Layout, Ring Stack, Rings Round) was last kept with, so Auto Fix places it again on a new result", default="")
 
 
 CLASSES = (CURIOMESH_PG_tools, CURIOMESH_OT_history_jump)

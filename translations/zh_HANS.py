@@ -2284,4 +2284,9 @@ MESSAGES = {
     "Step 2 of 5: searching. You can keep using Blender, or press Stop": "第 2 步，共 5 步：正在搜索。你可以继续使用 Blender，或点击停止",
     "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "第 3 步，共 5 步：Auto Fix 正在整理结果。停止会保留已修好的部分",
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix 没有找到值得保留的修复：没有任何修复让四边形变好，所以结果保持原样。",
+    "Kept Marks": "保留的标记",
+    "Kept marks": "保留的标记",
+    "Places Face Layout, Ring Stack and Rings Round again on the new result where you kept their marks with Apply": "在你用应用保留标记的位置，把面部布局、环叠和环绕重新放到新结果上",
+    "The marks and settings each recipe (Face Layout, Ring Stack, Rings Round) was last kept with, so Auto Fix places it again on a new result": "每个配方（面部布局、环叠、环绕）上次保留时的标记和设置，供 Auto Fix 在新结果上重新放置",
+    "places Face Layout and the rings again where you kept their marks": "在你保留标记的位置重新放置面部布局和环",
 }

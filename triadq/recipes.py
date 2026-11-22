@@ -406,7 +406,11 @@ class Recipe(T.Trial):
     handles: tuple = ()
     blendable = False
     changes_faces = True
-    auto = False  # placing a recipe needs your marks: no defect to find by itself (yet)
+    auto = True  # Auto Fix places it again where your marks were kept (`spots`); with no marks kept it finds nothing
+    once = True  # Auto Fix's first round only: placed again on its own result it would only rebuild like with like
+    kinds = (("marks", "part from your kept marks", "parts from your kept marks"),)
+    own = "per100"  # poles per 100 corners, the card's number: a recipe adds faces on purpose
+    least = 0.05  # the card's own step for poles per 100 (`per100`'s sign)
     moves_picks = True  # a placed mark can be dragged to a new spot; moving one keeps the others
     guards_look = True  # Most Detail Loss decides, judged after baking
     baked_look = True
@@ -451,7 +455,7 @@ class Recipe(T.Trial):
     def _key(self, base: T.Base, settings: dict) -> str:
         """What a run's join choice belongs to: the marks on your original and every setting but the choice itself."""
         marks = {k: [float(x) for x in p] for k, p in self.on_source(base, settings).items()}
-        rest = {k: v for k, v in settings.items() if k not in self.picks and k not in ("marks", "join_blend", "join_size")}
+        rest = {k: v for k, v in settings.items() if k not in self.picks and k not in ("marks", "join_blend", "join_size", "source")}
         return json.dumps([marks, rest, len(base.faces)], sort_keys=True, default=str)
 
     def kept_settings(self, base: T.Base, settings: dict) -> dict:
@@ -463,6 +467,22 @@ class Recipe(T.Trial):
         if chosen is not None and chosen[0] == self._key(base, settings):
             out["join_blend"], out["join_size"] = chosen[1]
         return out
+
+    def spots(self, base: T.Base):
+        """One spot when this recipe's marks were kept (`base.pick["recipes"]`: {name: kept settings}, from Apply), else
+        none. The spot is the whole result (the recipe finds its own region from the marks) and its pick is the kept
+        settings plus your original, so Auto Fix runs the same `run` the button runs, Again's kept join first."""
+        kept = dict((base.pick.get("recipes") or {}).get(self.name) or {})
+        src = base.pick.get("source")
+        given = self._given(kept)
+        if src is None or not len(base.faces) or any(k not in given for k in self.picks):
+            return []
+        yield 1.0
+        at = np.mean([np.asarray(given[k], dtype=np.float64).reshape(3) for k in self.picks], axis=0)
+        return [T.Spot("marks", np.arange(len(base.faces)), at, per100(base.co, base.faces), dict(kept, source=src))]
+
+    def own_number(self, base: T.Base, co, faces, spot) -> float:
+        return per100(co, [faces[i] for i in np.asarray(spot.faces, dtype=np.int64).tolist()])
 
     def pick_at(self, base: T.Base, settings: dict, kind: str, face: int, point) -> int:
         corners = list(base.faces[face])
