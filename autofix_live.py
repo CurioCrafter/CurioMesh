@@ -401,12 +401,14 @@ def lines(rep: dict) -> list:
 def head_words(rep: dict) -> str:
     kept = [e for e in rep["passes"] if e["kept"]]
     if not kept:
-        return rep["words"] or autofix.NOTHING
+        return rep["words"] or (autofix.NOTHING_KEPT if rep["passes"] else autofix.NOTHING)
     spots = sum(len(e["proposal"].fixed) for e in kept)
     first, last = kept[0]["proposal"].before, kept[-1]["proposal"].after
     parts = [f"Auto Fix: {spots} spot{'s' if spots != 1 else ''} in {len(kept)} fix{'es' if len(kept) != 1 else ''}."]
-    if first.tidy is not None and last.tidy is not None:
-        parts.append(f"Tidiness {first.tidy:.0f} -> {last.tidy:.0f},")
+    for key in ("tidy", "loops", "poles", "bad"):  # only what really got better: never "Tidiness 30 -> 30"
+        before, after = getattr(first, key), getattr(last, key)
+        if before is not None and after is not None and T.number_text(key, (before, after))[1] > 0:
+            parts.append(T.number_text(key, (before, after))[0] + ",")
     if first.look is not None and last.look is not None:
         parts.append(f"look change {last.look - first.look:+.1f}%")
     text = " ".join(parts).rstrip(",")

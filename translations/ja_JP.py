@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "ケージを動かしたり設定を変えたりしたとき、プレビューを自動で作り直します",
     "Rebuild the preview now, even when it is too big for automatic updates": "自動更新には大きすぎる場合でも、今すぐプレビューを作り直します",
     "Rebuild the preview shortly after you change a point or a setting": "ポイントや設定を変えたあと、少ししてからプレビューを作り直します",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "面が内向き、折れ返り、交差している小さな箇所を作り直します。最大 1 分ほど余計にかかります。おすすめです",
     "Recognised: {0}.": "認識: {0}。",
     "Redo": "作り直す",
     "Redo Inside Shapes": "シェイプ内を作り直す",
@@ -2279,4 +2278,10 @@ MESSAGES = {
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新しい四角面の周りの面のリングです。元のメッシュから作り直すので、継ぎ目なく新しい四角面とつながります。高くすると時間がかかることがあります",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "結合が拒否されたとき、拒否される面が減っている間は、リングを 1 つ広げてやり直します",
     "Keep going tried {0} joins and kept the best.": "続けるで {0} 通りの結合を試し、最も良いものを残しました。",
+    "Checking the new result for bad spots...": "新しい結果に悪い箇所がないか確認中...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces": "面が内向き、折れ返り、交差している小さな箇所を作り直します。初期設定ではオフです。最大 1 分ほど余計にかかり、すべてのメッシュで効果があるわけではありません。そのような面が多い結果のときにオンにしてください",
+    "Step 2 of 5: pick what it is for if you like, then press Start": "ステップ 2/5: 必要なら用途を選び、開始を押してください",
+    "Step 2 of 5: searching. You can keep using Blender, or press Stop": "ステップ 2/5: 検索中です。Blender はそのまま使えます。停止も押せます",
+    "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "ステップ 3/5: Auto Fix が結果を整えています。停止すると、直した分は残ります",
+    "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix は残す価値のある修正を見つけませんでした。どの修正も四角形を良くしなかったため、結果は元のままです。",
 }
