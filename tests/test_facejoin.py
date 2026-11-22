@@ -123,6 +123,25 @@ class SphereJoin(unittest.TestCase):
         self.assertTrue(np.array_equal(whole.co, halves.co))
         self.assertEqual(J.finish(prep).faces, halves.faces)  # the reducer run is only read: the same again
 
+    def test_the_crop_joins_as_the_whole_original_does(self):
+        co, faces = quad_sphere(8)
+        sco, sf = quad_sphere(24)
+        stris = np.asarray([(f[0], f[1], f[2]) for f in sf] + [(f[0], f[2], f[3]) for f in sf])
+        project = RF.projector(sco, stris)
+        centre, edge = project(np.array([[0.3, 0.2, 1.0], [0.3, 0.7, 0.8]]))
+        pc, pf, _info = R.rings_round_patch(sco, stris, centre, float(np.linalg.norm(edge - centre)), 0.25, project=project)
+        sizes, crop = [], J._crop
+        J._crop = lambda s, t, lo, hi, seeds: sizes.append(len(crop(s, t, lo, hi, seeds)[1])) or crop(s, t, lo, hi, seeds)
+        try:
+            cropped = J.meet(co, faces, pc, pf, sco, stris, project, 1)
+            J._crop = lambda s, t, lo, hi, seeds: crop(s, t, lo - 1e9, hi + 1e9, seeds)  # the whole original
+            whole = J.meet(co, faces, pc, pf, sco, stris, project, 1)
+        finally:
+            J._crop = crop
+        self.assertLess(sizes[-1], len(stris))  # it really read less
+        self.assertEqual(cropped.faces, whole.faces)
+        self.assertTrue(np.array_equal(cropped.co, whole.co))
+
     def test_empty_inputs_say_why(self):
         co, faces = quad_sphere(2)
         tris = np.asarray([(f[0], f[1], f[2]) for f in faces] + [(f[0], f[2], f[3]) for f in faces])
