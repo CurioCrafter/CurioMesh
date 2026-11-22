@@ -23,6 +23,7 @@ Marks are corner numbers of the result while you click them, and points on your 
 
 from __future__ import annotations
 
+import gc
 import json
 import math
 import threading
@@ -490,6 +491,17 @@ class Recipe(T.Trial):
         first = (int(settings.get("join_blend", -1)), float(settings.get("join_size", 1.0)))  # Again: the kept join first
 
         def work():
+            # the collector, run on this thread over the join's many small lists, holds the interpreter for 100 to
+            # 340 ms at a time and Blender's own thread waits: it is paused while this runs (back as it was after)
+            was = gc.isenabled()
+            gc.disable()
+            try:
+                return _work()
+            finally:
+                if was:
+                    gc.enable()
+
+        def _work():
             try:
                 co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
             except ValueError as exc:

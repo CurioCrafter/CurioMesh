@@ -776,7 +776,7 @@ def _under(co, faces, patch_co, patch_faces, ploops, hloops, take, region, proje
     # one point list: the original, the patch, the result; zip each gap, lock every border point
     n_s, n_p = len(src_co), len(patch_co)
     allco = np.vstack((src_co, patch_co, co))
-    s_normals = np.cross(src_co[[t[1] for t in stris]] - src_co[[t[0] for t in stris]], src_co[[t[2] for t in stris]] - src_co[[t[0] for t in stris]])
+    s_normals = np.cross(src_co[tri_arr[:, 1]] - src_co[tri_arr[:, 0]], src_co[tri_arr[:, 2]] - src_co[tri_arr[:, 0]])
 
     def normal_at(points):
         return s_normals[_nearest(points, s_centres)]
