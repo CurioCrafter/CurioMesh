@@ -54,6 +54,7 @@ class Joined:
     recipe_cut: int = 0  # recipe quads a closing path had to cut (they are collar faces now)
     final: bool = False  # refused for a reason a wider collar cannot change (Keep going stops)
     tried: tuple = ()  # the Blend Widths Keep going tried, first and last
+    unbuilt: tuple = ()  # the wider Blend Widths that would not build when Keep going stopped there, first and last
 
 
 def _centres(co, faces) -> np.ndarray:
@@ -779,6 +780,14 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
         turner.relax(RELAX_PASSES)  # even the collar's quads on the surface; its border corners are locked
         evened = turner.result()
         c_co, c_faces = np.asarray(evened.vertices, dtype=np.float64), [tuple(int(v) for v in f) for f in evened.faces]
+        if project is not None:  # the closing's new corners lie on the flat collar faces, off a curved original: put back
+            # only corners the collar alone uses move: none the patch, the held ring or the kept result has (by position)
+            others = {p_co[v].tobytes() for f, k in zip(p_faces, kinds) if k != 0 for v in f} | border
+            others |= {p.tobytes() for p in co} | {p.tobytes() for p in patch_co}
+            loose = np.asarray([p.tobytes() not in others for p in c_co], dtype=bool)
+            if loose.any():
+                c_co = c_co.copy()
+                c_co[loose] = project(c_co[loose])
     q_co, q_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 1])
     h_co, h_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 2])  # the held ring, as it was
     rest = np.flatnonzero(~take & ~hold)
@@ -787,7 +796,7 @@ def meet(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, blend
     out_faces += [tuple(len(co) + len(h_co) + v for v in f) for f in q_faces]
     out_faces += [tuple(len(co) + len(h_co) + len(q_co) + v for v in f) for f in c_faces]
     n_kept = len(rest) + len(h_faces)
-    shared = {p.tobytes() for p in p_co}
+    shared = {p.tobytes() for p in p_co} | {p.tobytes() for p in c_co}  # c_co: corners put back on the original too
     out_co, out_faces = weld(out_co, out_faces, only=np.asarray([p.tobytes() in shared for p in out_co]))
     out_co, out_faces, _u = _compact(np.asarray(out_co), out_faces)
     is_patch = np.zeros(len(out_faces), dtype=bool)

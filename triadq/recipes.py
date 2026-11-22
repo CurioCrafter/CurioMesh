@@ -265,11 +265,14 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
     With `keep_going` a refused join is tried again one ring of collar wider: past every build failure (it never counts
     as the best), and past a guard refusal while the refused count falls. It stops on a refusal no width can change (the
     cut grew over most of the result, among others) or when a wider collar takes no more faces; then the best guard
-    refusal seen is returned. No number of tries is capped."""
+    refusal seen is returned. Once a join has built, two wider widths in a row that fail to build for the same reason
+    are no gain: it stops there and says so (`Joined.unbuilt`), so Keep going from a wider Blend Width looks further.
+    No number of tries is capped."""
     src_co, src_tris = _source(base)
     blend = first = max(int(blend), 0)
     best = None
     taken_before = -1
+    failed: list = []  # the build failures since the last join that built: (Blend Width, why)
     while True:
         j = facejoin.meet(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, blend)
         cand, refused, why = _guarded(base, j)
@@ -284,6 +287,12 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
             if best is not None and refused >= best[0]:
                 break
             best = (refused, j, blend)
+            failed = []
+        else:
+            failed.append((blend, j.why))
+            if best is not None and len(failed) >= 2 and failed[-1][1] == failed[-2][1]:  # wider only fails the same way
+                best[1].unbuilt = (failed[0][0], blend)
+                break
         taken_before = taken
         blend += 1
     if best is None:
@@ -295,6 +304,10 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
 def _widths(j) -> str:
     """" (Blend Width 1 to 4 tried)." when Keep going tried more than one width, else ""."""
     tried = getattr(j, "tried", ())
+    unbuilt = getattr(j, "unbuilt", ())
+    if len(unbuilt) == 2:
+        return (f" (Blend Width {tried[0]} to {tried[1]} tried; {unbuilt[0]} to {unbuilt[1]} would not build, so Keep going stopped. "
+                f"Set Blend Width to {unbuilt[1] + 1} with Keep going to look further.)")
     return f" (Blend Width {tried[0]} to {tried[1]} tried)." if len(tried) == 2 and tried[1] > tried[0] else ""
 
 
