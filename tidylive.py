@@ -1135,7 +1135,7 @@ def _draw_card(shader, s, region, dial, scale) -> None:
 # --------------------------------------------------------------------------- Apply
 
 
-FACE_ARRAYS = ("mat", "piece", "parts", "new", "locked", "chart")
+FACE_ARRAYS = ("mat", "piece", "parts", "new", "locked", "chart", "recipe")
 
 
 def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool = False, trial=None, obj=None) -> bool:
@@ -1162,6 +1162,9 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
         piece = segments.seg.get("piece")
         if piece is not None and parent is not None and len(piece) == len(out["faces"]):
             segments.seg.update(piece=np.asarray(piece)[parent], batch_key=None, bad_key=None, tris=None, hover=None)
+        region = getattr(cand, "region", None)  # a recipe's own quads: Auto Fix's later passes work round them
+        if region is not None and len(region) == len(new["faces"]):
+            new["recipe"] = np.asarray(region, dtype=bool) | np.asarray(new.get("recipe", np.zeros(len(region), dtype=bool)), dtype=bool)
     organize.cancel()
     gs = getattr(context.scene, "curiomesh_guided", None)
     if gs is not None:

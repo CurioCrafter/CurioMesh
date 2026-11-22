@@ -89,8 +89,8 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
     b, a = proposal.before, proposal.after
     if proposal.cand is None or proposal.cand.refusal or proposal.cand.co is None:
         return "held"
-    if proposal.judged and not proposal.fixed:
-        return "no better"
+    if proposal.judged and not proposal.fixed:  # a tool that says why it refused (the recipes): its own words
+        return next((why for _sp, why in proposal.left if why not in WHY), "no better")
     if a.bad is not None and b.bad is not None and a.bad > b.bad:
         return "bad faces"
     if a.tidy is not None and b.tidy is not None and a.tidy < b.tidy - MIN_GAIN:
@@ -199,6 +199,7 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
     cur, origin, changed = base, np.arange(len(base.faces)), False
     fixed, left, last = [], [], None
     facing = np.zeros((len(base.faces), 3))  # per face of `cur`: the way a kept step's new faces should face (zeros: the parent's)
+    region = np.zeros(len(base.faces), dtype=bool)  # per face of `cur`: a recipe's own quads (`Candidate.region`)
     for k, sp in enumerate(spots):
         here = np.isin(origin, np.asarray(sp.faces, dtype=np.int64))
         scope = here & cur.scope
@@ -210,7 +211,8 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
         refusal = trial.check(work)
         cand = None if refusal else (yield from _run(trial, work, dict(settings, **sp.pick), rough))
         if cand is None or cand.refusal or cand.co is None:
-            left.append((sp, "held"))
+            words = refusal or (cand.refusal if cand is not None else "")
+            left.append((sp, words if getattr(trial, "says_why", False) and words else "held"))
             continue
         faces = cur.faces if cand.faces is None else cand.faces
         parent = np.arange(len(faces)) if cand.faces is None else (np.asarray(cand.parent, dtype=np.int64) if cand.parent is not None else None)
@@ -238,12 +240,16 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
         changed |= cand.faces is not None
         given = np.asarray(cand.facing, dtype=np.float64) if cand.facing is not None and len(cand.facing) == len(faces) else np.zeros((len(faces), 3))
         facing = np.where(given.any(axis=1, keepdims=True), given, np.where((parent >= 0)[:, None], facing[np.clip(parent, 0, max(len(facing) - 1, 0))], 0.0))
+        laid = getattr(cand, "region", None)
+        region = np.asarray(laid, dtype=bool) if laid is not None and len(laid) == len(faces) else (parent >= 0) & region[np.clip(parent, 0, max(len(region) - 1, 0))]
         cur, origin, last = T.rebase(cur, T.Candidate(co, faces=None if cand.faces is None else list(faces), parent=parent)), new_origin, cand
         fixed.append(sp)
         yield (k + 1) / len(spots)
     out = T.Candidate(cur.co.copy(), faces=list(cur.faces) if changed else None, parent=origin.copy() if changed else None, exact=not rough)
     if changed and facing.any():  # judged as the button judges them: a recipe's new quads by your original under them
         out.facing = facing
+    if changed and region.any():
+        out.region = region
     if last is not None:
         out.note, out.lines = last.note, last.lines if not changed else None
         out.uv, out.uv_cand = last.uv, last.uv_cand
@@ -447,11 +453,13 @@ PASSES = (  # AUTO_FIX.md 3.2: (group switch, module, class, kinds or None for a
     ("uv", "uvtrial", "SeamFit", None),  # main-only: uv
     ("uv", "uvtrial", "BakeSpots", None),  # main-only: uv
     ("leftovers", "tidytools", "PreviewTidy", ("slivers",)),
-    ("marks", "recipes", "FaceLayout", None),  # after the other tools (plan v10 W4): only where you kept the marks
+)
+PASSES = (  # first, on the result as the search left it (the button's input): only where you kept the marks
+    ("marks", "recipes", "FaceLayout", None),
     ("marks", "recipes", "RingStack", None),
     ("marks", "recipes", "RingsRound", None),
-)
-GROUPS = ("leftovers", "seam", "poles", "patches", "hard", "rows", "shape", "marks")
+) + PASSES
+GROUPS = ("marks", "leftovers", "seam", "poles", "patches", "hard", "rows", "shape")
 GROUPS = GROUPS + ("uv",)  # main-only: uv
 
 

@@ -407,6 +407,7 @@ class Recipe(T.Trial):
     blendable = False
     changes_faces = True
     auto = True  # Auto Fix places it again where your marks were kept (`spots`); with no marks kept it finds nothing
+    says_why = True  # Auto Fix's readout shows the recipe's own refusal words
     once = True  # Auto Fix's first round only: placed again on its own result it would only rebuild like with like
     kinds = (("marks", "part from your kept marks", "parts from your kept marks"),)
     own = "per100"  # poles per 100 corners, the card's number: a recipe adds faces on purpose

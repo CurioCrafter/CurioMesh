@@ -103,6 +103,18 @@ class _Look:
 # --------------------------------------------------------------------------- the job
 
 
+def _free_of_recipes(res, faces) -> np.ndarray:
+    """Work On for a pass: every face but a recipe's own quads (`res["recipe"]`, kept by `tidylive.commit`) and the ring
+    of faces touching them, so the passes after a recipe leave its quads and its border as placed (Work On's edge is held)."""
+    taken = res.get("recipe")
+    if taken is None or len(taken) != len(faces) or not np.any(taken):
+        return np.ones(len(faces), dtype=bool)
+    taken = np.asarray(taken, dtype=bool)
+    corners = np.zeros(1 + max(v for f in faces for v in f), dtype=bool)
+    corners[[v for i in np.flatnonzero(taken).tolist() for v in faces[i]]] = True
+    return ~np.fromiter((corners[list(f)].any() for f in faces), dtype=bool, count=len(faces))
+
+
 def _kept_marks(scene) -> dict:
     """{recipe name: the settings Apply kept it with}, for the recipes whose marks Auto Fix places again."""
     import json
@@ -173,7 +185,7 @@ class AutoFixJob:
             from . import faceflow
 
             pick.update(recipes=kept, source=faceflow.source_pick()["source"])
-        return T.make_base(co, faces, scope=np.ones(len(faces), dtype=bool), project=project, mirror=(mirror[0], mirror[1]) if mirror else None, pick=pick, facing=facing, labels=tidylive._labels(res, co), kinds=tidylive._kinds(res))
+        return T.make_base(co, faces, scope=_free_of_recipes(res, faces), project=project, mirror=(mirror[0], mirror[1]) if mirror else None, pick=pick, facing=facing, labels=tidylive._labels(res, co), kinds=tidylive._kinds(res))
 
     def stopped(self) -> str:
         if self.spent >= self.limit:

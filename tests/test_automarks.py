@@ -43,7 +43,7 @@ class AutoMarks(unittest.TestCase):
         make = lambda: T.make_base(co, faces, project=project, pick={"source": source, "recipes": {"Rings Round": kept}})  # noqa: E731
         evs = events(make, [(R.RingsRound, None)])
         self.assertEqual([e.kind for e in evs], ["left", "done"])  # Auto does not keep what the button warns about
-        self.assertEqual(evs[0].proposal.reason, "no better")  # its own number, poles per 100, went up as on the card
+        self.assertEqual(evs[0].proposal.reason, "no better")  # it built (no refusal words)  # its own number, poles per 100, went up as on the card
         self.assertIsNone(evs[0].proposal.cand.faces)  # the result stays as it was
 
     def test_spot_path_keeps_the_facing_of_new_faces(self):
@@ -56,6 +56,7 @@ class AutoMarks(unittest.TestCase):
                 new = [tuple(f[::-1]) for f in base.faces]
                 cand = T.Candidate(base.co.copy(), faces=new, parent=np.arange(len(new)))
                 cand.facing = T.face_normals(base.co, new)
+                cand.region = np.ones(len(new), dtype=bool)  # its own quads, kept out of later passes' Work On
                 return cand
                 yield
 
@@ -68,6 +69,13 @@ class AutoMarks(unittest.TestCase):
         self.assertEqual(len(fixed), 1)
         bad = T.bad_faces(base, out.co, out.faces, out.parent, facing=out.facing)
         self.assertEqual(int(bad.sum()), 0)  # without the facing carried every turned face counts as bad
+        self.assertTrue(np.asarray(out.region).all())
+
+    def test_a_recipe_refused_says_its_own_words(self):
+        co, faces = quad_sphere(4)  # marks kept, but no original to lay the quads on
+        spot = T.Spot("marks", np.arange(len(faces)), np.zeros(3), 1.0, {"marks": "{}"})
+        p = T.finish(A.propose(R.RingsRound(), T.make_base(co, faces), {}, [spot]))
+        self.assertTrue(p.reason.startswith("Your original mesh is not there") or p.reason.startswith("Place the"), p.reason)
 
     def test_no_marks_no_spot(self):
         co, faces, source, project, _kept = sphere_case()
@@ -75,7 +83,7 @@ class AutoMarks(unittest.TestCase):
         self.assertEqual(T.finish(R.FaceLayout().spots(make())), [])
         evs = events(make, [(cls, None) for cls in (R.FaceLayout, R.RingStack, R.RingsRound)])
         self.assertEqual([(e.kind, e.words) for e in evs], [("done", A.NOTHING)])
-        self.assertIn(R.FaceLayout, [cls for cls, _k in A.plan(set(A.GROUPS))])
+        self.assertEqual(A.plan(set(A.GROUPS))[0][0], R.FaceLayout)  # first: on the result as the search left it
 
     def test_poles_of_a_recipe_count_per_100_corners(self):
         cand = T.Candidate(np.zeros((1, 3)), faces=[(0, 0, 0, 0)])
