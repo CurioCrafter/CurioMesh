@@ -411,6 +411,16 @@ def touching_parts(ids, normal, middle, size, tree, source_normals, source_pad) 
     return out
 
 
+def crossing_faces(co, faces) -> np.ndarray:
+    """The faces that cut through another face. Needs the native core: without it nothing is found."""
+    faces = [tuple(f) for f in faces]
+    mask = np.zeros(len(faces), bool)
+    tree = _turbo.face_tree(np.asarray(co, dtype=np.float64), faces) if _turbo is not None and faces else None
+    if tree is not None:
+        mask[np.asarray(tree.crossing_pairs(), dtype=np.int64).ravel()] = True
+    return mask
+
+
 def defects(co, faces, source_co=None, source_faces=None, pairs=None) -> Defects:
     """Everything wrong with each face of a result, the source saying which way is out. The source lookups, the crossing
     test and the overlap test need the native core: without it those masks stay empty. `pairs`: crossings found already."""

@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "移动笼或更改设置时自动重建预览",
     "Rebuild the preview now, even when it is too big for automatic updates": "立即重建预览，即使它大到不适合自动更新",
     "Rebuild the preview shortly after you change a point or a setting": "更改点或设置后稍等片刻即重建预览",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "重建面朝内、折叠或交叉的小问题处。最多增加一分钟；推荐开启",
     "Recognised: {0}.": "已识别：{0}。",
     "Redo": "重做",
     "Redo Inside Shapes": "重做形状内部",
@@ -2278,4 +2277,10 @@ MESSAGES = {
     "Blend Width": "混合宽度",
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "新四边面周围的面环，会根据你的原始网格重新构建，因此与新四边面无缝衔接。调高可能耗时更久",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "当连接被拒绝时，只要被拒绝的面在减少，就会把环加宽一圈再试一次",
+    "Checking the new result for bad spots...": "正在检查新结果是否有问题处...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces": "重建面朝内、折叠或交叉的小问题处。默认关闭：最多增加一分钟，并非对所有网格都划算。结果中这类面很多时再开启",
+    "Step 2 of 5: pick what it is for if you like, then press Start": "第 2 步，共 5 步：需要的话先选用途，然后点击开始",
+    "Step 2 of 5: searching. You can keep using Blender, or press Stop": "第 2 步，共 5 步：正在搜索。你可以继续使用 Blender，或点击停止",
+    "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "第 3 步，共 5 步：Auto Fix 正在整理结果。停止会保留已修好的部分",
+    "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix 没有找到值得保留的修复：没有任何修复让四边形变好，所以结果保持原样。",
 }

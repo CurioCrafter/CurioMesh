@@ -55,7 +55,7 @@ import bpy
 import numpy as np
 
 from . import history, overlay
-from .triadq import autofix
+from .triadq import autofix, issues, tasks
 from .triadq import trial as T
 from .translations import tr
 
@@ -1167,6 +1167,7 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
     if gs is not None:
         gs["organize"] = 0.0
     base["out"] = guided.state["res"] = new
+    refresh_issues(new)
     source = guided.state_source()
     if source is not None:
         from .ladder import _make_mesh
@@ -1181,6 +1182,64 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
             obj = active if guided.state.get("applied") and active is not None and active.type == "MESH" else None
         T.run_after_commit(trial, obj, cand)
     return True
+
+
+recount = {"task": None, "want": None}  # the issue check running now (task, result), and the newest result that wants one
+
+
+def _issue_args(res):
+    src_co, src_faces = _source()
+    piece = res.get("piece")
+    parts = piece if piece is not None and len(piece) == len(res["faces"]) else res.get("parts")
+    return res["co"], res["faces"], src_co, src_faces, parts
+
+
+def _land(res, spots, record) -> None:
+    from . import issue_panel
+
+    res.update(issue_spots=spots, issues=record)
+    res.pop("issues_stale", None)
+    issue_panel.ui["cur"] = -1  # the walk over the old spots means nothing now
+    overlay.tag_redraw()
+
+
+def refresh_issues(res) -> None:
+    """After a commit changed the mesh: the old verdict, spots and counts described the mesh before, so they go, and the
+    bad spots are looked for again on the new one off the main thread (`issues_stale` says it is coming; the panel
+    shows "Checking..." meanwhile). In a background Blender there are no timers: it is done here."""
+    res.pop("issue_spots", None)
+    res["issues"] = None
+    res["issues_stale"] = True
+    if bpy.app.background:
+        _land(res, *issues.recount(*_issue_args(res)))
+        return
+    recount["want"] = res
+    if not bpy.app.timers.is_registered(_recount_tick):
+        bpy.app.timers.register(_recount_tick, first_interval=0.05)
+
+
+def _recount_tick():
+    want, running = recount["want"], recount["task"]
+    if running is None:
+        if want is None or _g().state["res"] is not want:  # undone or replaced meanwhile: nothing to look for
+            recount["want"] = None
+            return None
+        args = _issue_args(want)
+        recount["task"] = (tasks.start(lambda: issues.recount(*args), "CurioMeshIssues"), want)
+        return 0.1
+    task, res = running
+    if not task.done():
+        return 0.1
+    recount["task"] = None
+    if res is not recount["want"] or _g().state["res"] is not res:
+        return 0.05  # a newer result wants a check (or none does): go round again
+    try:
+        spots, record = task.result()
+    except Exception:  # ponytail: a check that fails says "no spots found" rather than "Checking..." for good
+        spots, record = [], issues.report([], {})
+    _land(res, spots, record)
+    recount["want"] = None
+    return None
 
 
 def numbers_text(cand: T.Candidate, trial: T.Trial, cap=None) -> str:

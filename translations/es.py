@@ -1275,7 +1275,6 @@ MESSAGES = {
     "Rebuild the preview automatically when you move a cage or change a setting": "Reconstruye la vista previa automáticamente al mover una jaula o cambiar un ajuste",
     "Rebuild the preview now, even when it is too big for automatic updates": "Reconstruye la vista previa ahora, aunque sea demasiado grande para las actualizaciones automáticas",
     "Rebuild the preview shortly after you change a point or a setting": "Reconstruye la vista previa poco después de cambiar un punto o un ajuste",
-    "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended": "Reconstruye las zonas pequeñas donde las caras miran hacia dentro, se pliegan o se cruzan. Añade hasta un minuto; recomendado",
     "Recognised: {0}.": "Reconocido: {0}.",
     "Redo": "Rehacer",
     "Redo Inside Shapes": "Rehacer dentro de las formas",
@@ -2278,4 +2277,10 @@ MESSAGES = {
     "Blend Width": "Ancho de mezcla",
     "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer": "Anillos de caras alrededor de los quads nuevos que se construyen de nuevo desde tu original, para que encajen con los quads nuevos sin costura. Más alto puede tardar más",
     "When the join is refused, tries again one ring wider while fewer faces are refused": "Cuando se rechaza la unión, vuelve a intentarlo con un anillo más ancho mientras se rechacen menos caras",
+    "Checking the new result for bad spots...": "Comprobando si el nuevo resultado tiene zonas malas...",
+    "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces": "Reconstruye las zonas pequeñas donde las caras miran hacia dentro, se pliegan o se cruzan. Desactivado por defecto: añade hasta un minuto y no compensa en todas las mallas. Actívalo cuando el resultado tenga muchas caras así",
+    "Step 2 of 5: pick what it is for if you like, then press Start": "Paso 2 de 5: elige para qué sirve si quieres, luego pulsa Empezar",
+    "Step 2 of 5: searching. You can keep using Blender, or press Stop": "Paso 2 de 5: buscando. Puedes seguir usando Blender, o pulsar Parar",
+    "Step 3 of 5: Auto Fix is tidying the result. Stop keeps what it fixed so far": "Paso 3 de 5: Auto Fix está ordenando el resultado. Parar conserva lo que ya arregló",
+    "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix no encontró nada que valga la pena conservar: ninguno de sus arreglos mejoró los cuadrados, así que el resultado queda como estaba.",
 }
