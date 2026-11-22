@@ -122,17 +122,29 @@ def _samples(points, loop, step) -> np.ndarray:
     return np.vstack(out)
 
 
-def covered(co, faces, patch_co, patch_faces, rings: int = 1):
+def _first_edges(co, tris, count: int = 20000) -> float:
+    """Mean length of the first `count` distinct edges in triangle order (what `covered` samples the border by)."""
+    tris = np.asarray(tris, dtype=np.int64).reshape(-1, 3)[: count]  # at least one new edge per triangle up to there
+    e = tris[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    e = np.sort(e, axis=1)
+    _u, first = np.unique(e, axis=0, return_index=True)
+    e = e[np.sort(first)[:count]]
+    return float(np.linalg.norm(co[e[:, 0]] - co[e[:, 1]], axis=1).mean())
+
+
+def covered(co, faces, patch_co, patch_faces, rings: int = 1, edge: float | None = None):
     """(bool per result face the patch takes the place of, the patch's border loops, why). The patch border is traced
     over the result as a wall of faces (the faces nearest to points along it, and the faces round those); the faces the
-    wall closes in, on the side of the patch's own middle, are covered too."""
+    wall closes in, on the side of the patch's own middle, are covered too. `edge`: the sampling edge length when the
+    faces are a crop of a larger mesh (by default the mean of their first 20,000 edges)."""
     co, patch_co = np.asarray(co, dtype=np.float64), np.asarray(patch_co, dtype=np.float64)
     loops, pinched = boundary_loops(patch_faces, np.arange(len(patch_faces)))
     if pinched or not loops:
         return None, [], "The new quads have no clean border to join along."
     centres = _centres(co, faces)
     table = _edge_table(faces)
-    edge = float(np.mean([np.linalg.norm(co[a] - co[b]) for a, b in list(table)[: 20000]]))
+    if edge is None:
+        edge = float(np.mean([np.linalg.norm(co[a] - co[b]) for a, b in list(table)[: 20000]]))
     wall = np.zeros(len(faces), dtype=bool)
     for lp in loops:
         wall[_nearest(_samples(patch_co, lp, SAMPLE * edge), centres)] = True
@@ -602,11 +614,11 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     patch_co = np.asarray(patch_co, dtype=np.float64)
     patch_faces = [tuple(int(v) for v in f) for f in patch_faces]
     src_co = np.asarray(src_co, dtype=np.float64)
-    stris = [tuple(int(v) for v in t) for t in np.asarray(src_tris, dtype=np.int64).reshape(-1, 3).tolist()]
-    if not faces or not patch_faces or not stris:
+    src_tris = np.asarray(src_tris, dtype=np.int64).reshape(-1, 3)
+    if not faces or not patch_faces or not len(src_tris):
         return Joined(why="Nothing to join: the result, your original or the new quads are empty.", final=True)
-    if _turbo is None or getattr(_turbo, "reducer", None) is None:
-        return Joined(why="Joining needs the add-on's native core, which is not loaded here.", final=True)
+    if _turbo is None or not hasattr(getattr(_turbo, "native", lambda: None)(), "Reducer"):  # off (CURIOMESH_TURBO=0) or missing
+        return Joined(why="Joining needs the add-on's fast core, which is off or not loaded here.", final=True)
     region, _loops, why = covered(co, faces, patch_co, patch_faces)
     if why:
         return Joined(why=why, final=True)  # the patch and the result alone: the same at any Blend Width
@@ -656,14 +668,66 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     if pinched or len(hloops) != len(ploops):
         return Joined(why=f"The new quads have {len(ploops)} border{'s' if len(ploops) != 1 else ''} but the cut in the result has {len(hloops)}.", holes=hloops, taken=take)
 
+    # only your original near the cut is read, in NumPy before any list is made: its triangles in the taken faces' box
+    # grown by two collar widths, the pieces of it under the taken faces. Where the join below reaches that crop's own
+    # edge the box is grown and it runs again; the whole original is the natural end (then the crop has no edge).
+    tf = [faces[i] for i in np.flatnonzero(take).tolist()]
+    tco = co[np.unique(np.concatenate([np.asarray(f) for f in tf]))]
+    pad = 2 * max(int(blend), 1) * float(np.median(np.concatenate([np.linalg.norm(co[list(f)] - co[list(f[1:] + f[:1])], axis=1) for f in tf])))
+    seeds = _centres(co, tf)[:: max(1, len(tf) // 200)]
+    s_edge = _first_edges(src_co, src_tris)  # the whole original's, so the crop samples the border as the whole would
+    while True:
+        s_co, s_tris, rim = _crop(src_co, src_tris, tco.min(axis=0) - pad, tco.max(axis=0) + pad, seeds)
+        out = _under(co, faces, patch_co, patch_faces, ploops, hloops, take, region, project, laid, s_co, s_tris, rim, s_edge)
+        if out is not None:
+            return out
+        pad *= 2
+
+
+def _crop(src_co, src_tris, lo, hi, seeds):
+    """(points, triangles, rim) of your original's triangles with a corner in the box lo..hi, only the pieces holding
+    the triangles nearest the seeds; points and triangles keep their order. rim: per point, also used by a triangle
+    left out (the crop's own edge). An empty box gives the whole original."""
+    keep = ((src_co >= lo) & (src_co <= hi)).all(axis=1)[src_tris].any(axis=1)
+    if not keep.any():
+        keep[:] = True
+    ids = np.flatnonzero(keep)
+    sub = src_tris[ids]
+    label = _components(len(sub), _tri_pairs(sub), np.ones(len(sub), dtype=bool))
+    keep[ids[~np.isin(label, label[_nearest(seeds, src_co[sub].mean(axis=1))])]] = False
+    used = np.unique(src_tris[keep])
+    remap = np.full(len(src_co), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    out = np.zeros(len(src_co), dtype=bool)
+    out[src_tris[~keep].ravel()] = True
+    return src_co[used], remap[src_tris[keep]], out[used]
+
+
+def _tri_pairs(tris) -> np.ndarray:
+    """(k, 2) triangles that share an edge, in NumPy (for connected pieces only)."""
+    e = np.sort(tris[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    key = e[:, 0] * (int(tris.max(initial=0)) + 1) + e[:, 1]
+    order = np.argsort(key, kind="stable")
+    same = np.flatnonzero(key[order][1:] == key[order][:-1])
+    return np.stack((order[same] // 3, order[same + 1] // 3), axis=1)
+
+
+def _under(co, faces, patch_co, patch_faces, ploops, hloops, take, region, project, laid, src_co, src_tris, rim, s_edge):
+    """The rest of `prepare` on a crop of your original (`_crop`); None when it reaches the crop's edge (`rim`)."""
+    from .topology import _turbo
+
+    stris = [tuple(t) for t in src_tris.tolist()]
+    tri_arr = src_tris
     # your original under the collar: under the taken faces, one triangle in from their edge, less what the patch covers
     s_table = _edge_table(stris)
     s_pairs = _pairs(s_table)
     s_own = {e for e, users in s_table.items() if len(users) == 1}
-    inner, _l, why = covered(src_co, stris, patch_co, patch_faces)
+    inner, _l, why = covered(src_co, stris, patch_co, patch_faces, edge=s_edge)
     if why:
-        return Joined(why=why, taken=take)
+        return None if rim.any() else Joined(why=why, taken=take)
     inner = _tidy(s_pairs, inner, len(ploops))
+    if rim[tri_arr[inner]].any():
+        return None
     s_centres = _centres(src_co, stris)
     # the kept result's cut, traced on your original's edges: each cut corner's nearest original corner, joined by
     # shortest paths along the original's edges; the triangles between that loop and the patch's cut are the ring
@@ -673,8 +737,8 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
         snap = _snap(co[h], src_co)
         graph = graph or _graph(src_co, stris)
         path = _trace(graph, snap.tolist())
-        if path is None:
-            return Joined(why="The faces round the new quads could not be traced on your original; try a wider Blend Width.", holes=hloops, taken=take)
+        if path is None or rim[path].any():
+            return None if rim.any() else Joined(why="The faces round the new quads could not be traced on your original; try a wider Blend Width.", holes=hloops, taken=take)
         barrier |= {(a, b) if a < b else (b, a) for a, b in zip(path, path[1:] + path[:1])}
     ring = ~inner
     keys = list(s_table)
@@ -683,10 +747,11 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     touch = s_pairs[inner[s_pairs[:, 0]] != inner[s_pairs[:, 1]]]
     near_cut = np.unique(np.where(inner[touch[:, 0]], touch[:, 1], touch[:, 0]))
     ring &= np.isin(label, np.unique(label[near_cut]))
+    if rim[tri_arr[ring]].any():
+        return None
     edge_of = np.asarray([[a, b] for a, b in barrier], dtype=np.int64).reshape(-1, 2)
     near_trace = np.zeros(len(src_co), dtype=bool)
     near_trace[edge_of.ravel()] = True
-    tri_arr = np.asarray(stris, dtype=np.int64)
     for _ in range(TRACE_IN):  # step back from the traced loop, so the gap to the kept cut is a real strip, not slivers
         off = ring & near_trace[tri_arr].any(axis=1)
         ring &= ~off
@@ -711,7 +776,7 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     # one point list: the original, the patch, the result; zip each gap, lock every border point
     n_s, n_p = len(src_co), len(patch_co)
     allco = np.vstack((src_co, patch_co, co))
-    s_normals = np.cross(src_co[[t[1] for t in stris]] - src_co[[t[0] for t in stris]], src_co[[t[2] for t in stris]] - src_co[[t[0] for t in stris]])
+    s_normals = np.cross(src_co[tri_arr[:, 1]] - src_co[tri_arr[:, 0]], src_co[tri_arr[:, 2]] - src_co[tri_arr[:, 0]])
 
     def normal_at(points):
         return s_normals[_nearest(points, s_centres)]
@@ -743,6 +808,8 @@ def prepare(co, faces, patch_co, patch_faces, src_co, src_tris, project=None, bl
     locked = np.zeros(len(used), dtype=bool)
     locked[remap[[n_s + v for lp in ploops for v in lp] + [n_s + n_p + v for lp in hloops for v in lp]]] = True
     run = _turbo.reducer(allco[used], [tuple(int(remap[v]) for v in t) for t in tris], locked, 12)
+    if run is None:
+        return Joined(why="Joining needs the add-on's fast core, which is off or not loaded here.", final=True, taken=take)
     collar = int(take.sum() - region.sum())
     return SimpleNamespace(co=co, faces=faces, patch_co=patch_co, patch_faces=patch_faces, project=project, laid=laid, ploops=ploops,
                            hloops=hloops, take=take, run=run, collar=collar, locked=int(locked.sum()), triangles=len(tris),
