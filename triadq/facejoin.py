@@ -145,30 +145,38 @@ def covered(co, faces, patch_co, patch_faces, rings: int = 1, edge: float | None
     table = _edge_table(faces)
     if edge is None:
         edge = float(np.mean([np.linalg.norm(co[a] - co[b]) for a, b in list(table)[: 20000]]))
-    wall = np.zeros(len(faces), dtype=bool)
-    for lp in loops:
-        wall[_nearest(_samples(patch_co, lp, SAMPLE * edge), centres)] = True
-    ring = wall.copy()  # and `rings` of faces round the wall: a wall one face thick can leak where the border clips a corner
-    for _ in range(int(rings)):
-        grown = ring.copy()
-        for users in table.values():
-            if any(ring[u] for u in users):
-                grown[users] = True
-        ring = grown
     on_border = np.zeros(len(patch_co), dtype=bool)
     on_border[np.concatenate([np.asarray(lp) for lp in loops])] = True
     middle = np.flatnonzero(~on_border & np.isin(np.arange(len(patch_co)), np.unique(np.concatenate([np.asarray(f) for f in patch_faces]))))
-    label = _components(len(faces), _pairs(table), ~ring)
-    if len(middle):
-        near = _nearest(patch_co[middle[:: max(1, len(middle) // 200)]], centres)
-        seen = label[near]
-        seen = seen[seen >= 0]
-    else:
-        seen = np.zeros(0, dtype=np.int64)
-    inside = np.isin(label, np.unique(seen)) if len(seen) else np.zeros(len(faces), dtype=bool)
-    if inside.sum() > LEAK * len(faces):
-        return None, loops, "The new quads' border does not close round a part of the result."
-    return inside | ring, loops, ""
+    samples = [_samples(patch_co, lp, SAMPLE * edge) for lp in loops]
+    wall = np.zeros(len(faces), dtype=bool)
+    for smp in samples:
+        wall[_nearest(smp, centres)] = True
+    for thick in (False, True):
+        if thick:  # long thin faces (a tube's faces stretched along it): the nearest centre is often not the face the
+            # border runs over, and the wall leaks; then the faces round each sample's nearest corner join it too
+            corner = np.zeros(len(co), dtype=bool)
+            for smp in samples:
+                corner[_nearest(smp, co)] = True
+            wall |= np.asarray([any(corner[v] for v in f) for f in faces], dtype=bool)
+        ring = wall.copy()  # and `rings` of faces round the wall: a wall one face thick can leak where the border clips a corner
+        for _ in range(int(rings)):
+            grown = ring.copy()
+            for users in table.values():
+                if any(ring[u] for u in users):
+                    grown[users] = True
+            ring = grown
+        label = _components(len(faces), _pairs(table), ~ring)
+        if len(middle):
+            near = _nearest(patch_co[middle[:: max(1, len(middle) // 200)]], centres)
+            seen = label[near]
+            seen = seen[seen >= 0]
+        else:
+            seen = np.zeros(0, dtype=np.int64)
+        inside = np.isin(label, np.unique(seen)) if len(seen) else np.zeros(len(faces), dtype=bool)
+        if inside.sum() <= LEAK * len(faces):
+            return inside | ring, loops, ""
+    return None, loops, "The new quads' border does not close round a part of the result."
 
 
 def _fatness(t: np.ndarray) -> float:
@@ -210,15 +218,24 @@ def zip_loops(xyz: np.ndarray, P: list[int], Q: list[int], mode: int) -> list[tu
 
 def _round_off(pairs, region) -> np.ndarray:
     """The region with its notches filled: a face outside it with two or more sides on its edge joins it, until none
-    has. A cut through quads runs in steps; this takes the steps' inner corners, so the edge runs smoother."""
-    region = np.asarray(region, dtype=bool).copy()
+    has. A cut through quads runs in steps; this takes the steps' inner corners, so the edge runs smoother. A piece of
+    the rest the region closes round (a tube's tip past a Ring Stack end) is all inner corners and would be taken in
+    whole: such a piece is left as it was."""
+    before = np.asarray(region, dtype=bool)
+    region = before.copy()
     while True:
         cross = pairs[region[pairs[:, 0]] != region[pairs[:, 1]]]
         outside = np.where(region[cross[:, 0]], cross[:, 1], cross[:, 0])
         grow = np.bincount(outside, minlength=len(region)) >= 2
         if not grow.any():
-            return region
+            break
         region |= grow
+    label = _components(len(before), pairs, ~before)
+    left = np.bincount(label[(label >= 0) & ~region], minlength=int(label.max(initial=-1)) + 1)
+    for piece in np.flatnonzero(left == 0):  # pieces round off grows separately (they meet only the region)
+        if (label == piece).any():
+            region[label == piece] = False
+    return region
 
 
 def _islands_in(pairs, region, want: int) -> np.ndarray:
