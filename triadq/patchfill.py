@@ -13,7 +13,7 @@ part dropped as in Botsch and Kobbelt 2004) evens the grids; it moves points in 
 A ring patch marked "aligned" is cut at facing nodes on both loops, so its spokes run node to node. A patch whose fill
 crossed itself in the chart is solved again as a Tutte map with its border held, then any quad still turned at a sharp
 corner gets its free corners nudged. A ring patch may ask for the ring-family block (`"block": "ringfamily"`,
-triadq.ringfamily) instead of the straight-spoke rows here; on the marble bust that was worse over the eyes (more view
+triadq.ringfamily) instead of the straight-spoke rows here; on a test bust that was worse over the eyes (more view
 change and more folded quads), so the stored layout does not ask for it yet.
 Plain NumPy.
 """
