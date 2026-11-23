@@ -1158,7 +1158,10 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
         parent = None if cand.parent is None else np.asarray(cand.parent, dtype=np.int64)
         for k in FACE_ARRAYS:
             if out.get(k) is not None and len(out[k]) == len(out["faces"]):
-                new[k] = np.asarray(out[k])[parent] if parent is not None else np.zeros(len(new["faces"]), dtype=np.asarray(out[k]).dtype)
+                arr = np.asarray(out[k])
+                new[k] = np.zeros(len(new["faces"]), dtype=arr.dtype) if parent is None or not len(arr) else arr[np.clip(parent, 0, len(arr) - 1)]
+                if parent is not None and len(arr):
+                    new[k][parent < 0] = 0  # a face with no parent (Auto Fix's new faces) takes nothing from the last face
         piece = segments.seg.get("piece")
         if piece is not None and parent is not None and len(piece) == len(out["faces"]):
             segments.seg.update(piece=np.asarray(piece)[parent], batch_key=None, bad_key=None, tris=None, hover=None)
@@ -1600,6 +1603,7 @@ def _remember(context, idname: str, name: str, numbers: str, settings: dict) -> 
         kept = json.loads(getattr(ts, "recipe_marks", "") or "{}")
         kept[name] = json.loads(ts.last_settings)
         ts.recipe_marks = json.dumps(kept)
+        history.refresh(context)  # the Apply's History step holds these marks, so a jump to it or past it agrees with Ctrl+Z
 
 
 def register() -> None:

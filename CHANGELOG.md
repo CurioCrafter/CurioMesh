@@ -16,27 +16,29 @@
 - **Redo Rough Spots tooltip** no longer says "recommended" for an option that is off by default; it says when to turn it on.
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
-- **Face Flow (experimental): Face Layout, Ring Stack and Rings Round** under Face Loops in Adjust. Click a few marks
-  on the result (the eyes, nose, mouth corners, chin and nose bridge; both ends of a leg or handle; the middle of an
-  eye or socket and where its rings end) and that part gets hand-made rows: rings round the eyes and mouth, a stack of
-  closed rings, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
+- **Face Flow (experimental): Face Layout and Rings Round** under Face Loops in Adjust. Click a few marks on the result
+  (the eyes, nose, mouth corners, chin and nose bridge; the middle of an eye or socket and where its rings end) and that
+  part gets hand-made rows: rings round the eyes and mouth, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
   the look changes after baking) before anything changes; drag a mark and the preview follows. Apply is one Ctrl+Z and
   one History step; Again opens on the same marks. If the new quads would fold, pass through other faces or change the
   look by more than Most Detail Loss after baking, the part stays as it was and the card says why.
 - **Keep going tries several joins and keeps the best.** When a face tool joins its new quads to your mesh, Keep going now
   tries the join at several ring widths and keeps the one with the best quads, and says how many it tried. Again opens
   on the kept join.
-- **Auto Fix puts a Face Flow part back where your marks were.** When you kept the marks of a face, ring stack or rings-round
-  part, Auto Fix places it again there first, judged against your original, and its later passes work round it.
+- **Auto Fix puts a Face Flow part back where your marks were.** When you kept the marks of a face or rings-round part, Auto Fix places it again there first, judged against your original, and its later passes work round it.
 - **The fixes of this release:** the join's collar is turned and evened so most of it pairs into quads; kept marks keep
   full precision, so Again gives the same faces you applied; new quads face the way the original does; a held-back part says
   what keeping it would take (look change, faces added, the limit) and follows Most Detail Loss live; the step-down band
   between fine new rows and the coarser rows round it is spaced by length.
+- **Spinning edges at poles is judged on the whole result.** Auto puts back the turns that make a face fold, cross or
+  turn inward, and the whole step when Loop Quality would drop.
 
 ### Known limits
 - Face Layout is made for human faces. Other heads, animals and masks may be refused or need other tools.
 - The face count can change when a mark moves, even a little: the join is sensitive to where the cut falls.
 - Previews on big scans can take minutes. Stop works at any time.
+- On some models with parts pressed together, Auto can leave a few more folded or crossing faces than 0.9.x left.
+  Redo Rough Spots is the next step there.
 
 ## 0.9.9 - 2026-11-11
 

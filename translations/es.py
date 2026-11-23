@@ -2286,7 +2286,7 @@ MESSAGES = {
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix no encontró nada que valga la pena conservar: ninguno de sus arreglos mejoró los cuadrados, así que el resultado queda como estaba.",
     "Kept Marks": "Marcas guardadas",
     "Kept marks": "Marcas guardadas",
-    "Places Face Layout, Ring Stack and Rings Round again on the new result where you kept their marks with Apply": "Vuelve a colocar Distribución de la cara, Pila de anillos y Anillos alrededor en el nuevo resultado donde guardaste sus marcas con Aplicar",
-    "The marks and settings each recipe (Face Layout, Ring Stack, Rings Round) was last kept with, so Auto Fix places it again on a new result": "Las marcas y los ajustes con los que se guardó por última vez cada receta (Distribución de la cara, Pila de anillos, Anillos alrededor), para que Auto Fix la vuelva a colocar en un nuevo resultado",
+    "Places Face Layout and Rings Round again on the new result where you kept their marks with Apply": "Vuelve a colocar Distribución de la cara y Anillos alrededor en el nuevo resultado donde guardaste sus marcas con Aplicar",
+    "The marks and settings each recipe (Face Layout, Rings Round) was last kept with, so Auto Fix places it again on a new result": "Las marcas y los ajustes con los que se guardó por última vez cada receta (Distribución de la cara, Anillos alrededor), para que Auto Fix la vuelva a colocar en un nuevo resultado",
     "places Face Layout and the rings again where you kept their marks": "vuelve a colocar la distribución de la cara y los anillos donde guardaste sus marcas",
 }

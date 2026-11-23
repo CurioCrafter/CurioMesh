@@ -2286,7 +2286,7 @@ MESSAGES = {
     "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was.": "Auto Fix は残す価値のある修正を見つけませんでした。どの修正も四角形を良くしなかったため、結果は元のままです。",
     "Kept Marks": "保存したマーク",
     "Kept marks": "保存したマーク",
-    "Places Face Layout, Ring Stack and Rings Round again on the new result where you kept their marks with Apply": "適用で保存したマークの位置に、顔のレイアウト、リングスタック、周りにリングを新しい結果へもう一度配置します",
-    "The marks and settings each recipe (Face Layout, Ring Stack, Rings Round) was last kept with, so Auto Fix places it again on a new result": "各レシピ（顔のレイアウト、リングスタック、周りにリング）を最後に保存したときのマークと設定。Auto Fix が新しい結果にもう一度配置するために使います",
+    "Places Face Layout and Rings Round again on the new result where you kept their marks with Apply": "適用で保存したマークの位置に、顔のレイアウトと周りにリングを新しい結果へもう一度配置します",
+    "The marks and settings each recipe (Face Layout, Rings Round) was last kept with, so Auto Fix places it again on a new result": "各レシピ（顔のレイアウト、周りにリング）を最後に保存したときのマークと設定。Auto Fix が新しい結果にもう一度配置するために使います",
     "places Face Layout and the rings again where you kept their marks": "保存したマークの位置に顔のレイアウトとリングをもう一度配置します",
 }
