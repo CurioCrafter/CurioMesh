@@ -549,6 +549,9 @@ class Recipe(T.Trial):
             cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
         finally:
             halt.set()
+        self.last_join = None if j is None else {  # the guards' numbers, read only by the agent commands (agentops_recipes)
+            "long_used": getattr(j, "long_used", None), "long_allowed": getattr(j, "long_allowed", None), "tries": int(getattr(j, "tries", 1)),
+            "blend": int((info or {}).get("blend", settings.get("blend", 1))), "size": float(getattr(j, "size", 1.0)), "why": str(getattr(j, "why", "") or "")}
         if err:
             return T.Candidate(None, refusal=f"Kept as it was: {err}.")
         if cand is None:
