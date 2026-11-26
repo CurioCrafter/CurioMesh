@@ -893,14 +893,16 @@ def finish(prep, faces_wanted: int | None = None) -> Joined:
                 c_co = c_co.copy()
                 c_co[loose] = project(c_co[loose])
     q_co, q_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 1])
-    h_co, h_faces, _u = _compact(p_co, [f for f, k in zip(p_faces, kinds) if k == 2])  # the held ring, as it was
+    held = [held_at[_key(p_co, f)] for f, k in zip(p_faces, kinds) if k == 2]  # the held ring, as it was: the result's own faces
     rest = np.flatnonzero(~take & ~hold)
-    out_co = np.vstack((co, h_co, q_co, c_co))
-    out_faces = [faces[i] for i in rest.tolist()] + [tuple(len(co) + v for v in f) for f in h_faces]
-    out_faces += [tuple(len(co) + len(h_co) + v for v in f) for f in q_faces]
-    out_faces += [tuple(len(co) + len(h_co) + len(q_co) + v for v in f) for f in c_faces]
-    n_kept = len(rest) + len(h_faces)
-    shared = {p.tobytes() for p in p_co} | {p.tobytes() for p in c_co}  # c_co: corners put back on the original too
+    out_co = np.vstack((co, q_co, c_co))
+    out_faces = [faces[i] for i in rest.tolist()] + [faces[i] for i in held]
+    out_faces += [tuple(len(co) + v for v in f) for f in q_faces]
+    out_faces += [tuple(len(co) + len(q_co) + v for v in f) for f in c_faces]
+    n_kept = len(rest) + len(held)
+    # weld only where a new point sits (c_co: corners put back on the original too). The held ring goes out as the result's
+    # own faces, so points the result keeps apart on one spot (a seam split for UVs) stay apart unless a new quad meets them
+    shared = {p.tobytes() for p in q_co} | {p.tobytes() for p in c_co}
     out_co, out_faces = weld(out_co, out_faces, only=np.asarray([p.tobytes() in shared for p in out_co]))
     out_co, out_faces, _u = _compact(np.asarray(out_co), out_faces)
     is_patch = np.zeros(len(out_faces), dtype=bool)
@@ -909,7 +911,7 @@ def finish(prep, faces_wanted: int | None = None) -> Joined:
     seam[n_kept + len(q_faces) :] = True
     parent = np.empty(len(out_faces), dtype=np.int64)
     parent[: len(rest)] = rest
-    parent[len(rest) : n_kept] = [held_at[_key(h_co, f)] for f in h_faces]
+    parent[len(rest) : n_kept] = held
     t_ids = np.flatnonzero(take | hold)
     parent[n_kept:] = t_ids[_nearest(_centres(out_co, out_faces[n_kept:]), _centres(co, [faces[i] for i in t_ids.tolist()]))]
     j = Joined(out_co, out_faces, parent, is_patch, seam, take)
