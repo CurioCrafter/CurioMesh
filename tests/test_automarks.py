@@ -102,6 +102,20 @@ class AutoMarks(unittest.TestCase):
         for factor in (1.0, 1.1, 1.3):
             self.assertEqual(next(R._sizes(prep, factor)), (factor, tried[factor]))
 
+    def test_kept_marks_are_not_projected_again(self):
+        # Again builds from the kept points as they are: a second projection would move them in the last digit
+        import json
+        from types import SimpleNamespace
+
+        base = SimpleNamespace(co=np.zeros((3, 3)), project=lambda p: np.asarray(p, dtype=np.float64) + 1e-12)
+        trial = R.RingStack()
+        kept = {"end_a": [0.1, 0.2, 0.3], "end_b": [0.4, 0.5, 0.6]}
+        out = trial.on_source(base, dict(trial.defaults, marks=json.dumps(kept)))
+        self.assertTrue(all(np.array_equal(out[k], np.asarray(v)) for k, v in kept.items()))
+        out = trial.on_source(base, dict(trial.defaults, marks=json.dumps({"end_b": kept["end_b"]}), end_a=1))
+        self.assertFalse(np.array_equal(out["end_a"], base.co[1]))  # a clicked corner is put on your original
+        self.assertTrue(np.array_equal(out["end_b"], np.asarray(kept["end_b"])))
+
 
 if __name__ == "__main__":
     unittest.main()

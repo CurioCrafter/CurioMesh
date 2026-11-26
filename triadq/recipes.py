@@ -549,9 +549,13 @@ class Recipe(T.Trial):
         marks = self.mark_points(base, settings)
         if base.project is None or not marks:
             return marks
-        keys = list(marks)
+        # only clicked marks (corners of the result) are put on your original: kept ones are points on it already,
+        # and projecting them again moves them in the last digit, so Again would build a different stack
+        keys = [k for k in marks if 0 <= int(settings.get(k, -1)) < len(base.co)]
+        if not keys:
+            return marks
         done = base.project(np.asarray([marks[k] for k in keys]))
-        return {k: np.asarray(p, dtype=np.float64) for k, p in zip(keys, done)}
+        return dict(marks, **{k: np.asarray(p, dtype=np.float64) for k, p in zip(keys, done)})
 
     def _key(self, base: T.Base, settings: dict) -> str:
         """What a run's join choice belongs to: the marks on your original and every setting but the choice itself."""
