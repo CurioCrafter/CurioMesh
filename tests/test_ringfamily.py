@@ -65,6 +65,14 @@ class RingFamilyTest(unittest.TestCase):
         topo = Topology(fam.points, fam.quads.tolist())
         self.assertEqual(int((topo.poles & ~topo.border).sum()), 0)  # no pole inside
 
+    def test_nearest_vertex_grid_matches_measuring_every_point(self):
+        rng = np.random.default_rng(3)
+        t = rng.uniform(0, 2 * np.pi, (20000, 2))
+        co = np.stack([np.cos(t[:, 0]) * (2 + np.cos(t[:, 1])), np.sin(t[:, 0]) * (2 + np.cos(t[:, 1])), np.sin(t[:, 1])], 1)
+        co = np.concatenate([co, co[:50]])  # exact twins: the lowest index wins, as before
+        q = np.concatenate([co[:300] + rng.normal(0, 0.01, (300, 3)), rng.uniform(-6, 6, (300, 3)), co[20000:20050]])
+        self.assertTrue(np.array_equal(RF._nearest_vertex(co, q), RF._nearest_vertex_all(co, q)))
+
     def test_plane_point_seed_rings_are_circles(self):
         co, tris = sheet()
         fam = RF.build(co, tris, RF.Seed("point", [0.0, 0.0, 0.0]), 16, 4, growth=1.2, reach=0.7)

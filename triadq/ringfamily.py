@@ -127,12 +127,59 @@ def _components(count: int, edges: np.ndarray, keep: np.ndarray) -> np.ndarray:
         label = new
 
 
-def _nearest_vertex(co: np.ndarray, q: np.ndarray) -> np.ndarray:
+def _nearest_vertex_all(co: np.ndarray, q: np.ndarray) -> np.ndarray:
     out = np.empty(len(q), np.int64)
     block = max(1, 2_000_000 // max(len(co), 1))  # keeps the distance table near 50 MB
     for s in range(0, len(q), block):
         d = ((q[s:s + block, None, :] - co[None]) ** 2).sum(-1)
         out[s:s + block] = d.argmin(1)
+    return out
+
+
+_OFFSETS = np.stack(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1], indexing="ij"), -1).reshape(-1, 3)
+
+
+def _nearest_vertex(co: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Index of each query's nearest point of `co`, lowest index on ties: the same answer as measuring every point.
+    A uniform grid looks only at the 27 cells round each query; a query whose best distance is not below its distance to
+    that block's side (off the surface, or in an empty spot) is measured against every point instead. Measuring every
+    point for every query made a scanned original's (80k points) face join run for many minutes."""
+    co = np.asarray(co, np.float64)
+    q = np.asarray(q, np.float64).reshape(-1, 3)
+    if len(q) * len(co) <= 4_000_000 or len(co) < 64:
+        return _nearest_vertex_all(co, q)
+    lo = co.min(0)
+    h = max(float((co.max(0) - lo).max()) / max(2.0, round(len(co) ** (1.0 / 3.0))), 1e-300)
+    pc = np.floor((co - lo) / h).astype(np.int64)
+    dim = pc.max(0) + 1
+    ids = (pc[:, 2] * dim[1] + pc[:, 1]) * dim[0] + pc[:, 0]
+    order = np.argsort(ids, kind="stable")
+    sid = ids[order]
+    out = np.empty(len(q), np.int64)
+    step = max(1, 200_000 // 27)
+    for s in range(0, len(q), step):
+        qq = q[s:s + step]
+        qc = np.floor((qq - lo) / h).astype(np.int64)
+        nc = qc[:, None, :] + _OFFSETS[None]
+        valid = ((nc >= 0) & (nc < dim)).all(-1)
+        nid = (nc[..., 2] * dim[1] + nc[..., 1]) * dim[0] + nc[..., 0]
+        first = np.searchsorted(sid, nid, side="left")
+        n = np.where(valid, np.searchsorted(sid, nid, side="right") - first, 0).reshape(-1)
+        qi = np.repeat(np.repeat(np.arange(len(qq)), 27), n)
+        at = np.repeat(first.reshape(-1) - (np.cumsum(n) - n), n) + np.arange(int(n.sum()))
+        vi = order[at]
+        d = ((qq[qi] - co[vi]) ** 2).sum(1)
+        pick = np.lexsort((vi, d, qi))
+        keep = np.r_[True, qi[pick][1:] != qi[pick][:-1]] if len(pick) else np.zeros(0, bool)
+        best_q, best_v, best_d = qi[pick][keep], vi[pick][keep], d[pick][keep]
+        margin = np.minimum(qq - (lo + (qc - 1) * h), lo + (qc + 2) * h - qq).min(1)  # to the 3x3x3 block's side
+        sure = np.zeros(len(qq), bool)
+        sure[best_q] = best_d < np.maximum(margin[best_q], 0.0) ** 2
+        part = np.empty(len(qq), np.int64)
+        part[best_q] = best_v
+        if (~sure).any():
+            part[~sure] = _nearest_vertex_all(co, qq[~sure])
+        out[s:s + step] = part
     return out
 
 
