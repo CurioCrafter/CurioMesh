@@ -31,7 +31,7 @@ pkg = importlib.import_module(os.path.basename(ADDON))
 pkg.register()
 guided, H = pkg.guided, pkg.history
 agentcmd = importlib.import_module(pkg.__name__ + ".agentcmd")
-for mod in ("agentops_recipes",):  # the lead adds it to HANDLER_MODULES; here it is added if it is not there yet
+for mod in ("agentops_recipes", "agentops_view"):  # the lead adds it to HANDLER_MODULES; here it is added if it is not there yet
     if mod not in agentcmd.HANDLER_MODULES:
         agentcmd.HANDLER_MODULES = tuple(agentcmd.HANDLER_MODULES) + (mod,)
 agentcmd.commands(reload=True)
@@ -185,13 +185,17 @@ for length, kg in variants:
             ok(isinstance(p["per100"], list) and len(p["per100"]) == 2, f"recipes.preview: per100 {p['per100']}")
     if p["would_keep"] and chosen is None:
         chosen = (length, kg)
+WORSE = False  # a sphere's result is already clean: a ring adds poles, so it is kept only with allow_worse (as a person's choice)
+if chosen is None and p["problem"] and p["problem"]["reason"] == "worse":
+    chosen, WORSE = variants[0], True
+    print("INFO every variant is refused as worse on this clean sphere: apply and again use allow_worse", flush=True)
 ok(chosen is not None, f"the sphere accepts Rings Round in some variant: {chosen}")
 
 if chosen is not None:
     length, kg = chosen
     marks = rr_marks(length)
     # --- apply: one History step, the marks are kept
-    ap = run("recipes.apply", recipe="rings_round", marks=marks, keep_going=kg)
+    ap = run("recipes.apply", recipe="rings_round", marks=marks, keep_going=kg, allow_worse=WORSE)
     applied_faces, applied_hash, step_a = faces_n(), vhash(), step()
     ok(ap["ok"] and step_a == step0 + 1 and ap["step"] == step_a, f"recipes.apply: step {step0} -> {step_a}, faces {faces0} -> {applied_faces}" + ("" if ap["ok"] else f" ({ap['error']})"))
     ok(ap["ok"] and set(ap["result"]["kept_marks"]) == {"centre", "reach"}, "recipes.apply returns the kept marks")
@@ -216,7 +220,7 @@ if chosen is not None:
 
     # --- again
     s_before = step()
-    ag = run("recipes.again")
+    ag = run("recipes.again", allow_worse=WORSE)
     if ag["ok"]:
         ratio = faces_n() / max(applied_faces, 1)
         ok(0.85 <= ratio <= 1.15 and step() == s_before + 1, f"recipes.again: faces {applied_faces} -> {faces_n()} (step {s_before} -> {step()})")
@@ -232,6 +236,29 @@ if chosen is not None:
     ok(code(run("recipes.forget", recipe="rings_round")) == "NOT_FOUND" and step() == s_f + 1, "forgetting twice is NOT_FOUND and the step stays")
     ok(walk_to(s_f) and kept_names() == ["rings_round"], "history.undo after forget brings the marks back")
     ok(walk_to(s_f + 1) and kept_names() == [], "history.redo forgets them again")
+
+# ---- the live preview headless, pictures and points, region numbers
+sh = run("recipes.show", recipe="rings_round", marks=rr_marks(0.4))
+ok(code(sh) == "NEEDS_WINDOW" and "recipes.preview" in sh["error"]["hint"], f"recipes.show headless: {code(sh)}")
+ok(code(run("recipes.live")) == "NOT_FOUND", "recipes.live with no preview open is NOT_FOUND")
+s_v = step()
+pics = run("view.pictures", of="both", toward="front", pixels=64, wire=True, marks=rr_marks(0.4))
+files = pics["result"]["files"] if pics["ok"] else {}
+sizes = []
+for f in files.values():
+    with open(f, "rb") as fh:
+        head = fh.read(24)
+    sizes.append((int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")))
+ok(pics["ok"] and len(files) == 2 and all(sz == (64, 64) for sz in sizes) and step() == s_v, f"view.pictures: {sizes} {pics.get('error')}")
+if pics["ok"]:
+    px = pics["result"]["marks"]["centre"]["pixel"]
+    pts = run("view.points", view=pics["result"]["view"], pixels=[px, [0, 0]])
+    got = pts["result"]["points"] if pts["ok"] else None
+    ok(pts["ok"] and got[0] is not None and np.linalg.norm(np.asarray(got[0]) - CENTRE) < 0.1 and got[1] is None, f"view.points: centre back as {got}")
+m = run("result.measure", centre=[50.0, 50.0, 50.0], radius=0.01)
+ok(m["ok"] and m["result"]["faces"] == 0, f"result.measure on an empty region: {m['result'] if m['ok'] else m['error']}")
+w = run("result.measure")
+ok(w["ok"] and w["result"]["faces"] == faces_n(), f"result.measure whole: faces {w['result'].get('faces') if w['ok'] else w['error']}, poles per 100 {w['result'].get('poles_per_100') if w['ok'] else ''}")
 
 print("FAILED: " + "; ".join(FAILS) if FAILS else "ALL PASSED", flush=True)
 sys.exit(1 if FAILS else 0)

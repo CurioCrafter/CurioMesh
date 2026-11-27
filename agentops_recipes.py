@@ -578,7 +578,7 @@ def recipes_move(context, mark, to, object=None):
     return recipes_live(context)
 
 
-def recipes_close(context, keep, object=None):
+def recipes_close(context, keep, allow_worse=False, object=None):
     """Close the open preview. keep false is Esc (nothing changes); keep true keeps it with the marks as they are now."""
     from . import tidylive
 
@@ -592,7 +592,7 @@ def recipes_close(context, keep, object=None):
     known = {e["name"] for e in A._schema_of(r.idname)} - set(r.trial.picks) - {"marks"}
     settings = {k: v for k, v in s.settings.items() if k in known}
     tidylive.close("")
-    return dict(recipes_apply(context, r.key, marks, settings), closed=True)
+    return dict(recipes_apply(context, r.key, marks, settings, allow_worse=bool(allow_worse)), closed=True)
 
 
 COMMANDS = {
@@ -605,6 +605,6 @@ COMMANDS = {
     "recipes.show": A._cmd(recipes_show, "Live window only: open the recipe's normal preview with these marks placed, so the person sees the new quads and the card and can drag any mark. Nothing is kept until they press Enter (or you call recipes.close keep true when they say so). Headless: NEEDS_WINDOW.", {"recipe": _RECIPE, "marks": _MARKS, "settings": _SETTINGS}, ["recipe", "marks"]),
     "recipes.live": A._cmd(recipes_live, "The open recipe preview: where each mark is now (after the person's drags), whether it is still working, the card's numbers and why it would not keep."),
     "recipes.move": A._cmd(recipes_move, "Move one mark of the open preview to [x, y, z]; the others stay. It is worked out again.", {"mark": {"type": "string"}, "to": {"type": "array", "items": {"type": "number"}}}, ["mark", "to"]),
-    "recipes.close": A._cmd(recipes_close, "Close the open recipe preview. keep false is Esc. keep true keeps it with the marks as they are now: one History step, the same as recipes.apply.", {"keep": {"type": "boolean"}}, ["keep"], True),
+    "recipes.close": A._cmd(recipes_close, "Close the open recipe preview. keep false is Esc. keep true keeps it with the marks as they are now: one History step, the same as recipes.apply (allow_worse as there).", {"keep": {"type": "boolean"}, "allow_worse": {"type": "boolean"}}, ["keep"], True),
     "recipes.check_marks": A._cmd(recipes_check_marks, "Measure marks without changing anything: distance of each to your original, and for Face Layout eye distance, mirror error, top-to-bottom order, mouth width and whether right is on the model's right. Returns numbers and plain warnings, each with the mark it is about.", {"recipe": _RECIPE, "marks": _MARKS}, ["recipe", "marks"]),
 }
