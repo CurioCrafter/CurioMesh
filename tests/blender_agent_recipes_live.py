@@ -88,6 +88,10 @@ def script():
         guided._collect_work(bpy.context)
         if guided.state["work"] is work:
             break
+    t0 = time.time()  # in a window Auto's later work (other sizes, the issue check) runs on timers: wait for it, as job.wait does
+    while (guided.progress_info("AUTO") is not None or pkg.tidylive.busy()) and time.time() - t0 < 600:
+        yield
+    print(f"INFO waited {time.time() - t0:.0f} s for Auto's timers", flush=True)
     ok(guided.state["res"] is not None and src is not None, f"Auto made a result: {faces_n()} faces")
     H.steps.clear()
     H.settings()["step"] = 0
