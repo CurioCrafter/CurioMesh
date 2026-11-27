@@ -418,10 +418,12 @@ def recipes_again(context, recipe=None, keep_going=False, object=None):
             raise ToolError("NOT_FOUND", "The last tool was not a recipe", "Pass recipe, or use recipes.kept to see what is kept", {"recipes": avail})
         r = _recipe(hit[0])
     kept = _kept(context).get(r.label)
-    if not kept:
-        raise ToolError("NOT_FOUND", f"Nothing is kept for {r.label}", "Keep it first with recipes.apply", {"kept": sorted(_kept(context))})
+    if kept is None and ts.last_tool == r.idname:  # the Again button's own source: the last tool's settings (an undo past its Apply keeps them)
+        kept = json.loads(ts.last_settings or "{}")
     if ts.last_tool == r.idname and not keep_going:
         reply = A.tools_again(context, False, True)
+    elif not kept:
+        raise ToolError("NOT_FOUND", f"Nothing is kept for {r.label}", "Keep it first with recipes.apply", {"kept": sorted(_kept(context))})
     else:
         known = {e["name"] for e in A._schema_of(r.idname)}
         given = {k: v for k, v in kept.items() if k in known}
