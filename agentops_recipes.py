@@ -38,7 +38,7 @@ ToolError = A.ToolError
 RECIPES = (("face_layout", "recipe_face"), ("ring_stack", "recipe_ring_stack"), ("rings_round", "recipe_rings_round"))
 
 OFF_TOL = 0.1  # a mark further than this from your original (in shares of the eye distance, the reach, the span) is "off the surface"
-MIRROR_TOL = 0.15  # left and right marks further apart than this after mirroring (in eye distances) are not mirrored
+MIRROR_TOL = 0.25  # left and right marks further apart than this after mirroring (in eye distances) are not mirrored. Hand-placed marks on a real carved bust were 0.2 off, so 0.15 warned on good marks
 MOUTH_BAND = (0.6, 1.8)  # mouth width over eye distance may be this many times the stored layout's before it is odd
 CHUNK = 50000  # triangles measured at a time (memory only: every triangle is measured)
 
