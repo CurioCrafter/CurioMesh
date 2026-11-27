@@ -27,3 +27,15 @@ described in our own words in `bench/topology_research/FACE_REFERENCES.md`. Cred
 Most of it is characters, and the hard-surface part comes from two robots. Nothing here shows how an artist builds a rock, a ship or a large machine, so the score says how far a mesh is from this kind of work, not what is right for those. Raw base meshes were measured, without their modifiers: a part that gets its roundness from a Bevel or Subdivision modifier looks plainer here than it does in the final model.
 
 The score only judges tidiness. A neat grid that misses the surface would score well, so it is always read together with the camera check.
+
+## Rules in the agent skills
+
+The checks in `skills/curiomesh-check-result` follow these public sources. We state the rules in our own words and measure them ourselves; nothing is copied from them.
+
+| Rule | Source |
+|---|---|
+| F1, F5: rings round the eyes and mouth; quads on a face that deforms | Polycount wiki, [FaceTopology](http://wiki.polycount.com/wiki/FaceTopology) and [Topology](http://wiki.polycount.com/wiki/Topology) |
+| F1 to F3: patches and poles, edge flow, landmarks, articulation | Julien Kaspar, Blender Studio, [Stylized Character Workflow](https://studio.blender.org/training/stylized-character-workflow/) (facial topology lessons) |
+| F4: strips close as rings or run border to border | William Vaughan, *The Pushing Points Topology Workbook* |
+| G1: 2 to 5 poles per 100 corners | Our own measurement of the CC0 meshes above |
+| G2, H1 | Our own checks; no outside source is claimed |

@@ -106,6 +106,13 @@ class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
 
 CLASSES = (CURIOMESH_OT_recipe_face, CURIOMESH_OT_recipe_ring_stack, CURIOMESH_OT_recipe_rings_round)
 
+# The recipes as `tidytools.Tool` rows, so the agent commands (agentops_tools `tools.*`) find them as they find the
+# Tidy Tools. Ring Stack is listed only when its button is shown. The panel does not read this.
+TOOLS = [tidytools.Tool("LOOPS", "curiomesh.recipe_face", "Face Layout", "USER", "USER")]
+if SHOW_RING_STACK:
+    TOOLS.append(tidytools.Tool("LOOPS", "curiomesh.recipe_ring_stack", "Ring Stack", "MESH_CYLINDER", "MESH_CYLINDER"))
+TOOLS.append(tidytools.Tool("LOOPS", "curiomesh.recipe_rings_round", "Rings Round", "tool_ring", "MESH_CIRCLE"))
+
 
 def draw(layout, gs) -> None:
     """The Face Flow rows, under Face Loops in Adjust."""
