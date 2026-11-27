@@ -209,8 +209,51 @@ def _facing(base: T.Base, co, faces, fresh):
     t = src_tris[np.maximum(near, 0)]
     _pts, d = RF._closest_on_triangles(centres, src_co[t[..., 0]], src_co[t[..., 1]], src_co[t[..., 2]])
     best = near[np.arange(len(ids)), np.where(near >= 0, d, np.inf).argmin(axis=1)]
-    a, b, c = (src_co[src_tris[best, k]] for k in range(3))
-    out[ids] = np.cross(b - a, c - a)
+    out[ids] = _under(src_co, src_tris, best, centres, np.asarray([_reach(co, faces[i]) for i in ids.tolist()]))
+    return out
+
+
+def _reach(co, face) -> float:
+    p = co[list(face)]
+    return 0.5 * float(np.linalg.norm(np.roll(p, -1, axis=0) - p, axis=1).max())
+
+
+def _under(src_co, src_tris, start, centres, reach) -> np.ndarray:
+    """Per query, the area-weighted normal of your original under it: the triangles joined to `start` (the closest one)
+    across shared edges whose middles lie within `reach` of the query. One closest triangle is not the surface under a
+    quad: on a bumpy scan a quad 0.2 of an edge off it over 37 triangles found the nearest few facing 115 degrees away
+    while 91% of them faced its way (Auto Fix read it as turned over). Joined across edges only, so the far side of a
+    thin wall (an ear, a lip) never counts."""
+    tn = np.cross(src_co[src_tris[:, 1]] - src_co[src_tris[:, 0]], src_co[src_tris[:, 2]] - src_co[src_tris[:, 0]])
+    mid = src_co[src_tris].mean(axis=1)
+    # triangle neighbours across shared edges, as a CSR table
+    side = np.sort(np.stack([src_tris, np.roll(src_tris, -1, axis=1)], axis=2).reshape(-1, 2), axis=1)
+    owner = np.repeat(np.arange(len(src_tris)), 3)
+    key = side[:, 0] * len(src_co) + side[:, 1]
+    order = np.argsort(key, kind="stable")
+    k, o = key[order], owner[order]
+    same = np.flatnonzero(k[1:] == k[:-1])  # neighbouring entries of one edge (an edge of 3+ triangles links each to the next)
+    a, b = np.r_[o[same], o[same + 1]], np.r_[o[same + 1], o[same]]
+    srt = np.argsort(a, kind="stable")
+    a, b = a[srt], b[srt]
+    first = np.searchsorted(a, np.arange(len(src_tris) + 1))
+    start = np.asarray(start, dtype=np.int64)
+    n = len(start)
+    seen = np.arange(n) * len(src_tris) + start  # (query, triangle) pairs as one number
+    q, t = np.arange(n), start
+    while len(t):
+        cnt = first[t + 1] - first[t]
+        q = np.repeat(q, cnt)
+        t = b[np.repeat(first[t] - np.cumsum(cnt) + cnt, cnt) + np.arange(int(cnt.sum()))]
+        near = np.linalg.norm(mid[t] - centres[q], axis=1) <= reach[q]
+        pair = np.unique(q[near] * len(src_tris) + t[near])
+        pair = pair[~np.isin(pair, seen)]
+        seen = np.r_[seen, pair]
+        q, t = pair // len(src_tris), pair % len(src_tris)
+    out = np.zeros((n, 3))
+    np.add.at(out, seen // len(src_tris), tn[seen % len(src_tris)])
+    flat = ~out.any(axis=1)  # nothing but cancelling triangles: the closest one decides, as before
+    out[flat] = tn[start[flat]]
     return out
 
 

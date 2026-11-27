@@ -174,6 +174,32 @@ class SphereJoin(unittest.TestCase):
         self.assertTrue(J.meet(np.zeros((0, 3)), [], co, faces, co, tris).why)
 
 
+class UnderTheQuad(unittest.TestCase):
+    def test_the_original_under_a_quad_not_its_one_closest_triangle(self):
+        """A flat grid facing up with one tiny tilted-over triangle pair right under the query, and a sheet facing down
+        just below it (a thin wall, not joined): the normal under the quad faces up."""
+        n = 9
+        g = np.stack(np.meshgrid(np.arange(n, dtype=float), np.arange(n, dtype=float), indexing="ij"), -1).reshape(-1, 2)
+        co = np.c_[g, np.zeros(len(g))]
+        tris = []
+        for i in range(n - 1):
+            for j in range(n - 1):
+                a, b, c, d = i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1
+                tris += [(a, b, c), (a, c, d)]
+        centre = 4 * n + 4
+        co[centre, 2] = -3.0  # the corner under the query pulled far down: its triangles lean steeply
+        wall = len(co)
+        co = np.r_[co, co[: n * n] - [0.0, 0.0, 0.2]]
+        tris += [(wall + a, wall + c, wall + b) for a, b, c in tris[: 2 * (n - 1) ** 2]]
+        tris = np.asarray(tris)
+        q = np.array([[4.0, 4.0, 0.5]])
+        start = int(np.flatnonzero((tris == centre).any(axis=1))[0])
+        up = R._under(co, tris, [start], q, np.array([3.0]))[0]
+        self.assertGreater(up[2] / np.linalg.norm(up), 0.5)
+        lone = np.cross(co[tris[start, 1]] - co[tris[start, 0]], co[tris[start, 2]] - co[tris[start, 0]])
+        self.assertLess(lone[2] / np.linalg.norm(lone), 0.5)  # the one closest triangle alone leans far over
+
+
 class Trace(unittest.TestCase):
     def test_a_spur_at_the_start_gives_the_ring(self):
         # a ring 0..7 with corner 8 hanging off 0: the walk starts at 8, so it leaves by 0 and comes back by 0
