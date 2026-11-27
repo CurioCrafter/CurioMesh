@@ -29,6 +29,7 @@ HARD_EDGES = "curiomesh.tool_hard_edges"
 EVERY = "curiomesh.tool_every"
 HUGE = 1.0e30  # Blender's "no limit" for a float property is about 3.4e38, for an int 2147483647
 SCOPES = ("SELECTION", "PART", "WHOLE")
+LAST: dict = {}  # the Session of the latest tools.preview: agentops_recipes reads the guards from its trial
 
 
 try:
@@ -469,6 +470,7 @@ def tools_preview(context, tool, settings=None, every=False, object=None):
     plan = _plan(context, tool, settings, every)
     n = len(guided.state["res"]["faces"])
     s = tidylive.work_out(context, plan.trial(), dict(plan.settings), plan.scope, plan.pick())
+    LAST["session"] = s
     out = dict(_info(s, n), tool=plan.tool.idname.partition(".")[2], name=s.trial.name, scope=plan.scope, step=_step(context), kept=False)
     out["rows"] = [] if s.cand is None else [{"key": r["key"], "words": r["words"], "cost": _py(r.get("cost"))} for r in s.cand.rows]
     refused = _refusal(s, False)
