@@ -71,7 +71,7 @@ The GitHub add-on is the fastest build inside Blender and has every feature. The
 | | |
 |---|---|
 | **Get started** | [Video tutorial](#video-tutorial) · [Install](#install) · [Quick start](#quick-start) · [Choose a use and a style](#choose-a-use-and-a-style) |
-| **The panel, in order** | [Adjust](#adjust) · [Tidy Tools, Auto Fix and History](#tidy-tools-auto-fix-and-history) · [Fix](#fix) · [UVs](#uvs) · [Finish](#finish) |
+| **The panel, in order** | [Adjust](#adjust) · [Tidy Tools, Auto Fix and History](#tidy-tools-auto-fix-and-history) · [Face Flow](#face-flow-hand-made-rows-on-faces) · [Fix](#fix) · [UVs](#uvs) · [Finish](#finish) |
 | **Going further** | [Hard Surface](#hard-surface) · [Shape the flow](#shape-the-flow) · [Parts](#parts) · [Blockout and Hulls](#blockout-and-hulls) · [Pro tab and classic tools](#pro-tab-and-classic-tools) |
 | **Trust and speed** | [How it checks results](#how-it-checks-results) · [Results](#results) · [Big scans and small PCs](#big-scans-and-small-pcs) |
 | **Around the add-on** | [Which CurioMesh?](#which-curiomesh) · [Agent skills](#agent-skills) · [FAQ](#faq) · [Known limits](#known-limits) · [Contributing](#contributing) · [Credits](#credits) · [License](#license) |
@@ -272,6 +272,22 @@ New in 0.9.9 (GitHub add-on). Between Adjust and Fix, the **Tools** section hold
 - **History.** A list under the result shows every step with its numbers. Click one to go back to it; Ctrl+Z takes the jump back again.
 
 On the marble bust, Tidy Up at full strength now leaves 525 poles where 0.9.8 left 722, with Tidiness up from 56 to 65. The full list of tools and measurements is in the [CHANGELOG](CHANGELOG.md).
+
+[Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
+
+## Face Flow: hand-made rows on faces
+
+![The marble bust face before and after Face Layout: plain Keep Detail on the left, rings round the eyes and mouth on the right](docs/images/releases/v100_face_layout.jpg)
+
+On faces, Keep Detail gives a patchwork of quads. **Face Layout** and **Rings Round** build the rows an artist would draw instead: rings round each eye and the mouth, and rows that run along the face.
+
+- **Face Layout.** Click the marks on the face: both eyes, nose tip, both mouth corners, chin and nose bridge. **Rings Round** takes the middle of one eye or socket and where its rings should end.
+- **Look first.** A live preview card shows the new rows and the face count before anything changes. Drag a mark to correct it. Apply is one Ctrl+Z.
+- **Auto Fix** places the face again where your marks were kept.
+- **Long searches show their progress.** The Join Time setting stops the search when its time runs out and keeps the best result found so far.
+- **It can say no.** On rough scans it refuses and gives the reason instead of building a bad face.
+
+An agent can drive the same tools through the agent commands (`recipes.*`, `view.pictures`, `view.points`, `result.measure`), using the `curiomesh-face-layout` and `curiomesh-rings-and-loops` skills in `skills/`. See [docs/AGENTS.md](docs/AGENTS.md).
 
 [Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
