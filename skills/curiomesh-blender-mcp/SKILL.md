@@ -60,6 +60,10 @@ Only after the user agrees: `cm("apply", mode="NEW_OBJECT")`. It writes `<name>_
 
 When `ok` is false, read `error["hint"]` and `error["details"]`; nothing was changed and `step` shows it. Do not resend the same command. `BUSY` means wait; `NO_RESULT` means run `auto.start` first; `BAD_ARGS` lists the allowed values. `INTERNAL` is a bug: tell the user and include `details["trace"]`.
 
+## 6a. Recipes, pictures and measuring
+
+The same commands go through `cm(...)`: `cm("recipes.check_marks", recipe="face_layout", marks={...})`, `cm("recipes.preview", ...)`, `cm("recipes.apply", ...)`, `cm("view.pictures", of="original", toward="front")`, `cm("view.points", view=id, pixels=[[x, y]])`, `cm("result.measure", centre=[x, y, z], radius=r)`. You may look at the scene with this server's own screenshot tool, but every 3D point you give CurioMesh comes from `view.points`, never from a guess off a screenshot. Follow `curiomesh-face-layout` and `curiomesh-rings-and-loops`; judge with `curiomesh-check-result`. `recipes.show` needs the live window and only works there.
+
 ## 6. Fix bad faces in the open scene
 
 `cm("issues.list")` for bad spots; `cm("fix.find")` then `cm("fix.run", how="ALL")` for Fix Selection (CLEAN, FLIP, UNTANGLE, RELAX, PATCH), also on chosen faces (`faces=[...]`). Compare the bad-face count in the replies. Keep going while it drops; stop when a round gains nothing, and `history.jump` back if it got worse. See `curiomesh-fix-bad-faces` for which fix suits which kind.

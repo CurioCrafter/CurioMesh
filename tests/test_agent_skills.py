@@ -30,6 +30,20 @@ COMMANDS = [
 ]
 
 
+NEW_SKILLS = ("curiomesh-understand-intent", "curiomesh-choose-tool", "curiomesh-face-layout", "curiomesh-rings-and-loops",
+              "curiomesh-read-refusals", "curiomesh-check-result", "curiomesh-game-budget")
+
+
+def command_names():
+    """Every command, read from the handler modules' source (they import bpy, so they are not imported here)."""
+    names = {"apply"}
+    for mod in ("agentcmd", "agentops_run", "agentops_tools", "agentops_parts", "parts_export", "parts_import", "agentops_recipes", "agentops_view"):
+        src = (ROOT / f"{mod}.py").read_text(encoding="utf-8")
+        names |= set(re.findall(r'^\s{0,8}"([a-z_]+\.[a-z_]+)"\s*[,:]', src, re.M))
+        names |= set(re.findall(r'@command\("([a-z_.]+)"', src))
+    return names
+
+
 def fake_blender(folder, stop, seen):
     """Plays CurioMesh: answers every inbox message in name order, as the add-on's timer does."""
     inbox, outbox = Path(folder) / "inbox", Path(folder) / "outbox"
@@ -51,6 +65,10 @@ def fake_blender(folder, stop, seen):
             tmp.write_text(json.dumps(dict(body, id=msg["id"])), encoding="utf-8")
             os.replace(tmp, outbox / path.name)
         time.sleep(0.01)
+
+
+FILE_ENDINGS = {"json", "jsonl", "py", "md", "zip", "png", "blend", "obj", "glb", "gltf", "fbx", "txt", "csv"}
+REPORT_KEYS = {"issues.per_part", "issues.totals"}  # keys of the retopo report, not commands
 
 
 class AgentSkillsTest(unittest.TestCase):
@@ -93,6 +111,34 @@ class AgentSkillsTest(unittest.TestCase):
         self.assertNotIn("4 rounds", fix)
         self.assertNotIn("at most three retries", retopo)
         self.assertIn("a round gains nothing", fix)
+
+    def test_every_command_a_skill_names_exists(self):
+        known = set(command_names())
+        areas = {n.split('.')[0] for n in known}
+        self.assertGreater(len(known), 90)
+        seen = 0
+        for path in sorted((ROOT / "skills").glob("*/SKILL.md")):
+            text = path.read_text(encoding="utf-8")
+            named = set(re.findall(r"`([a-z_]+\.[a-z_]+)[ `{]", text)) | set(re.findall(r'"command":\s*"([a-z_.]+)"', text))
+            named = {n for n in named if n.split('.')[0] in areas and n.rpartition('.')[2] not in FILE_ENDINGS and n not in REPORT_KEYS}  # `details.trace` and file names (`parts.json`) are not commands
+            for name in named:
+                seen += 1
+                self.assertIn(name, known, f"{path.parent.name} names {name}, which is not a command")
+        self.assertGreater(seen, 60)
+        for name in ("recipes.apply", "view.points", "result.measure", "history.undo"):
+            self.assertIn(name, known)
+
+    def test_new_skills_are_short_and_plain(self):
+        for name in NEW_SKILLS:
+            text = (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertLess(len(text.splitlines()), 90, name)
+            self.assertNotRegex(text.lower(), r"wreck|bench[/\\]|d:[/\\]|softwrap|quad remesher|retopoflow|zremesher", name)
+
+    def test_docs_list_the_new_commands(self):
+        agents = (ROOT / "docs" / "AGENTS.md").read_text(encoding="utf-8")
+        for name in ("recipes.apply", "recipes.check_marks", "view.pictures", "view.points", "result.measure", "recipes.close"):
+            self.assertIn(f"`{name}", agents)
+        self.assertIn("A second example session", agents)
 
     def test_blender_mcp_skill_uses_agentcmd(self):
         text = (ROOT / "skills" / "curiomesh-blender-mcp" / "SKILL.md").read_text(encoding="utf-8")
