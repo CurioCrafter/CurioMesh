@@ -27,6 +27,7 @@ import gc
 import json
 import math
 import threading
+import time
 
 import numpy as np
 
@@ -347,40 +348,72 @@ def _margin(j) -> bool:
 
 def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False, first=None, stopped=lambda: False):
     """(Candidate or None, Joined, Blend Width used) of the patch put into the result with `facejoin.prepare/finish`,
-    guarded. The join is a draw (a tiny mark move can flip it), so with `keep_going` each Blend Width tries several
-    collar sizes from one `prepare` (`_sizes`) and stops at the first join kept with margin (`_margin`); when the sizes
-    run out the best kept one wins (fewest long quads over allowed; ties to the earlier size). None kept: one ring of
-    collar wider, past every build failure (it never counts as the best), and past a guard refusal while the refused
-    count falls. It stops on a refusal no width can change (the cut grew over most of the result, among others) or
-    when a wider collar takes no more faces; then the best guard refusal seen is returned. Once a join has built, two
-    wider widths in a row that fail to build for the same reason are no gain: it stops there and says so
-    (`Joined.unbuilt`). Without `keep_going` only the collar's own size is tried (the quick preview). `first`
-    (Blend Width, size) is tried before anything else: what Again rebuilds. `stopped()` is read between tries.
-    No number of tries is capped. `Joined.tries` and `Joined.size` say how many joins were tried and which size won."""
+    guarded: `sweep` run to its end without pauses."""
+    return T.finish(sweep(base, patch_co, patch_faces, blend, keep_going, first, stopped))
+
+
+def short_words(refused, why: str) -> str:
+    """The card's few words for a refusal while Keep going looks on: "4 crossing faces"."""
+    if refused == math.inf or not why:
+        return "the join would not build"
+    n = int(refused)
+    kind = "folded quad" if "fold" in why else "crossing face" if "pass through" in why else "stretched quad"
+    return f"{n} {kind}{'s' if n != 1 else ''}"
+
+
+def sweep(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool = False, first=None, stopped=lambda: False,
+          pause=lambda: False, ctl=None):
+    """Generator returning (Candidate or None, Joined, Blend Width used) of the patch put into the result with
+    `facejoin.prepare/finish`, guarded. The join is a draw (a tiny mark move can flip it), so with `keep_going` each
+    Blend Width tries several collar sizes from one `prepare` (`_sizes`) and stops at the first join kept with margin
+    (`_margin`); when the sizes run out the best kept one wins (fewest long quads over allowed; ties to the earlier
+    size). None kept: one ring of collar wider, past every build failure (it never counts as the best), and past a
+    guard refusal while the refused count falls. It stops on a refusal no width can change (the cut grew over most of
+    the result, among others) or when a wider collar takes no more faces; then the best guard refusal seen is returned.
+    Once a join has built, two wider widths in a row that fail to build for the same reason are no gain: it stops there
+    and says so (`Joined.unbuilt`). Without `keep_going` only the collar's own size is tried (the quick preview).
+    `first` (Blend Width, size) is tried before anything else: what Again rebuilds. `stopped()` is read between tries
+    and ends the sweep with the best so far. `pause()` is read there too (the Join Time ran out): with a kept join in
+    hand the best kept so far wins; with only refusals the sweep yields, and the next `next()` goes on from that very
+    try (Keep going, nothing tried again). `ctl` (a dict) gets "tries" and "best" ((refused, why) of the fewest refused
+    so far) after every try, for the card. No number of tries is capped. `Joined.tries` and `Joined.size` say how many
+    joins were tried and which size won."""
     src_co, src_tris = _source(base)
     blend = start = max(int(blend), 0)
     best = None
     taken_before = -1
     failed: list = []  # the build failures since the last join that built: (Blend Width, why)
     tries = 0
+    ctl = {} if ctl is None else ctl
+
+    def told(refused, why):
+        nonlocal tries
+        tries += 1
+        ctl["tries"] = ctl.get("tries", 0) + 1  # every try of this run, over both sweeps
+        if refused and (ctl.get("best") is None or refused < ctl["best"][0]):
+            ctl["best"] = (refused, why)
 
     def one(width, first_size=0.0, single=False):
         """(Candidate or None, Joined, refused) of the best try at this width; returns early on a join kept with margin."""
-        nonlocal tries
         prep = facejoin.prepare(base.co, base.faces, patch_co, patch_faces, src_co, src_tris, base.project, width)
         if isinstance(prep, facejoin.Joined):
-            tries += 1
             cand, refused, why = _guarded(base, prep)
             prep.why = why
+            told(refused, why)
             return cand, prep, refused
         kept = refused_best = None
         for size, wanted in _sizes(prep, first_size):
             if (kept or refused_best) and stopped():
                 break
+            if kept is not None and pause():  # out of time with a kept join in hand: the best kept so far wins
+                ctl["timed"] = True
+                break
+            if refused_best is not None and pause():
+                yield  # paused: resumed from this size
             j = facejoin.finish(prep, wanted)
             j.size, j.width = size, width
-            tries += 1
             cand, refused, why = _guarded(base, j)
+            told(refused, why)
             if cand is not None:
                 if _margin(j) or not keep_going or single:
                     return cand, j, 0
@@ -402,11 +435,11 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
         return cand, j, width
 
     if first is not None and int(first[0]) >= 0:  # Again: the pair that was kept, before anything else
-        cand, j, _r = one(int(first[0]), float(first[1]), single=True)  # the same join, kept or not
+        cand, j, _r = yield from one(int(first[0]), float(first[1]), single=True)  # the same join, kept or not
         if cand is not None:
             return done(cand, j, int(first[0]))
     while True:
-        cand, j, refused = one(blend)
+        cand, j, refused = yield from one(blend)
         if cand is not None:
             return done(cand, j, blend)
         taken = -1 if j.taken is None else int(j.taken.sum())
@@ -424,10 +457,33 @@ def joined(base: T.Base, patch_co, patch_faces, blend: int = 1, keep_going: bool
                 break
         taken_before = taken
         blend += 1
+        if pause():
+            yield  # paused before the next width: resumed there
     if best is None:
         return done(None, j, blend)
     best[1].tried, best[1].tries = (start, blend), tries
     return None, best[1], best[2]
+
+
+JOIN_SECONDS = 600.0  # Join Time: how long Keep going looks for a join before it shows the best so far (the marble bust's whole run takes about 6.5 min here)
+
+
+def progress_words(ctl: dict) -> str:
+    """"tried 37 joins, best so far: 4 crossing faces" while Keep going looks, "" before the first try."""
+    n = int(ctl.get("tries", 0))
+    if not n:
+        return ""
+    best = ctl.get("best")
+    return f"tried {n} join{'s' if n != 1 else ''}" + (f", best so far: {short_words(*best)}" if best is not None else "")
+
+
+def paused_words(ctl: dict, seconds: float) -> str:
+    """The card when the Join Time ran out with nothing kept: what it found, and how to go on."""
+    spent = f"{seconds / 60.0:g} min" if seconds >= 60.0 else f"{seconds:g} s"
+    best = ctl.get("best")
+    found = f"; best so far: {short_words(*best)}" if best is not None else ""
+    n = int(ctl.get("tries", 0))
+    return f"Join Time ({spent}) ran out after {n} join{'s' if n != 1 else ''}{found}. Click Keep going to go on from there."
 
 
 def _widths(j) -> str:
@@ -462,7 +518,7 @@ class Recipe(T.Trial):
     layers = ("scope", "ghost", "poles", "held", "found")
     stages = ("faces", "per100", "look")
     mark_words: dict = {}
-    defaults = {"marks": "", "blend": 1, "keep_going": False}
+    defaults = {"marks": "", "blend": 1, "keep_going": False, "join_seconds": JOIN_SECONDS}
     toggles = (("keep_going", "Keep going"),)
 
     @staticmethod
@@ -500,7 +556,7 @@ class Recipe(T.Trial):
     def _key(self, base: T.Base, settings: dict) -> str:
         """What a run's join choice belongs to: the marks on your original and every setting but the choice itself."""
         marks = {k: [float(x) for x in p] for k, p in self.on_source(base, settings).items()}
-        rest = {k: v for k, v in settings.items() if k not in self.picks and k not in ("marks", "join_blend", "join_size", "source")}
+        rest = {k: v for k, v in settings.items() if k not in self.picks and k not in ("marks", "join_blend", "join_size", "join_seconds", "source")}
         return json.dumps([marks, rest, len(base.faces)], sort_keys=True, default=str)
 
     def kept_settings(self, base: T.Base, settings: dict) -> dict:
@@ -551,8 +607,17 @@ class Recipe(T.Trial):
             return T.Candidate(None, refusal=f"Place the {self.mark_words.get(missing[0], missing[0])} mark first.")
         yield 0.05
 
-        halt = threading.Event()  # Stop (the preview closed): no more tries after the one running
-        first = (int(settings.get("join_blend", -1)), float(settings.get("join_size", 1.0)))  # Again: the kept join first
+        key = self._key(base, settings)
+        going = bool(settings.get("keep_going", False)) and not rough
+        held, self._paused = getattr(self, "_paused", None), None
+        if held is not None and held[0] == key and going:  # Keep going after the Join Time ran out: on from that try
+            steps, ctl = held[1], held[2]
+        else:
+            ctl = {}
+            steps = self._steps(base, settings, src_co, src_tris, marks, going, ctl)
+        halt = ctl["halt"] = threading.Event()  # Stop (the preview closed): no more tries after the one running
+        seconds = float(settings.get("join_seconds", JOIN_SECONDS))
+        ctl["until"] = time.perf_counter() + seconds if seconds > 0.0 else math.inf
 
         def work():
             # the collector, run on this thread over the join's many small lists, holds the interpreter for 100 to
@@ -560,38 +625,29 @@ class Recipe(T.Trial):
             was = gc.isenabled()
             gc.disable()
             try:
-                return _work()
+                next(steps)
+                return None  # paused: the Join Time ran out
+            except StopIteration as done:
+                return done.value
             finally:
                 if was:
                     gc.enable()
 
-        def _work():
-            try:
-                co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
-            except ValueError as exc:
-                return None, None, None, str(exc)
-            blend, going = int(settings.get("blend", 1)), bool(settings.get("keep_going", False)) and not rough
-            cand, j, blend = joined(base, co, faces, blend, going, first, halt.is_set)
-            info["blend"] = blend
-            if cand is None and j.holes and "spokes" in info and not int(settings.get("spokes", 0)):
-                # the strip folds (or its gap is odd) where the two loops have very different counts: once more with
-                # as many sides as the cut in the result has points, so the strip is one quad per side
-                again = self.sides_for([len(h) for h in j.holes])
-                if again != info["spokes"]:
-                    try:
-                        co, faces, info2 = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=again))
-                    except ValueError:
-                        return cand, j, info, ""
-                    cand2, j2, blend2 = joined(base, co, faces, blend, going, None, halt.is_set)
-                    if cand2 is not None:
-                        info2["blend"] = blend2
-                        return cand2, j2, info2, ""
-            return cand, j, info, ""
-
+        task = tasks.run(work, "CurioMeshRecipe")
         try:
-            cand, j, info, err = yield from tasks.run(work, "CurioMeshRecipe")
+            while True:
+                try:
+                    next(task)
+                except StopIteration as done:
+                    out = done.value
+                    break
+                yield progress_words(ctl) or 0.1  # the card's title moves with the tries
         finally:
             halt.set()
+        if out is None:
+            self._paused = (key, steps, ctl)
+            return T.Candidate(None, refusal=paused_words(ctl, seconds))
+        cand, j, info, err = out
         if err:
             return T.Candidate(None, refusal=f"Kept as it was: {err}.")
         if cand is None:
@@ -605,10 +661,50 @@ class Recipe(T.Trial):
             cand.note += f"; Keep going widened Blend Width to {int(info['blend'])}"
         if getattr(j, "tries", 1) > 1:
             cand.note += f"  Keep going tried {j.tries} joins and kept the best."  # its own part of the card (translated)
+        if ctl.get("timed"):
+            cand.note += "  Join Time ran out, so it stopped looking for a better one."
         self._chosen = (self._key(base, settings), (int(info.get("blend", 1)), float(getattr(j, "size", 1.0))))
         cand.found = np.asarray(list(marks.values()), dtype=np.float64).reshape(-1, 3)
         yield 1.0
         return cand
+
+    def _steps(self, base, settings, src_co, src_tris, marks, going, ctl):
+        """Generator returning (Candidate or None, Joined, info, error): the patch, then `sweep`. It yields where the
+        Join Time ran out, and goes on from there when it is pumped again (Keep going)."""
+        first = (int(settings.get("join_blend", -1)), float(settings.get("join_size", 1.0)))  # Again: the kept join first
+        try:
+            co, faces, info = self.patch(src_co, src_tris, marks, base, settings)
+        except ValueError as exc:
+            return None, None, None, str(exc)
+
+        def stopped():
+            return ctl["halt"].is_set()
+
+        def pause():
+            return time.perf_counter() >= ctl["until"]
+
+        blend = int(settings.get("blend", 1))
+        cand, j, blend = yield from sweep(base, co, faces, blend, going, first, stopped, pause, ctl)
+        info["blend"] = blend
+        if cand is None and j.holes and "spokes" in info and not int(settings.get("spokes", 0)):
+            # the strip folds (or its gap is odd) where the two loops have very different counts: once more with
+            # as many sides as the cut in the result has points, so the strip is one quad per side
+            again = self.sides_for([len(h) for h in j.holes])
+            if again != info["spokes"]:
+                try:
+                    co, faces, info2 = self.patch(src_co, src_tris, marks, base, dict(settings, spokes=again))
+                except ValueError:
+                    return cand, j, info, ""
+                cand2, j2, blend2 = yield from sweep(base, co, faces, blend, going, None, stopped, pause, ctl)
+                if cand2 is not None:
+                    info2["blend"] = blend2
+                    return cand2, j2, info2, ""
+        return cand, j, info, ""
+
+    def goes_on(self, base: T.Base, settings: dict, key: str) -> bool:
+        """True when a click on the lit Keep going chip should go on from where the Join Time ran out (not switch it off)."""
+        held = getattr(self, "_paused", None)
+        return key == "keep_going" and bool(settings.get("keep_going")) and held is not None and held[0] == self._key(base, settings)
 
     def words(self, info: dict) -> str:
         return ""
@@ -632,7 +728,7 @@ class FaceLayout(Recipe):
         "chin": "click the front of the chin",
         "bridge": "click the bridge of the nose, between the brows",
     }
-    defaults = {"marks": "", "detail": 1.0, "faces": FACE_QUADS, "blend": 1, "keep_going": False}
+    defaults = {"marks": "", "detail": 1.0, "faces": FACE_QUADS, "blend": 1, "keep_going": False, "join_seconds": JOIN_SECONDS}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         ipd = float(np.linalg.norm(marks["eye_L"] - marks["eye_R"]))
@@ -651,7 +747,7 @@ class RingStack(Recipe):
     picks = ("end_a", "end_b")
     mark_words = {"end_a": "first end", "end_b": "second end"}
     asks = {"end_a": "click one end of the limb, handle or column", "end_b": "click the other end"}
-    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False}
+    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False, "join_seconds": JOIN_SECONDS}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         return ring_stack_patch(src_co, src_tris, marks["end_a"], marks["end_b"], base.edge, int(settings.get("spokes", 0)), int(settings.get("rings", 0)))
@@ -666,7 +762,7 @@ class RingsRound(Recipe):
     picks = ("centre", "reach")
     mark_words = {"centre": "centre", "reach": "edge of the rings"}
     asks = {"centre": "click the middle of the eye, mouth or socket", "reach": "click where the rings should end"}
-    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False}
+    defaults = {"marks": "", "spokes": 0, "rings": 0, "blend": 1, "keep_going": False, "join_seconds": JOIN_SECONDS}
 
     def patch(self, src_co, src_tris, marks, base, settings):
         reach = float(np.linalg.norm(marks["reach"] - marks["centre"]))

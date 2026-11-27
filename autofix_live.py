@@ -233,6 +233,8 @@ class AutoFixJob:
                 self.fraction = ev.progress
                 done = max(1, round(ev.progress * ev.spots)) if ev.spots else 0
                 self.status = f"Auto Fix, round {ev.round}: {name}, {min(done, ev.spots)} of {ev.spots} spots" if ev.spots else f"Auto Fix, round {ev.round}: {name}"
+            elif ev.words:  # a tool's own words for how far it is ("tried 37 joins, best so far: ...")
+                self.status = f"Auto Fix, round {ev.round}: {name}, {ev.words}"
             else:
                 self.status = f"Auto Fix, round {ev.round}: {name}, measuring"
             self._redraw()

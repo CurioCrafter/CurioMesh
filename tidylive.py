@@ -379,7 +379,9 @@ class Session:
                 progress = next(work)
             except StopIteration as done:
                 return T.diff(self.base, done.value)
-            if progress is not None:
+            if isinstance(progress, str):
+                self.status = progress  # a tool's own words for how far it is ("tried 37 joins, ...")
+            elif progress is not None:
                 self.status = ("quick preview " if rough else "working ") + f"{int(100 * float(progress))}%"
             yield
 
@@ -434,8 +436,10 @@ class Session:
                 progress = next(work)
             except StopIteration as done:
                 return done.value
-            if isinstance(progress, str):
+            if progress == "measuring":
                 self.status = "measuring look" if self.look is not None else "measuring"
+            elif isinstance(progress, str):
+                self.status = progress  # a tool's own words for how far it is ("tried 37 joins, best so far: ...")
             elif progress is not None:
                 self.status = ("quick preview " if rough else "working ") + f"{int(100 * float(progress))}%"
             yield
@@ -543,9 +547,13 @@ class Session:
             self.shown = self.cand  # dragged back to where the last exact run was: show it, nothing to work out again
 
     def toggle(self, key: str) -> None:
-        """A chip on the card's fourth row was clicked: flip that setting and work the preview out again."""
-        self.settings[key] = not bool(self.settings.get(key))
+        """A chip on the card's fourth row was clicked: flip that setting and work the preview out again. A recipe whose
+        Join Time ran out goes on from there instead (`Recipe.goes_on`): its lit Keep going chip stays on."""
+        goes_on = getattr(self.trial, "goes_on", None)
+        if not (goes_on is not None and self.base is not None and goes_on(self.base, self.settings, key)):
+            self.settings[key] = not bool(self.settings.get(key))
         self.ran_for, self.full, self.work = None, None, None  # stale: the exact run starts once it rests
+        self.cand = None  # a tool with no handle (the recipes), or one that refused, runs again too
         self.moved_at = time.perf_counter()
         self.status = "..."
 

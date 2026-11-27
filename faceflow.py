@@ -23,6 +23,7 @@ SHOW_RING_STACK = False  # 1.0: the button ships only if its gate passes; the to
 MARKS_TIP = "The marks kept last time, as points on your original mesh. Empty: click them in the viewport"
 BLEND_TIP = "Rings of faces round the new quads that are built again from your original, so they meet the new quads without a seam. Higher can take longer"
 GOING_TIP = "When the join is refused, tries again one ring wider while fewer faces are refused, and tries several joins and keeps the best"
+TIME_TIP = "How long Keep going looks for a join, in seconds, before it shows the best so far; Keep going then goes on from there. 0 looks until it is done. Higher can take longer"
 
 
 class _Recipe(tidytools._Tool):
@@ -68,6 +69,7 @@ class CURIOMESH_OT_recipe_face(_Recipe, bpy.types.Operator):
     faces: bpy.props.IntProperty(name="Face Quads", description="How many quads the face gets. 0 uses Detail instead. Higher gives more rings and can take longer", default=R.FACE_QUADS, min=0, soft_max=6000, max=10000000)
     blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
     keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
+    join_seconds: bpy.props.FloatProperty(name="Join Time", description=TIME_TIP, default=R.JOIN_SECONDS, min=0.0, soft_max=3600.0, max=1e9)
 
 
 class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
@@ -83,6 +85,7 @@ class CURIOMESH_OT_recipe_ring_stack(_Recipe, bpy.types.Operator):
     rings: bpy.props.IntProperty(name="Rings", description="Rings between the two ends. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=100, max=100000)
     blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
     keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
+    join_seconds: bpy.props.FloatProperty(name="Join Time", description=TIME_TIP, default=R.JOIN_SECONDS, min=0.0, soft_max=3600.0, max=1e9)
 
 
 class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
@@ -98,6 +101,7 @@ class CURIOMESH_OT_recipe_rings_round(_Recipe, bpy.types.Operator):
     rings: bpy.props.IntProperty(name="Rings", description="Rings round the centre. 0 picks them from the quad size of the result. Higher can take longer", default=0, min=0, soft_max=40, max=100000)
     blend: bpy.props.IntProperty(name="Blend Width", description=BLEND_TIP, default=1, min=0, soft_max=8, max=100000)
     keep_going: bpy.props.BoolProperty(name="Keep Going", description=GOING_TIP, default=False)
+    join_seconds: bpy.props.FloatProperty(name="Join Time", description=TIME_TIP, default=R.JOIN_SECONDS, min=0.0, soft_max=3600.0, max=1e9)
 
 
 CLASSES = (CURIOMESH_OT_recipe_face, CURIOMESH_OT_recipe_ring_stack, CURIOMESH_OT_recipe_rings_round)

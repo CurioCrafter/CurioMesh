@@ -571,4 +571,5 @@ def _relay(work, rnd, i, trial, count):
             progress = next(work)
         except StopIteration as done:
             return done.value
-        yield Event("working", rnd, i, trial, spots=count, progress=float(progress) if isinstance(progress, (int, float)) else -1.0)
+        words = progress if isinstance(progress, str) and progress != "measuring" else ""  # a tool's own words ("tried 37 joins, ...")
+        yield Event("working", rnd, i, trial, spots=count, progress=float(progress) if isinstance(progress, (int, float)) else -1.0, words=words)
