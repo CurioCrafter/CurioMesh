@@ -116,7 +116,7 @@ def script():
 
     run("recipes.show", recipe="rings_round", marks=MARKS)
     yield from wait_live()
-    kept = run("recipes.close", keep=True, allow_worse=True)
+    kept = run("recipes.close", keep=True)
     faces1 = faces_n()
     ok(kept["ok"] and H.current() == step0 + 1, f"recipes.close keep true: step {step0} -> {H.current()}, faces {faces0} -> {faces1}")
     yield

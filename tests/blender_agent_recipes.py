@@ -185,17 +185,19 @@ for length, kg in variants:
             ok(isinstance(p["per100"], list) and len(p["per100"]) == 2, f"recipes.preview: per100 {p['per100']}")
     if p["would_keep"] and chosen is None:
         chosen = (length, kg)
-WORSE = False  # a sphere's result is already clean: a ring adds poles, so it is kept only with allow_worse (as a person's choice)
+WORSE = False  # a sphere's result is already clean: a ring adds poles. The button keeps it anyway (the person's call), with a warning
 if chosen is None and p["problem"] and p["problem"]["reason"] == "worse":
     chosen, WORSE = variants[0], True
-    print("INFO every variant is refused as worse on this clean sphere: apply and again use allow_worse", flush=True)
+    print("INFO every variant is worse on this clean sphere: apply keeps it with a warning, as the button does", flush=True)
 ok(chosen is not None, f"the sphere accepts Rings Round in some variant: {chosen}")
 
 if chosen is not None:
     length, kg = chosen
     marks = rr_marks(length)
     # --- apply: one History step, the marks are kept
-    ap = run("recipes.apply", recipe="rings_round", marks=marks, keep_going=kg, allow_worse=WORSE)
+    ap = run("recipes.apply", recipe="rings_round", marks=marks, keep_going=kg)
+    if WORSE:
+        ok(ap["ok"] and ap["result"]["would_keep"] is False and "would not keep" in ap["result"]["warning"].lower(), f"a worse recipe is kept with the warning: {ap['result'].get('warning') if ap['ok'] else ap['error']}")
     applied_faces, applied_hash, step_a = faces_n(), vhash(), step()
     ok(ap["ok"] and step_a == step0 + 1 and ap["step"] == step_a, f"recipes.apply: step {step0} -> {step_a}, faces {faces0} -> {applied_faces}" + ("" if ap["ok"] else f" ({ap['error']})"))
     ok(ap["ok"] and set(ap["result"]["kept_marks"]) == {"centre", "reach"}, "recipes.apply returns the kept marks")
@@ -220,7 +222,7 @@ if chosen is not None:
 
     # --- again
     s_before = step()
-    ag = run("recipes.again", allow_worse=WORSE)
+    ag = run("recipes.again")
     if ag["ok"]:
         ratio = faces_n() / max(applied_faces, 1)
         ok(0.85 <= ratio <= 1.15 and step() == s_before + 1, f"recipes.again: faces {applied_faces} -> {faces_n()} (step {s_before} -> {step()})")

@@ -18,7 +18,7 @@ Where to read the reason: a command error has `error.code`, `message`, `hint`, `
 | `fold` or `cross` | `keep_going: true`. If still refused, Blend Width up by 1. If still refused, move `reach` in by 10 percent (Rings Round) or lower Face Quads (Face Layout). |
 | `long` | `keep_going: true` (it tries several joins). Then Blend Width 2. Then stop. |
 | `look` | Do not change the cap. Tell the person the change in percent and what cap would keep it. They decide. |
-| `worse` or `no_better` | Leave it. The result was already better there. |
+| `worse` or `no_better` | Leave it. The result was already better there. A recipe (`recipes.apply`, `again`, `close`) is still kept, as the button keeps it: the reply has `would_keep: false` and a `warning`. Tell the person the warning and offer `history.undo`. |
 
 Face Layout refused twice on a bearded or rough head: use Rings Round on each eye and the mouth.
 

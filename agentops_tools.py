@@ -346,6 +346,14 @@ def _one_pass(context, plan, keep: bool, keep_going: bool, allow_worse: bool, be
     if refused:
         p.update(code=refused[0], why=refused[1], hint=refused[2], details=refused[3])
         return p
+    strict = _refusal(s, False) if allow_worse else None  # kept anyway: say what Auto Fix's rule would have said
+    if strict:
+        from .triadq import autofix
+
+        reason = strict[3].get("reason", "")
+        p["warning"] = f"Auto Fix would not keep this: {autofix.WHY[reason]}." if reason in autofix.WHY else strict[1]  # the card's own words
+    else:
+        p["warning"] = ""
     p["gain"] = gained(s.cand)
     if not keep or (keep_going and not p["gain"]):
         p["why"] = "" if not keep else "gained nothing"
@@ -373,7 +381,7 @@ def _passes_reply(context, plan, passes, why_ended: str, before_faces: int, seco
         "kept": len(kept),
         "ended": why_ended,
         "faces": [before_faces, len(guided.state["res"]["faces"])],
-        "passes": [{k: p[k] for k in ("kept", "gain", "readout", "numbers", "faces", "moved_most", "poles_gone", "poles_new", "note", "why", "code") if k in p} for p in passes],
+        "passes": [{k: p[k] for k in ("kept", "gain", "readout", "numbers", "faces", "moved_most", "poles_gone", "poles_new", "note", "why", "code", "warning") if k in p} for p in passes],
     }
     if why_ended == "time":
         out["hint"] = f"Stopped after {seconds:.0f} s so Blender is not held up. tools.again with keep_going goes on from here"

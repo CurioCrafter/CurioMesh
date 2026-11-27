@@ -384,19 +384,27 @@ def recipes_preview(context, recipe, marks, settings=None, object=None):
     })
 
 
-def recipes_apply(context, recipe, marks, settings=None, keep_going=False, allow_worse=False, object=None):
-    """Keep it: one History step. keep_going is the recipe's own Keep Going (widens Blend Width, tries several joins)."""
+def recipes_apply(context, recipe, marks, settings=None, keep_going=False, object=None):
+    """Keep it: one History step. keep_going is the recipe's own Keep Going (widens Blend Width, tries several joins).
+    The button's rule: a run that is not better is still kept (it is the person's call), with Auto Fix's words as a
+    warning and would_keep false; only a real refusal (a guard, the layout, Most Detail Loss) keeps nothing."""
     r = _recipe(recipe)
     given = dict(settings or {}, marks=_marks_setting(r, marks))
     if keep_going:
         given["keep_going"] = True  # the recipe's own setting; tools_run's keep_going would also repeat whole passes
     _gate(context, object)
-    reply = A.tools_run(context, r.short, given, allow_worse=bool(allow_worse))
+    reply = A.tools_run(context, r.short, given, allow_worse=True)
     kept = _kept(context).get(r.label)
-    return dict(reply, recipe=r.key, step=A._step(context), kept_marks=kept_entry(kept)["marks"] if kept else {})
+    return dict(_warned(reply), recipe=r.key, step=A._step(context), kept_marks=kept_entry(kept)["marks"] if kept else {})
 
 
-def recipes_again(context, recipe=None, keep_going=False, allow_worse=False, object=None):
+def _warned(reply) -> dict:
+    """would_keep and the warning of a kept recipe run, at the top of the reply."""
+    warning = next((p.get("warning") for p in reply.get("passes", ()) if p.get("warning")), "")
+    return dict(reply, would_keep=not warning, warning=warning)
+
+
+def recipes_again(context, recipe=None, keep_going=False, object=None):
     """Build the kept marks again on the result as it is now, the kept join first."""
     avail = _available()
     ts = _ts(context)
@@ -413,7 +421,7 @@ def recipes_again(context, recipe=None, keep_going=False, allow_worse=False, obj
     if not kept:
         raise ToolError("NOT_FOUND", f"Nothing is kept for {r.label}", "Keep it first with recipes.apply", {"kept": sorted(_kept(context))})
     if ts.last_tool == r.idname and not keep_going:
-        reply = A.tools_again(context, False, bool(allow_worse))
+        reply = A.tools_again(context, False, True)
     else:
         known = {e["name"] for e in A._schema_of(r.idname)}
         given = {k: v for k, v in kept.items() if k in known}
@@ -421,8 +429,8 @@ def recipes_again(context, recipe=None, keep_going=False, allow_worse=False, obj
             given["keep_going"] = True
         plan = A._plan(context, r.short, given)
         plan.settings.update({k: kept[k] for k in ("join_blend", "join_size") if k in kept})  # the kept join is built first, as tools_again does
-        reply = A._run(context, plan, False, bool(allow_worse), None)
-    return dict(reply, recipe=r.key, step=A._step(context))
+        reply = A._run(context, plan, False, True, None)
+    return dict(_warned(reply), recipe=r.key, step=A._step(context))
 
 
 def recipes_kept(context, object=None):
@@ -475,7 +483,7 @@ def recipes_check_marks(context, recipe, marks, object=None):
 
 
 _RECIPE = {"type": "string", "description": "face_layout or rings_round (or the tool id recipe_face, recipe_rings_round)"}
-_RUN = {"keep_going": {"type": "boolean", "description": "The recipe's own Keep Going: widen Blend Width and try several joins"}, "allow_worse": {"type": "boolean"}}
+_RUN = {"keep_going": {"type": "boolean", "description": "The recipe's own Keep Going: widen Blend Width and try several joins"}}
 
 # --------------------------------------------------------------------------- live preview (recipes.show, live, move, close)
 # The person's own Look First preview, opened with an agent's marks: the same operator a click opens, its ghost, card
@@ -578,7 +586,7 @@ def recipes_move(context, mark, to, object=None):
     return recipes_live(context)
 
 
-def recipes_close(context, keep, allow_worse=False, object=None):
+def recipes_close(context, keep, object=None):
     """Close the open preview. keep false is Esc (nothing changes); keep true keeps it with the marks as they are now."""
     from . import tidylive
 
@@ -592,7 +600,7 @@ def recipes_close(context, keep, allow_worse=False, object=None):
     known = {e["name"] for e in A._schema_of(r.idname)} - set(r.trial.picks) - {"marks"}
     settings = {k: v for k, v in s.settings.items() if k in known}
     tidylive.close("")
-    return dict(recipes_apply(context, r.key, marks, settings, allow_worse=bool(allow_worse)), closed=True)
+    return dict(recipes_apply(context, r.key, marks, settings), closed=True)
 
 
 COMMANDS = {
@@ -605,6 +613,6 @@ COMMANDS = {
     "recipes.show": A._cmd(recipes_show, "Live window only: open the recipe's normal preview with these marks placed, so the person sees the new quads and the card and can drag any mark. Nothing is kept until they press Enter (or you call recipes.close keep true when they say so). Headless: NEEDS_WINDOW.", {"recipe": _RECIPE, "marks": _MARKS, "settings": _SETTINGS}, ["recipe", "marks"]),
     "recipes.live": A._cmd(recipes_live, "The open recipe preview: where each mark is now (after the person's drags), whether it is still working, the card's numbers and why it would not keep."),
     "recipes.move": A._cmd(recipes_move, "Move one mark of the open preview to [x, y, z]; the others stay. It is worked out again.", {"mark": {"type": "string"}, "to": {"type": "array", "items": {"type": "number"}}}, ["mark", "to"]),
-    "recipes.close": A._cmd(recipes_close, "Close the open recipe preview. keep false is Esc. keep true keeps it with the marks as they are now: one History step, the same as recipes.apply (allow_worse as there).", {"keep": {"type": "boolean"}, "allow_worse": {"type": "boolean"}}, ["keep"], True),
+    "recipes.close": A._cmd(recipes_close, "Close the open recipe preview. keep false is Esc. keep true keeps it with the marks as they are now: one History step, the same as recipes.apply.", {"keep": {"type": "boolean"}}, ["keep"], True),
     "recipes.check_marks": A._cmd(recipes_check_marks, "Measure marks without changing anything: distance of each to your original, and for Face Layout eye distance, mirror error, top-to-bottom order, mouth width and whether right is on the model's right. Returns numbers and plain warnings, each with the mark it is about.", {"recipe": _RECIPE, "marks": _MARKS}, ["recipe", "marks"]),
 }
