@@ -478,7 +478,122 @@ _RECIPE = {"type": "string", "description": "face_layout or rings_round (or the 
 _RUN = {"keep_going": {"type": "boolean", "description": "The recipe's own Keep Going: widen Blend Width and try several joins"}, "allow_worse": {"type": "boolean"}}
 
 # --------------------------------------------------------------------------- live preview (recipes.show, live, move, close)
-# (the lead adds these four commands here, above COMMANDS)
+# The person's own Look First preview, opened with an agent's marks: the same operator a click opens, its ghost, card
+# and draggable marks. The agent reads it and moves marks on request; Apply stays the person's (Enter), or the agent's
+# recipes.close {keep: true} when the person says so, which keeps through tools.run (the same commit as headless).
+
+
+def _window_view(context):
+    """(window, 3D view area, its main region) of a live window, or NEEDS_WINDOW."""
+    import bpy
+
+    if bpy.app.background:
+        raise ToolError("NEEDS_WINDOW", "The live preview needs a Blender window", "Headless: use recipes.preview for the card and view.pictures to see the marks")
+    windows = ([context.window] if getattr(context, "window", None) is not None else []) + list(context.window_manager.windows)
+    for w in windows:
+        for area in w.screen.areas:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                if region is not None:
+                    return w, area, region
+    raise ToolError("NEEDS_WINDOW", "No 3D view is open to draw the preview in", "Open a 3D view, or use recipes.preview and view.pictures")
+
+
+def _open_session():
+    """The open recipe preview's Session, or NOT_FOUND."""
+    from . import tidylive
+    from .triadq import recipes as TR
+
+    s = tidylive.live["session"]
+    if s is None or s.closed or not isinstance(s.trial, TR.Recipe):
+        raise ToolError("NOT_FOUND", "No recipe preview is open", "Open one with recipes.show")
+    return s
+
+
+def _session_recipe(s):
+    from . import faceflow
+
+    t = next(t for t in faceflow.TOOLS if t.label == s.trial.name)
+    return _recipe(t.idname)
+
+
+def _marks_now(s) -> dict:
+    """Where each mark is now (after the person's drags), as points on your original."""
+    pts = s.trial.on_source(s.base, s.settings) if s.base is not None else {k: np.asarray(v) for k, v in setting_to_marks(s.settings.get("marks")).items()}
+    return {k: [float(x) for x in p] for k, p in pts.items()}
+
+
+def recipes_show(context, recipe, marks, settings=None, object=None):
+    """Open the normal Look First preview with these marks placed: the person sees the ghost and the card and can drag any mark."""
+    import bpy
+
+    r = _recipe(recipe)
+    text = _marks_setting(r, marks)
+    window, area, region = _window_view(context)
+    _gate(context, object)
+    schema = A._schema_of(r.idname)
+    given = A.check_settings([e for e in schema if e["name"] not in r.trial.picks], dict(settings or {}))
+    op = getattr(bpy.ops.curiomesh, r.short)
+    with context.temp_override(window=window, area=area, region=region):
+        done = op("INVOKE_DEFAULT", **dict(given, marks=text))
+    if "RUNNING_MODAL" not in done:
+        raise ToolError("NOT_READY", f"{r.label} did not open: {', '.join(sorted(done))}", "Ask the person to press the button: the marks are kept on its Marks setting", {"returned": sorted(done)})
+    return dict(recipes_live(context), opened=True)
+
+
+def recipes_live(context, object=None):
+    """The open preview: which recipe, where each mark is now, what it is doing, the card and why it would not keep."""
+    from . import guided, tidylive
+
+    A._object(object)
+    s = _open_session()
+    r = _session_recipe(s)
+    working = s.work is not None or s.stale()
+    card = A._info(s, len(guided.state["res"]["faces"])) if guided.state["res"] is not None else {}
+    why = "" if working else tidylive.why_not_kept(s)
+    return A._py({
+        "recipe": r.key,
+        "marks": _marks_now(s),
+        "status": s.status,
+        "waiting_for": s.waiting(),
+        "working": working,
+        "ready_to_keep": s.ready_to_keep(),
+        "faces": card.get("faces"),
+        "note": card.get("note", ""),
+        "readout": card.get("readout", ""),
+        "numbers": card.get("numbers", []),
+        "problem": None if not why else {"reason": reason_code(why, s.proposal.reason if s.proposal is not None else ""), "message": why},
+    })
+
+
+def recipes_move(context, mark, to, object=None):
+    """Move one mark of the open preview to a new point; the other marks stay where they are and it is worked out again."""
+    A._object(object)
+    s = _open_session()
+    if mark not in s.trial.picks:
+        raise ToolError("BAD_ARGS", f"no mark called {mark!r}", "recipes.live lists the marks", {"argument": "mark", "allowed": list(s.trial.picks)})
+    now = _marks_now(s)
+    now[mark] = _point(to, mark)
+    s.set_line(marks=json.dumps(now), **{mark: -1})  # a dragged corner would win over the point: let it go
+    return recipes_live(context)
+
+
+def recipes_close(context, keep, object=None):
+    """Close the open preview. keep false is Esc (nothing changes); keep true keeps it with the marks as they are now."""
+    from . import tidylive
+
+    A._object(object)
+    s = _open_session()
+    if not keep:
+        tidylive.close("")
+        return {"closed": True, "kept": False}
+    r = _session_recipe(s)
+    marks = _marks_now(s)
+    known = {e["name"] for e in A._schema_of(r.idname)} - set(r.trial.picks) - {"marks"}
+    settings = {k: v for k, v in s.settings.items() if k in known}
+    tidylive.close("")
+    return dict(recipes_apply(context, r.key, marks, settings), closed=True)
+
 
 COMMANDS = {
     "recipes.list": A._cmd(recipes_list, "Each recipe (Face Layout, Rings Round): what it is for, its marks in order with the words a person is asked, and its settings."),
@@ -487,5 +602,9 @@ COMMANDS = {
     "recipes.again": A._cmd(recipes_again, "Build the kept marks again on the result as it is now, the kept join first. recipe may be left out when the last tool was a recipe.", {"recipe": _RECIPE, **_RUN}, edits=True),
     "recipes.kept": A._cmd(recipes_kept, "The marks (as [x, y, z]) and settings kept for each recipe."),
     "recipes.forget": A._cmd(recipes_forget, "Forget one recipe's kept marks, so Auto Fix stops placing it again. One History step: undo brings them back.", {"recipe": _RECIPE}, ["recipe"], True),
+    "recipes.show": A._cmd(recipes_show, "Live window only: open the recipe's normal preview with these marks placed, so the person sees the new quads and the card and can drag any mark. Nothing is kept until they press Enter (or you call recipes.close keep true when they say so). Headless: NEEDS_WINDOW.", {"recipe": _RECIPE, "marks": _MARKS, "settings": _SETTINGS}, ["recipe", "marks"]),
+    "recipes.live": A._cmd(recipes_live, "The open recipe preview: where each mark is now (after the person's drags), whether it is still working, the card's numbers and why it would not keep."),
+    "recipes.move": A._cmd(recipes_move, "Move one mark of the open preview to [x, y, z]; the others stay. It is worked out again.", {"mark": {"type": "string"}, "to": {"type": "array", "items": {"type": "number"}}}, ["mark", "to"]),
+    "recipes.close": A._cmd(recipes_close, "Close the open recipe preview. keep false is Esc. keep true keeps it with the marks as they are now: one History step, the same as recipes.apply.", {"keep": {"type": "boolean"}}, ["keep"], True),
     "recipes.check_marks": A._cmd(recipes_check_marks, "Measure marks without changing anything: distance of each to your original, and for Face Layout eye distance, mirror error, top-to-bottom order, mouth width and whether right is on the model's right. Returns numbers and plain warnings, each with the mark it is about.", {"recipe": _RECIPE, "marks": _MARKS}, ["recipe", "marks"]),
 }
