@@ -32,13 +32,25 @@
   between fine new rows and the coarser rows round it is spaced by length.
 - **Spinning edges at poles is judged on the whole result.** Auto puts back the turns that make a face fold, cross or
   turn inward, and the whole step when Loop Quality would drop.
+- **The face tools show their search.** The card says how many joins it has tried and the best so far ("tried 37 joins,
+  best so far: 4 crossing faces"). A new Join Time setting (10 minutes by default; 0 looks until done) stops a long
+  search with the best so far, and Keep going carries on from where it stopped.
+- **Agents can drive the face tools.** New agent commands place, check and move marks, preview with the card's numbers,
+  apply, run Again, forget kept marks, take pictures of the model and turn a picture's pixel into a point on it, and
+  measure rings and poles in a region. All of them go through the same code as the buttons and are one Ctrl+Z each.
+  Seven new skills teach an agent to turn plain wishes ("loops round the eyes", "under 5k faces") into those commands,
+  place the face marks, pick the right tool, read a refusal and try the next thing, and check the result.
+- **More join fixes:** a mesh split along its UV seams is no longer stitched shut where the face meets it; Again builds the
+  same face from kept marks; Auto Fix judges a new quad by the original under the whole quad; joins on big scans are
+  about three times faster.
 
 ### Known limits
-- Face Layout is made for human faces. Other heads, animals and masks may be refused or need other tools.
+- Face Layout is made for human faces. Other heads, animals and masks may be refused or need other tools. Some rough scans
+  of faces are refused too (the card says why, for example faces that would pass through each other).
 - The face count can change when a mark moves, even a little: the join is sensitive to where the cut falls.
 - Previews on big scans can take minutes. Stop works at any time.
-- On some models with parts pressed together, Auto can leave a few more folded or crossing faces than 0.9.x left.
-  Redo Rough Spots is the next step there.
+- On a few models (parts pressed together, some skulls) Auto can leave a few more folded or crossing faces than 0.9.x
+  left, while its rows are better. Redo Rough Spots is the next step there.
 
 ## 0.9.9 - 2026-11-11
 
