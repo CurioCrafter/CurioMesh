@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - unreleased
+## 1.0.0 - 2026-12-04
 
 - **The verdict is never stale.** After Auto Fix or a Tidy Tool changes the mesh, the verdict, the bad-spot count, Fix Bad Spots
   and the red overlay are looked for again on the new mesh (in the background, so Blender stays usable). Until that is done
