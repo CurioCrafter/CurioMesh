@@ -17,7 +17,7 @@ from triadq import autofix as A  # noqa: E402
 from triadq import recipes as R  # noqa: E402
 from triadq import ringfamily as RF  # noqa: E402
 from triadq import trial as T  # noqa: E402
-from test_facejoin import quad_sphere  # noqa: E402
+from test_facejoin import FAST, NO_FAST, quad_sphere  # noqa: E402
 
 
 def sphere_case():
@@ -35,6 +35,7 @@ def events(make_base, plan):
 
 
 class AutoMarks(unittest.TestCase):
+    @unittest.skipUnless(FAST, NO_FAST)
     def test_kept_marks_run_the_buttons_run_and_judgement(self):
         co, faces, source, project, kept = sphere_case()
         button = T.finish(A.propose(R.RingsRound(), T.make_base(co, faces, project=project, pick={"source": source}), dict(kept)))
