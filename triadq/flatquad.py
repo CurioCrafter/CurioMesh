@@ -709,7 +709,6 @@ def make_closable(mesh: MeshData) -> tuple[MeshData, int]:
 def pair_and_close(
     coarse: MeshData, *, seed_count: int = 2, force_quads: bool = True, field_mode: str = "SMOOTH",
     feature_angle_deg: float = 60.0, cancelled=None, guide_edges: tuple = (), keep_quads: bool = False, join_triangles: bool = False, chunk_faces: int = 0, merge_triangles: bool = False,
-    blocked=frozenset(),
 ) -> tuple[MeshData, RemeshReport]:
     """Repair, pair with TRIAD-Q, then close every connected piece on its own.
 
@@ -721,12 +720,11 @@ def pair_and_close(
     quads. A piece neither can close is opened along its bad edges or, at the last, split without the validity check.
     With `keep_quads`, quads in `coarse` (grids already built) stay whole and only the triangles get paired.
     With `chunk_faces`, pairing runs per region of that size, for less memory on a huge mesh: a few more triangles are left at the seams.
-    `blocked`: corner sets (frozensets of vertex ids) of kept quads that no joining or closing path may pass through.
     """
 
     cancel_with(cancelled)
     try:
-        return _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_deg, guide_edges, keep_quads, join_triangles, chunk_faces, merge_triangles, blocked)
+        return _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_deg, guide_edges, keep_quads, join_triangles, chunk_faces, merge_triangles)
     finally:
         cancel_with(None)
 
@@ -816,7 +814,7 @@ def _joined(first: FlatFaces, second: FlatFaces) -> FlatFaces:
     return FlatFaces(np.concatenate((first.indptr, second.indptr[1:] + first.indptr[-1])), np.concatenate((first.flat, second.flat)))
 
 
-def _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_deg, guide_edges, keep_quads, join_triangles, chunk_faces=0, merge_triangles=False, blocked=frozenset()):
+def _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_deg, guide_edges, keep_quads, join_triangles, chunk_faces=0, merge_triangles=False):
     repaired, _added = make_closable(coarse)
     check_cancelled()
     kept = None
@@ -843,8 +841,8 @@ def _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_d
     if merge_triangles:
         paired = collapse_loose_triangles(paired)[0]
     if join_triangles:
-        paired = join_loose_triangles(paired, blocked=blocked)[0]
-    closed, sparse, split, open_pieces, forced = _close_pieces(paired, blocked)
+        paired = join_loose_triangles(paired)[0]
+    closed, sparse, split, open_pieces, forced = _close_pieces(paired)
     solver.forced_pieces = forced
     solver.closure_applied = True
     solver.closure_method = "PARITY_PATH" if not split and not open_pieces else "PER_PIECE"
@@ -858,7 +856,7 @@ def _pair_and_close(coarse, seed_count, force_quads, field_mode, feature_angle_d
     return closed, solver
 
 
-def _close_piece(piece: MeshData, blocked=frozenset()) -> tuple[MeshData, int]:
+def _close_piece(piece: MeshData) -> tuple[MeshData, int]:
     """(all-quad piece, 0 if closed by ParityPath, 1 by corner closure, 2 if it has only quads left as they were, 3 if forced).
 
     One bad edge must not leave a whole piece in triangles. A piece that won't close is opened along its non-manifold
@@ -867,7 +865,7 @@ def _close_piece(piece: MeshData, blocked=frozenset()) -> tuple[MeshData, int]:
 
     opened, added = make_closable(piece)
     for attempt in ((piece, opened) if added else (piece,)):
-        for kind, closure in enumerate((lambda m: parity_path_closure_unpairing(m, blocked=blocked), quad_only_closure)):
+        for kind, closure in enumerate((parity_path_closure_unpairing, quad_only_closure)):
             try:
                 return closure(attempt), kind
             except ValueError:
@@ -877,10 +875,10 @@ def _close_piece(piece: MeshData, blocked=frozenset()) -> tuple[MeshData, int]:
     return quad_only_closure(opened, checked=False), 3
 
 
-def _close_pieces(paired: MeshData, blocked=frozenset()) -> tuple[MeshData, int, int, int]:
+def _close_pieces(paired: MeshData) -> tuple[MeshData, int, int, int]:
     """(closed mesh, pieces closed by ParityPath, by corner closure, left as all-quad, forced with no check of the quads)."""
 
-    fast = _turbo.close_pieces(paired, math.cos(math.radians(MAX_QUAD_WARP_DEGREES))) if _turbo is not None and not blocked else None
+    fast = _turbo.close_pieces(paired, math.cos(math.radians(MAX_QUAD_WARP_DEGREES))) if _turbo is not None else None
     if fast is not None:
         check_cancelled()
         return (fast[0], *fast[1])
@@ -908,7 +906,7 @@ def _close_pieces(paired: MeshData, blocked=frozenset()) -> tuple[MeshData, int,
         if all(len(face) == 4 for face in piece.faces) and topology_summary(piece).all_quads:
             kind = 0
         else:
-            result, kind = _close_piece(piece, frozenset(frozenset(local[v] for v in f) for f in blocked if f <= local.keys()))
+            result, kind = _close_piece(piece)
         counts[kind] += 1
         points.append(result.vertices)
         faces.extend(tuple(v + offset for v in face) for face in result.faces)

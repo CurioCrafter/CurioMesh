@@ -118,15 +118,6 @@ class JoinTests(unittest.TestCase):
         closed = _close_pieces(MeshData(np.asarray(points), faces, ["0"] * 4))[0]
         self.assertTrue(all(len(face) == 4 for face in closed.faces))
 
-    def test_blocked_quads_are_never_passed_through(self):
-        mesh = self.strip(3)
-        middle = mesh.faces[2]
-        blocked = frozenset({frozenset(middle)})
-        self.assertEqual(join_loose_triangles(mesh, blocked=blocked)[1], 0)  # the only path runs through the middle quad
-        closed = _close_pieces(mesh, blocked)[0]
-        self.assertTrue(all(len(face) == 4 for face in closed.faces))
-        self.assertIn(frozenset(middle), {frozenset(f) for f in closed.faces})
-
     def test_a_lone_triangle_is_left_for_closure(self):
         mesh = MeshData(np.asarray([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]), [(0, 1, 2)], ["0"])
         result, joined = join_loose_triangles(mesh)

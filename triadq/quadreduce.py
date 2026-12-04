@@ -24,7 +24,6 @@ from .types import MeshData
 
 MIN_QUALITY = 0.15  # no new quad worse than this, on `patch.quad_quality`'s scale (> 0 means convex and warped < 60 degrees)
 MOST_TURNED = math.cos(math.radians(25.0))  # no face may turn further than this in one removal
-STRETCH_ASPECT = 8.0  # a quad this many times longer than it is wide is a stray strip, not a row (the recipes' guard too)
 MOST_FACES_AT_CORNER = 8
 JOIN_QUALITY = 0.1  # the worst quad allowed when joining leftover triangles
 DISSOLVE_SHARE = 0.002  # a corner may leave the surface by this share of the object's size when its two quads merge
@@ -432,17 +431,17 @@ def _cut_hexagon(hexagon: list[int], points, free_chord, facings=()) -> tuple[li
     return best, [middle]
 
 
-def join_loose_triangles(mesh: MeshData, farthest: int = 8, blocked=frozenset()) -> tuple[MeshData, int]:
+def join_loose_triangles(mesh: MeshData, farthest: int = 8) -> tuple[MeshData, int]:
     """Join leftover triangles two at a time along a path of quads. Returns (mesh, triangles joined).
 
     Closure splits all three edges of a leftover triangle, and each split runs on through the mesh, which costs about
     seven quads per triangle. A triangle only needs one extra corner, though: a triangle and its neighbouring quad have
     five sides, and one split on the far side of the quad makes six, which is two quads. Each quad further along the
     path has two splits and becomes two quads. So a path of k quads costs k - 2 more faces in all, and nothing changes
-    outside it. What can't be joined this way is left for closure. `blocked`: corner sets of faces no path enters.
+    outside it. What can't be joined this way is left for closure.
     """
 
-    fast = _turbo.join_loose_triangles(mesh, farthest) if _turbo is not None and not blocked else None
+    fast = _turbo.join_loose_triangles(mesh, farthest) if _turbo is not None else None
     if fast is not None:
         return fast
     points = [tuple(p) for p in np.asarray(mesh.vertices, dtype=np.float64).tolist()]
@@ -457,7 +456,6 @@ def join_loose_triangles(mesh: MeshData, farthest: int = 8, blocked=frozenset())
         for edge in edges(face):
             users.setdefault(edge, []).append(index)
     loose = {k for k, face in enumerate(faces) if len(face) == 3}
-    stop = {k for k, face in enumerate(faces) if blocked and frozenset(face) in blocked}
 
     def merged(first: list[int], face: tuple[int, ...]) -> list[int] | None:
         """The outline of a polygon and a face that shares exactly one edge with it."""
@@ -556,7 +554,7 @@ def join_loose_triangles(mesh: MeshData, farthest: int = 8, blocked=frozenset())
             for f in level:
                 for edge in edges(faces[f]):
                     for other in users[edge]:
-                        if other in parents or other in stop or materials[other] != materials[start]:
+                        if other in parents or materials[other] != materials[start]:
                             continue
                         parents[other] = f
                         if other in loose:

@@ -82,23 +82,6 @@ class RedrawTests(unittest.TestCase):
         self.assertEqual(summary.quads, summary.faces)
 
 
-    def test_a_turn_may_not_make_a_stray_strip(self):
-        from triadq.quadreduce import _dot, _normal
-
-        mesh = box(10)
-        reducer = ChordReducer(mesh)
-        at = {tuple(np.round(p, 6)): k for k, p in enumerate(np.asarray(mesh.vertices).tolist())}
-
-        def quad(*corners):  # corners on the x = 0 side, turned to face the way that side's faces do
-            q = [at[(0.0, round(y, 6), round(z, 6))] for y, z in corners]
-            old = _normal([reducer.points[v] for v in reducer.faces[0]])
-            return q if _dot(_normal([reducer.points[v] for v in q]), old) > 0 else q[::-1]
-
-        square = quad((0.0, 0.0), (0.1, 0.0), (0.1, 0.1), (0.0, 0.1))
-        thin = quad((0.0, 0.0), (1.0, 0.0), (1.0, 0.1), (0.0, 0.1))  # 10:1, over the 8:1 guard
-        self.assertTrue(reducer._turn_fits(0, 1, square, square, 1))
-        self.assertFalse(reducer._turn_fits(0, 1, thin, square, 1))
-
     def test_freezing_after_a_restore_skips_corners_that_are_gone(self):
         reducer = ChordReducer(turned_edge(box(6)))
         saved = reducer.save()
@@ -124,22 +107,6 @@ class RedrawTests(unittest.TestCase):
         self.assertEqual(reducer.alive, sum(1 for f in reducer.faces if f is not None))
         self.assertEqual(topology_summary(reducer.result()).non_manifold_edges, 0)
         self.assertEqual(topology_summary(reducer.result()).boundary_edges, 0)
-
-
-class KeptTurnsTests(unittest.TestCase):
-    def test_a_turn_that_adds_a_bad_face_goes_back_and_the_rest_stay_unless_loop_quality_falls(self):
-        from triadq.chords import kept_turns
-
-        old = [(k, k + 1, k + 7, k + 6) for k in range(5)]  # a row of five quads
-        new = list(old)
-        for f in (0, 3):  # spin the edge between quads f and f + 1 (hexagon a b c d e g, other diagonal)
-            a, b, c, d, e, g = f, f + 1, f + 2, f + 8, f + 7, f + 6
-            new[f], new[f + 1] = (a, b, c, d), (d, e, g, a)
-        bad_if_first_turned = lambda faces: (np.array([tuple(faces[0]) != old[0]] + [False] * 4), faces)  # noqa: E731
-        kept = kept_turns(old, new, bad_if_first_turned, lambda faces: sum(tuple(f) != o for f, o in zip(faces, old)))
-        self.assertEqual(kept[:2], old[:2])  # the turn that made a bad face is undone
-        self.assertEqual(kept[3:], new[3:])  # the other one stays
-        self.assertIsNone(kept_turns(old, new, bad_if_first_turned, lambda faces: -sum(tuple(f) != o for f, o in zip(faces, old))))
 
 
 class JudgeTests(unittest.TestCase):

@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-from .quadreduce import MIN_QUALITY, MOST_TURNED, STRETCH_ASPECT, QuadReducer, _cross, _dot, _normal, _quality, _sub
+from .quadreduce import MIN_QUALITY, MOST_TURNED, QuadReducer, _cross, _dot, _normal, _quality, _sub
 from .topology import _turbo
 from .types import MeshData
 
@@ -239,62 +239,6 @@ class PictureJudge:
                 if abs(m[0] * nx + m[1] * ny + m[2] * nz) < cosine or abs(gap) > far:
                     wrong += 1
         return wrong
-
-
-def _aspect(quad) -> float:
-    """Longest side over shortest."""
-    sides = [math.dist(quad[k], quad[(k + 1) % len(quad)]) for k in range(len(quad))]
-    return max(sides) / max(min(sides), 1e-30)
-
-
-def turn_groups(old, new) -> list[list[int]]:
-    """The faces spinning edges changed, in groups that share an edge before or after: each group covers the same area
-    as before, so putting one group's old faces back leaves a whole mesh."""
-    changed = [k for k in range(len(old)) if tuple(old[k]) != tuple(new[k])]
-    parent = {k: k for k in changed}
-
-    def root(k):
-        while parent[k] != k:
-            parent[k] = parent[parent[k]]
-            k = parent[k]
-        return k
-
-    by_edge: dict[tuple[int, int], int] = {}
-    for k in changed:
-        for face in (tuple(old[k]), tuple(new[k])):
-            for a, b in zip(face, face[1:] + face[:1]):
-                parent[root(by_edge.setdefault((min(a, b), max(a, b)), k))] = root(k)
-    groups: dict[int, list[int]] = {}
-    for k in changed:
-        groups.setdefault(root(k), []).append(k)
-    return list(groups.values())
-
-
-def kept_turns(old, new, check, quality):
-    """The spun faces `new` judged as a whole against `old` (same faces, edges spun): groups of turns touching a face
-    that is bad now and was not before go back until there are no more bad faces than before; then all of it goes
-    back if Loop Quality fell. `check(faces)` -> (bad mask per face of the result, corners per face in these vertex
-    numbers); the result may have more faces than `faces` (copies), always in the same order. `quality(faces)` -> the
-    Loop Quality the user sees. Returns the kept faces, or None when no turn is kept."""
-    old = [tuple(f) for f in old]
-    faces = [tuple(f) for f in new]
-    was = check(old)[0]
-    groups = turn_groups(old, faces)
-    while groups:
-        bad, corners = check(faces)
-        if bad.sum() <= was.sum():
-            break
-        marked = {int(v) for i in np.flatnonzero(bad & ~was).tolist() for v in corners[i]}
-        hit = [any(v in marked for k in g for v in faces[k]) for g in groups]
-        if not any(hit):  # worse, and not where any turn is: keep none
-            return None
-        for group in (g for g, h in zip(groups, hit) if h):
-            for k in group:
-                faces[k] = old[k]
-        groups = [g for g, h in zip(groups, hit) if not h]
-    if not groups or quality(faces) < quality(old):
-        return None
-    return faces
 
 
 class ChordReducer(QuadReducer):
@@ -720,9 +664,6 @@ class ChordReducer(QuadReducer):
         new_one, new_two = [points[v] for v in first], [points[v] for v in second]
         old_one, old_two = [points[v] for v in faces[f]], [points[v] for v in faces[g]]
         if _quality(new_one) < NEW_QUALITY or _quality(new_two) < NEW_QUALITY:
-            return False
-        stretch = max(_aspect(new_one), _aspect(new_two))  # a turn may not make a stray strip the two quads were not already
-        if stretch > STRETCH_ASPECT and stretch > max(_aspect(old_one), _aspect(old_two)):
             return False
         if _dot(_normal(new_one), _normal(old_one)) < MOST_TURNED or _dot(_normal(new_two), _normal(old_two)) < MOST_TURNED:
             return False

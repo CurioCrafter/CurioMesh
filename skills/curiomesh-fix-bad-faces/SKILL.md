@@ -50,8 +50,6 @@ Use `.obj` or `.blend` for the result you fix (retopo with `--out result.obj`). 
 - No `--original`: Flip Inward and Untangle cannot run (the report says so). Ask for the original file.
 - For a Blender that is open, `curiomesh-agent` has the same fixes as commands (`fix.run`, `autofix.run`) with History to step back.
 
-Switch skill when the faces are fine but the rows or rings are wrong (wavy rows, no loops round an eye): see `curiomesh-choose-tool` and `curiomesh-check-result`.
-
 ## Report back
 
 Give before and after `bad` and the per-kind counts, which steps were kept, the output file, and what is still bad.

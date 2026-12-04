@@ -36,7 +36,7 @@ from .translations import tr
 
 STRENGTHS = (0.25, 0.5, 0.75, 1.0)  # worked out once; the slider shows the nearest one at or below it. 0.25: poles cleaned, 0.5: quads settled, 0.75 and 1: loops straightened half and fully
 GAP = 0.1  # seconds between looks at the worker thread
-FACE_ARRAYS = ("mat", "piece", "parts", "new", "locked", "chart", "recipe")  # per-face numbers of a result that organizing carries along
+FACE_ARRAYS = ("mat", "piece", "parts", "new", "locked", "chart")  # per-face numbers of a result that organizing carries along
 SETTLE_PULL = "smooth"  # neighbours' middle; "settle" (rectangles and straight loops) measured the same view change with a few more slivers on five test models
 REDRAW = True  # redraw messy patches around poles as grids (False: only spin edges, faces stay as they are)
 

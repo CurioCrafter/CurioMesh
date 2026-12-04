@@ -46,14 +46,6 @@ Use this when a few parts are bad and you can build better topology for them you
 6. Read `result.numbers` and the bad spots of the new faces (reported, not blocking). If it is worse, step back.
 7. To share the parts in an issue report, `parts.report {parts, note}` writes a zip; CurioMesh sends nothing. Tell the user it contains pieces of their mesh.
 
-## 5. Recipes, pictures and measuring (1.0)
-
-- `recipes.list`, `recipes.check_marks`, `recipes.preview`, `recipes.apply`, `recipes.again`, `recipes.kept`, `recipes.forget`: Face Layout and Rings Round from named 3D marks. In a window also `recipes.show`, `recipes.live`, `recipes.move`, `recipes.close`.
-- `view.pictures`, `view.points`, `view.pixel`: pictures of the original and the result, and the 3D point under a pixel. This is how you place marks.
-- `result.measure {centre?, radius?, faces?}`: numbers for a region (rings, poles, short strips, quads).
-
-Skills to read next: `curiomesh-understand-intent` (a wish into commands), `curiomesh-choose-tool`, `curiomesh-face-layout`, `curiomesh-rings-and-loops`, `curiomesh-read-refusals` (when a command refuses), `curiomesh-check-result` (judge before saying it is good), `curiomesh-game-budget`.
-
 ## Honest limits
 
 The commands run on Blender's main thread, one at a time. A big model's Auto still takes minutes. Part exchange needs a result that allows part redos.

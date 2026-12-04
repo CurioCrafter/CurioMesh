@@ -71,8 +71,6 @@ it: it is the full set. This table is the starting set.
 | Parts | `parts.list`, `parts.select {parts, extend?}`, `parts.worst {count}`, `parts.rename`, `parts.lock`, `parts.merge`, `parts.halve`, `parts.from_faces {faces}`, `parts.redo {parts, use?, method?, detail?}`, `parts.tries {part}`, `parts.use_try {part, index}`, `parts.keep_original {parts}`, `parts.export`, `parts.import`, `parts.report` |
 | History and undo | `history.list`, `history.jump {step}`, `history.undo`, `history.redo` |
 | Bake, LOD, export | `lod.make {lod0, lod1, lod2}`, `bake.set {detail, size, sets}`, `export.game {...}`, `export.file {path}`, `job.export_folder {folder, effort}`, `job.import_result {path}` |
-| Recipes (Face Layout, Rings Round) | `recipes.list`, `recipes.check_marks {recipe, marks}`, `recipes.preview {recipe, marks, settings?}`, `recipes.apply {recipe, marks, settings?, keep_going?}`, `recipes.again {recipe?, keep_going?}`, `recipes.kept`, `recipes.forget {recipe}`. Live window only: `recipes.show {recipe, marks, settings?}`, `recipes.live`, `recipes.move {mark, to}`, `recipes.close {keep}`. Recipe names: `face_layout`, `rings_round`. Marks are named 3D points on the original |
-| Pictures and measuring | `view.pictures {of, toward?, pixels?, wire?, marks?, folder?}`, `view.points {view, pixels}`, `view.pixel {view, points}`, `result.measure {centre?, radius?, faces?}` |
 
 Things to know:
 
@@ -130,7 +128,7 @@ still be running: ask `job.status` before you send the command again.
 An agent over MCP (or the mailbox) fixing one model for a game. Each line is one command and what the agent reads.
 
 ```
- 1  session.info                          -> CurioMesh 1.0.0, Blender 4.2, active "Crate", no result yet
+ 1  session.info                          -> CurioMesh 0.9.9, Blender 4.2, active "Crate", no result yet
  2  use.pick {"use": "GAME"}              -> ok
  3  auto.start                            -> running: true
  4  job.wait {"seconds": 60}              -> running: true, "Part 9 of 14"   (ask again; no cap on asking)
@@ -143,28 +141,3 @@ An agent over MCP (or the mailbox) fixing one model for a game. Each line is one
 ```
 
 The loop in the skill is the same every time: list, act, read the numbers, keep the step or step back.
-
-## A second example session: Face Layout on a head
-
-Marks are placed from pictures, checked, previewed, kept, measured, undone and rebuilt. Each line is one command.
-
-```
- 1  session.info                                   -> active "Head", no result yet
- 2  auto.start                                     -> running: true
- 3  job.wait {"seconds": 120}                      -> running: false (ask again if true)
- 4  view.pictures {"of": "original", "toward": "front"}   -> view id and PNG path; read the pixel of each mark
-    view.points {"view": id, "pixels": [[210,180], ...]}  -> a 3D point per pixel
- 5  recipes.check_marks {"recipe": "face_layout", "marks": {...}}  -> ok: true, or warnings to fix
- 6  recipes.preview {"recipe": "face_layout", "marks": {...}}      -> would_keep: true, faces [before, after], per100
- 7  recipes.apply {"recipe": "face_layout", "marks": {...}}        -> step +1
- 8  result.measure {"centre": [..], "radius": r}   -> at each eye and the mouth: closed_rings 2 or more, no pole on the rings
- 9  history.undo                                   -> faces back as before, kept marks gone
-10  history.redo                                   -> faces as after the apply
-11  recipes.again                                  -> same face count (built from the kept marks)
-12  history.jump {"step": 1}                       -> back to the first step
-13  autofix.set {"ticks": {"marks": true}}
-    autofix.run                                    -> the face is placed again from the kept marks
-```
-
-In a window the person can drag a mark before Apply: `recipes.show`, then `recipes.live` to read the corrected marks,
-then `recipes.close {"keep": true}`. Headless, `recipes.show` answers `NEEDS_WINDOW`; use `recipes.preview`.

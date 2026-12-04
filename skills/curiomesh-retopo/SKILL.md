@@ -72,8 +72,6 @@ Change one thing per retry and keep the best result. Keep retrying while the num
 
 Tell the user: output path, faces before and after, quads %, view changed %, the issue totals, and what you changed on any retry. Say plainly if it still has bad faces.
 
-Switch skill when: you need edge loops round an eye or mouth, a face layout, or a game budget with LODs: use `curiomesh-agent` and `curiomesh-choose-tool` (they steer an open Blender step by step).
-
 ## Honest limits
 
 Quads can look slanted on smooth surfaces. Fine ornaments go jagged at high reduction. It does not place edge loops for joints on its own. Baking (`--bake normal`, `--bake-size 2048`) runs Cycles inside Blender and can take minutes.

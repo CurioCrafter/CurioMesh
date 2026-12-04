@@ -510,16 +510,8 @@ def _toggle_edge(edges: set[tuple[int, int]], edge: tuple[int, int]) -> None:
         edges.add(edge)
 
 
-def blocked_faces(mesh: MeshData, blocked) -> set[int]:
-    """Indices of the faces of `mesh` whose corners are one of `blocked` (corner sets: faces paths may not enter)."""
-
-    if not blocked:
-        return set()
-    return {k for k, face in enumerate(mesh.faces) if frozenset(face) in blocked}
-
-
 def _parity_path_edges(
-    mesh: MeshData, frozen: frozenset[tuple[int, int]] = frozenset(), blocked=frozenset()
+    mesh: MeshData, frozen: frozenset[tuple[int, int]] = frozenset()
 ) -> set[tuple[int, int]]:
     """Solve sparse transition parity on the quadrilateral dual graph.
 
@@ -530,12 +522,8 @@ def _parity_path_edges(
     quad-only dual, with mesh boundaries acting as exterior terminals. Paths
     are combined by symmetric difference, so overlaps cancel exactly.
     `frozen` edges are always split and never used as exterior exits.
-    `blocked` (corner sets of faces, e.g. a recipe's quads) are faces no path
-    passes through: one can still end a path when a triangle beside it already
-    splits it, but never carries one on.
     """
 
-    stop = blocked_faces(mesh, blocked)
     occurrences = _edge_occurrences(mesh.faces)
     selected: set[tuple[int, int]] = {
         tuple(sorted((face[corner], face[(corner + 1) % len(face)])))
@@ -550,7 +538,7 @@ def _parity_path_edges(
             raise ValueError(f"Edge {edge} has {len(uses)} incident faces.")
         if len(uses) == 1:
             face_index = uses[0][0]
-            if len(mesh.faces[face_index]) == 4 and edge not in frozen and face_index not in stop:
+            if len(mesh.faces[face_index]) == 4 and edge not in frozen:
                 boundary_by_face[face_index].append(edge)
         elif len(uses) == 2:
             first, second = uses[0][0], uses[1][0]
@@ -575,49 +563,43 @@ def _parity_path_edges(
     }
     while terminals:
         start = min(terminals)
-        # A blocked face no path can get out of without entering another blocked face (all its free neighbours
-        # are triangles) is searched again with nothing blocked: the fewest faces are cut, never the whole piece.
-        for avoid in (stop, set()) if stop else (stop,):
-            distances = {start: 0}
-            parents: dict[int, tuple[int, tuple[int, int]]] = {}
-            queue = deque([start])
-            # Every candidate costs at least its BFS distance, so once the queue
-            # reaches the best known cost no cheaper (or tie-breaking) target
-            # remains undiscovered and the search can stop.
-            best_cost = 1 if start in boundary_by_face else math.inf
-            while queue:
-                current = queue.popleft()
-                if distances[current] >= best_cost:
-                    break
-                if current in avoid and current != start:
-                    continue
-                for linked, edge in adjacency[current]:
-                    if linked in distances or (linked in avoid and linked not in terminals):
-                        continue
-                    distance = distances[current] + 1
-                    distances[linked] = distance
-                    parents[linked] = (current, edge)
-                    queue.append(linked)
-                    if linked in terminals:
-                        best_cost = min(best_cost, distance)
-                    elif linked in boundary_by_face:
-                        best_cost = min(best_cost, distance + 1)
-
-            # Pairing to another transition quad costs one edge per dual step.
-            # Reaching the exterior additionally costs one boundary edge. On an
-            # equal cost, prefer face-to-face pairing because it discharges two
-            # terminals.
-            candidates: list[tuple[int, int, int, tuple[int, int], int | None]] = []
-            for target in sorted(terminals - {start}):
-                if target in distances:
-                    candidates.append((distances[target], 0, target, (-1, -1), target))
-            for target, boundary_edges in sorted(boundary_by_face.items()):
-                if target not in distances:
-                    continue
-                for edge in boundary_edges:
-                    candidates.append((distances[target] + 1, 1, target, edge, None))
-            if candidates:
+        distances = {start: 0}
+        parents: dict[int, tuple[int, tuple[int, int]]] = {}
+        queue = deque([start])
+        # Every candidate costs at least its BFS distance, so once the queue
+        # reaches the best known cost no cheaper (or tie-breaking) target
+        # remains undiscovered and the search can stop.
+        best_cost = 1 if start in boundary_by_face else math.inf
+        while queue:
+            current = queue.popleft()
+            if distances[current] >= best_cost:
                 break
+            for linked, edge in adjacency[current]:
+                if linked in distances:
+                    continue
+                distance = distances[current] + 1
+                distances[linked] = distance
+                parents[linked] = (current, edge)
+                queue.append(linked)
+                if linked in terminals:
+                    best_cost = min(best_cost, distance)
+                elif linked in boundary_by_face:
+                    best_cost = min(best_cost, distance + 1)
+
+        # Pairing to another transition quad costs one edge per dual step.
+        # Reaching the exterior additionally costs one boundary edge. On an
+        # equal cost, prefer face-to-face pairing because it discharges two
+        # terminals.
+        candidates: list[tuple[int, int, int, tuple[int, int], int | None]] = []
+        for target in sorted(terminals - {start}):
+            if target in distances:
+                candidates.append((distances[target], 0, target, (-1, -1), target))
+        for target, boundary_edges in sorted(boundary_by_face.items()):
+            if target not in distances:
+                continue
+            for edge in boundary_edges:
+                candidates.append((distances[target] + 1, 1, target, edge, None))
+
         if not candidates:
             raise ValueError(
                 "Transition parity cannot be discharged through quad-only "
@@ -733,9 +715,8 @@ def parity_path_quad_closure(
     validation_vertices: np.ndarray | None = None,
     validation_required: bool = True,
     allow_invalid: bool = False,
-    blocked=frozenset(),
 ) -> MeshData:
-    """Convert a triangle/quad mesh with a sparse parity-path closure. `blocked`: see `_parity_path_edges`.
+    """Convert a triangle/quad mesh with a sparse parity-path closure.
 
     Valid unaffected quads remain one face. Odd triangle cells are connected
     in the dual graph or routed to a boundary; only edges on those paths are
@@ -777,10 +758,10 @@ def parity_path_quad_closure(
 
     frozen_midpoints = frozen_midpoints or {}
     selected_edges = (
-        _turbo.parity_path_edges(mesh, frozenset(frozen_midpoints)) if _turbo is not None and not blocked else None
+        _turbo.parity_path_edges(mesh, frozenset(frozen_midpoints)) if _turbo is not None else None
     )
     if selected_edges is None:  # an empty set is a valid native answer
-        selected_edges = _parity_path_edges(mesh, frozenset(frozen_midpoints), blocked)
+        selected_edges = _parity_path_edges(mesh, frozenset(frozen_midpoints))
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     output_vertices = vertices.tolist()
     midpoint_indices: dict[tuple[int, int], int] = {}
@@ -970,19 +951,18 @@ def parity_path_quad_closure(
     return result
 
 
-def _unclosable_quads(mesh: MeshData, blocked=frozenset()) -> list[int]:
-    """Quads ParityPath would refuse: every template for them comes out warped or folded (never a `blocked` one)."""
+def _unclosable_quads(mesh: MeshData) -> list[int]:
+    """Quads ParityPath would refuse: every template for them comes out warped or folded."""
 
-    selected = _turbo.parity_path_edges(mesh, frozenset()) if _turbo is not None and not blocked else None
+    selected = _turbo.parity_path_edges(mesh, frozenset()) if _turbo is not None else None
     if selected is None:
-        selected = _parity_path_edges(mesh, frozenset(), blocked)
-    stop = blocked_faces(mesh, blocked)
+        selected = _parity_path_edges(mesh, frozenset())
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     midpoints = {edge: len(vertices) + k for k, edge in enumerate(sorted(selected))}
     middles = [(vertices[a] + vertices[b]) * 0.5 for a, b in sorted(selected)]
     output = np.vstack([vertices, *middles]) if middles else vertices
     rows = _parity_template_validity(mesh, vertices, output, selected, midpoints)
-    return [k for k, row in enumerate(rows) if not any(row) and len(mesh.faces[k]) == 4 and k not in stop]
+    return [k for k, row in enumerate(rows) if not any(row) and len(mesh.faces[k]) == 4]
 
 
 def _unpair_quads(mesh: MeshData, quads: list[int]) -> MeshData:
@@ -1006,16 +986,15 @@ def _unpair_quads(mesh: MeshData, quads: list[int]) -> MeshData:
     return MeshData(vertices=vertices, faces=faces, face_materials=materials, name=mesh.name)
 
 
-def parity_path_closure_unpairing(mesh: MeshData, *, tries: int = 8, blocked=frozenset()) -> MeshData:
-    """ParityPath closure, giving back the few quads it can't keep so they can't cost the rest of the piece its quads.
-    `blocked`: corner sets of faces no path passes through (see `_parity_path_edges`)."""
+def parity_path_closure_unpairing(mesh: MeshData, *, tries: int = 8) -> MeshData:
+    """ParityPath closure, giving back the few quads it can't keep so they can't cost the rest of the piece its quads."""
 
     for _ in range(tries):
-        quads = _unclosable_quads(mesh, blocked)
+        quads = _unclosable_quads(mesh)
         if not quads:
             break
         mesh = _unpair_quads(mesh, quads)
-    return parity_path_quad_closure(mesh, blocked=blocked)
+    return parity_path_quad_closure(mesh)
 
 
 def quad_only_closure(

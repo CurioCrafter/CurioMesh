@@ -80,7 +80,6 @@ def snapshot(context=None) -> dict:
         "curve_sig": guided.state.get("curve_sig"),  # the search's inputs for this result: an undone Tweak does not restart it
         "strip_sel": faceloops.fl["sel"],  # (result, element): only shown while that result is on screen
         "bake_step": int((context or bpy.context).scene.get(BAKE_KEY, 0)),  # which pixels baked images had (triadq.uvbake)
-        "recipe_marks": getattr(settings((context or bpy.context).scene), "recipe_marks", None),  # what Auto Fix places again
     }
 
 
@@ -123,9 +122,6 @@ def restore(context, snap: dict, sliders: bool = False) -> bool:
     if sliders and gs is not None and snap["sliders"]:
         for k, v in snap["sliders"].items():
             gs[k] = v  # no update: the snapshot already holds what they show
-    ts = settings(context.scene)
-    if sliders and ts is not None and isinstance(snap.get("recipe_marks"), str):  # a jump back before a recipe's Apply forgets its marks
-        ts.recipe_marks = snap["recipe_marks"]
     changed = snap["res"] is not shown
     source = guided.state_source()
     if changed and snap["res"] is not None and source is not None:
@@ -436,7 +432,6 @@ class CURIOMESH_PG_tools(bpy.types.PropertyGroup):
     last_name: bpy.props.StringProperty(name="Last Tool Name", description="The name of the last tool you kept", default="")
     last_numbers: bpy.props.StringProperty(name="Last Numbers", description="What the last tool you kept changed", default="")
     last_settings: bpy.props.StringProperty(name="Last Settings", description="The settings the last tool was kept with", default="")
-    recipe_marks: bpy.props.StringProperty(name="Kept Marks", description="The marks and settings each recipe (Face Layout, Rings Round) was last kept with, so Auto Fix places it again on a new result", default="")
 
 
 CLASSES = (CURIOMESH_PG_tools, CURIOMESH_OT_history_jump)

@@ -25,7 +25,7 @@ except ImportError:  # loaded as a plain module (tests)
 
 FORMAT = "curiomesh-parts"
 READS = (1, 0)  # the newest format version this reader knows
-MADE_BY = "CurioMesh 1.0.0"
+MADE_BY = "CurioMesh 0.9.9"
 MAX_CORNERS = 64
 TOLERANCE = 1e-6  # share of the object's size within which a returned border point counts as the stored one
 

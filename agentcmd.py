@@ -18,7 +18,7 @@ import importlib
 import time
 import traceback
 
-HANDLER_MODULES = ("agentops_run", "agentops_tools", "agentops_parts", "parts_export", "parts_import", "agentops_recipes", "agentops_view")
+HANDLER_MODULES = ("agentops_run", "agentops_tools", "agentops_parts", "parts_export", "parts_import")
 
 CODES = {
     "BAD_ARGS": "Missing or wrong argument. details gives the allowed values or range.",

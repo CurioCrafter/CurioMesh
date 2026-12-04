@@ -17,11 +17,9 @@ import numpy as np
 try:  # inside the add-on, or on its own for the tests
     from . import guides
     from .triadq import patch
-    from .triadq.facejoin import zip_loops as _zip
 except ImportError:
     import guides
     from triadq import patch
-    from triadq.facejoin import zip_loops as _zip
 
 MARGIN = 0.75  # triangles this many gaps beyond the outer loop are cut away too; the gap they leave is zipped shut
 
@@ -79,6 +77,43 @@ def _outline(rows: int, cols: int, closed: bool, base: int) -> list[list[int]]:
 def _turn(xyz: np.ndarray, loop, normal: np.ndarray) -> float:
     p = xyz[loop]
     return float((np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0) * normal).sum())
+
+
+def _fatness(t: np.ndarray) -> float:
+    """Area over the squared longest side: large for a fat triangle, near 0 for a sliver."""
+    area = 0.5 * float(np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0])))
+    return area / max(float(max(np.linalg.norm(t[k] - t[(k + 1) % 3]) for k in range(3))) ** 2, 1e-30)
+
+
+def _zip(xyz: np.ndarray, P: list[int], Q: list[int], mode: int) -> list[tuple[int, int, int]]:
+    """Triangles that close the gap between two loops that run the same way. Mode 0 takes the shorter diagonal, 1 walks both in step by distance along them, 2 takes the fatter triangle."""
+    a, b = len(P), len(Q)
+    first = int(np.argmin(np.linalg.norm(xyz[P] - xyz[Q[0]], axis=1)))
+    P = P[first:] + P[:first]
+
+    def share(loop):
+        p = xyz[loop + loop[:1]]
+        at = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))))
+        return at / max(at[-1], 1e-30)
+
+    sp, sq = share(P), share(Q)
+    out, i, j = [], 0, 0
+    while i < a or j < b:
+        pi, pn, qj, qn = P[i % a], P[(i + 1) % a], Q[j % b], Q[(j + 1) % b]
+        if i >= a:
+            turn_q = True
+        elif j >= b:
+            turn_q = False
+        elif mode == 1:
+            turn_q = bool(sq[j + 1] < sp[i + 1])
+        elif mode == 2:
+            turn_q = _fatness(xyz[[pi, qn, qj]]) > _fatness(xyz[[pi, pn, qj]])
+        else:
+            turn_q = bool(np.linalg.norm(xyz[pi] - xyz[qn]) < np.linalg.norm(xyz[pn] - xyz[qj]))
+        out.append((pi, qn, qj) if turn_q else (pi, pn, qj))
+        j += int(turn_q)
+        i += int(not turn_q)
+    return out
 
 
 def _clean(near: np.ndarray, tris: np.ndarray, alive: np.ndarray, bodies: int):

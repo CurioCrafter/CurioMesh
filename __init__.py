@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CurioMesh",
     "author": "CurioCrafter",
-    "version": (1, 0, 0),
+    "version": (0, 9, 9),
     "blender": (3, 6, 0),
     "location": "3D View > N-panel > CurioMesh",
     "category": "Mesh",
@@ -22,7 +22,7 @@ from .operators import (
     CURIOMESH_OT_compute_metrics,
     CURIOMESH_OT_remesh,
 )
-from . import batch, faceflow, fix_select, game_export, guided, history, live, overlay, panel, region, tidytools
+from . import batch, fix_select, game_export, guided, history, live, overlay, panel, region, tidytools
 from . import agent_mailbox, help, parts_export, parts_import, promptgen  # main-only
 from . import uv_panel  # main-only: uv
 from .ui import CURIOMESH_PG_settings, PANEL_CLASSES, apply_category
@@ -316,7 +316,6 @@ def register():
     guided.register()
     history.register()
     tidytools.register()
-    faceflow.register()
     fix_select.register()
     game_export.register()
     uv_panel.register()  # main-only: uv
@@ -343,7 +342,6 @@ def unregister():
     uv_panel.unregister()  # main-only: uv
     game_export.unregister()
     fix_select.unregister()
-    faceflow.unregister()
     tidytools.unregister()
     history.unregister()
     guided.unregister()
