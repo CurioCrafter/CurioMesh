@@ -1619,6 +1619,9 @@ def register() -> None:
 
 
 def unregister() -> None:
+    if bpy.app.timers.is_registered(_recount_tick):
+        bpy.app.timers.unregister(_recount_tick)
+    recount.update(want=None, task=None)
     close("")
     _remove_handlers()
     _SOURCE_KEEP.clear()

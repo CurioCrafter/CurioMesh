@@ -350,7 +350,7 @@ MESSAGES = {
     "Ctrl+Z undoes the last thing you did, Ctrl+Shift+Z does it again. Nothing is lost by trying.": "Ctrl+Z で直前の操作を元に戻し、Ctrl+Shift+Z でやり直します。試しても失われるものはありません。",
     "Ctrl+Z: undo": "Ctrl+Z: 元に戻す",
     "Ctrl+Z: undo edit": "Ctrl+Z: 編集を元に戻す",
-    "CurioMesh 1.0.0": "CurioMesh 0.9.9",
+    "CurioMesh 1.0.0": "CurioMesh 1.0.0",
     "CurioMesh AI prompt": "CurioMesh AI プロンプト",
     "CurioMesh Game Asset (.fbx/.glb/.obj)": "CurioMesh ゲームアセット (.fbx/.glb/.obj)",
     "CurioMesh Pro": "CurioMesh Pro",

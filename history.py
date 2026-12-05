@@ -130,6 +130,10 @@ def restore(context, snap: dict, sliders: bool = False) -> bool:
     source = guided.state_source()
     if changed and snap["res"] is not None and source is not None:
         guided._build_preview(context, source, snap["res"], uvs=False, mesh=ladder._make_mesh(guided.PREVIEW_NAME + "_Mesh", snap["res"], source))
+    if changed and snap["res"] is not None and snap["res"].get("issues_stale"):  # left before its bad spots were counted
+        from . import tidylive
+
+        tidylive.refresh_issues(snap["res"])
     guided.state["draw_key"] = None
     overlay.tag_redraw()
     return changed
