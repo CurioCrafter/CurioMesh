@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 - TBD-2026-12
+## 1.0.0 - 2026-12-05
 
 Across 54 test models, Auto against 0.9.9: Loop Quality rose on 40 and fell by more than 2 points on none (median 15.6 to 17.2),
 with the biggest gains on hard surface. Face Flow is new and experimental.
