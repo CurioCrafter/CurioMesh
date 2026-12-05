@@ -1,7 +1,11 @@
 # Changelog
 
-## 1.0.0 - 2026-12-04
+## 1.0.0 - TBD-2026-12
 
+Across 54 test models, Auto against 0.9.9: Loop Quality rose on 40 and fell by more than 2 points on none (median 15.6 to 17.2),
+with the biggest gains on hard surface. Face Flow is new and experimental.
+
+### Better results everywhere
 - **The verdict is never stale.** After Auto Fix or a Tidy Tool changes the mesh, the verdict, the bad-spot count, Fix Bad Spots
   and the red overlay are looked for again on the new mesh (in the background, so Blender stays usable). Until that is done
   the panel says "Checking the new result for bad spots..." instead of showing the old numbers.
@@ -16,9 +20,13 @@
 - **Redo Rough Spots tooltip** no longer says "recommended" for an option that is off by default; it says when to turn it on.
 - **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
   default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
+- **Spinning edges at poles is judged on the whole result.** Auto puts back the turns that make a face fold, cross or
+  turn inward, and the whole step when Loop Quality would drop.
+
+### Face Flow (experimental)
 - **Face Flow (experimental): Face Layout and Rings Round** under Face Loops in Adjust. Click a few marks on the result
   (the eyes, nose, mouth corners, chin and nose bridge; the middle of an eye or socket and where its rings end) and that
-  part gets hand-made rows: rings round the eyes and mouth, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
+  part gets rows the way an artist would lay them: rings round the eyes and mouth, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
   the look changes after baking) before anything changes; drag a mark and the preview follows. Apply is one Ctrl+Z and
   one History step; Again opens on the same marks. If the new quads would fold, pass through other faces or change the
   look by more than Most Detail Loss after baking, the part stays as it was and the card says why.
@@ -30,8 +38,6 @@
   full precision, so Again gives the same faces you applied; new quads face the way the original does; a held-back part says
   what keeping it would take (look change, faces added, the limit) and follows Most Detail Loss live; the step-down band
   between fine new rows and the coarser rows round it is spaced by length.
-- **Spinning edges at poles is judged on the whole result.** Auto puts back the turns that make a face fold, cross or
-  turn inward, and the whole step when Loop Quality would drop.
 - **The face tools show their search.** The card says how many joins it has tried and the best so far ("tried 37 joins,
   best so far: 4 crossing faces"). A new Join Time setting (10 minutes by default; 0 looks until done) stops a long
   search with the best so far, and Keep going carries on from where it stopped.
@@ -51,6 +57,10 @@
 - Previews on big scans can take minutes. Stop works at any time.
 - On a few models (parts pressed together, some skulls) Auto can leave a few more folded or crossing faces than 0.9.x
   left, while its rows are better. Redo Rough Spots is the next step there.
+- Face Flow is experimental and not yet at the level of a hand-made face; only the marked face gets rings, and the join to the
+  rest of the head can leave poles and a few crossing faces.
+- On the 54 test models the share of poles went up (median 41% to 50%) and folded and crossing faces went up a little (8% and 17%
+  in total). Fix Bad Spots finds them.
 
 ## 0.9.9 - 2026-11-11
 

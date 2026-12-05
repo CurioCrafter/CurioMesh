@@ -13,9 +13,11 @@ https://github.com/user-attachments/assets/c179d207-bdbc-4a29-8034-f48eb624de02
 
 *The 0.9.9 tutorial, 4:32, from install to export. [Watch it in HD on YouTube](https://youtu.be/44xpJT_bTnY) with captions in five languages, or [jump to a chapter](#video-tutorial).*
 
-<p align="center"><img src="docs/images/choice.webp" alt="A marble bust retopologised by CurioMesh: a slider moves from Keep Detail (2,508 quads, fewest faces) through Balanced (3,920) to Clean Rows (14,147 quads in even rows), all keeping the same shape" width="800"></p>
+<p align="center"><img src="docs/images/hero_100.jpg" alt="CurioMesh 1.0 results on three free Poly Haven models, wireframe of the all-quad output: spinning wheel 52,023 triangles to 15,244 quads, drill press 58,511 to 19,097, chess set 76,832 to 11,808" width="900"></p>
 
-*The same 17,456-face sculpt at every setting, about 6% of the view changed: Keep Detail makes the fewest faces (2,508 quads), Clean Rows makes even rows (14,147 quads). You choose what matters more for the job.*
+*CurioMesh 1.0 at its defaults (Game Asset, Keep Detail, Detail 6%) on three free [Poly Haven](https://polyhaven.com) models: every face a quad, the shape kept.*
+
+**What it does best:** hard-surface props and machine parts, models of many pieces, and scans you need as game-ready quads. One button gives an all-quad result checked by camera against your original; then UVs, a baked normal map, LODs and export to Unreal, Unity, Godot and Roblox. Tidy Tools and Auto Fix clean up the layout, Fix Bad Spots walks you through what is left, and every step is one Ctrl+Z.
 
 CurioMesh is an automatic quad retopology add-on for Blender 3.6 to 5.2. Say what the mesh is for, press one button, and it reduces
 the model part by part. A camera check compares the result with your original from six sides and tells you how much of the view
@@ -60,9 +62,10 @@ There are three builds. They share the same ideas, but not the same features.
 | Native speed core (Rust) | ✓ | ✗ Python only | ✓ same reducer as the add-on |
 | Background helpers and threads | ✓ | ✗ no threads; optional background Blenders, off by default | not needed |
 | Agent tools | ✓ new in 0.9.9 | ✗ | ✗ command line only (`curiomesh batch`, `curiomesh measure`) |
-| History and Tidy Tools | ✓ new in 0.9.9 | ✗ not in 0.9.8 | ✗ (Redo this spot and Put back only) |
-| Parts exchange | ✓ new in 0.9.9 | ✗ | ✗ |
-| Released | ✓ 0.9.9 | each version goes through the site's review | ✓ 0.4.1 |
+| History and Tidy Tools | ✓ | ✓ since 0.9.9 | ✗ (Redo this spot and Put back only) |
+| Face Flow (experimental) | ✓ new in 1.0.0 | ✓ from 1.0.0 once the site approves it | ✗ |
+| Parts exchange | ✓ | ✗ | ✗ |
+| Released | ✓ 1.0.0 | each version goes through the site's review | ✓ 0.5.0 |
 
 The GitHub add-on is the fastest build inside Blender and has every feature. The Blender Extensions build follows that site's rules, so it is the most limited. Standalone has no Blender in the loop, so it can be faster; that is not measured yet. It has fewer tools.
 
@@ -71,7 +74,7 @@ The GitHub add-on is the fastest build inside Blender and has every feature. The
 | | |
 |---|---|
 | **Get started** | [Video tutorial](#video-tutorial) · [Install](#install) · [Quick start](#quick-start) · [Choose a use and a style](#choose-a-use-and-a-style) |
-| **The panel, in order** | [Adjust](#adjust) · [Tidy Tools, Auto Fix and History](#tidy-tools-auto-fix-and-history) · [Face Flow](#face-flow-hand-made-rows-on-faces) · [Fix](#fix) · [UVs](#uvs) · [Finish](#finish) |
+| **The panel, in order** | [Adjust](#adjust) · [Tidy Tools, Auto Fix and History](#tidy-tools-auto-fix-and-history) · [Face Flow (experimental)](#face-flow-experimental-rings-on-faces) · [Fix](#fix) · [UVs](#uvs) · [Finish](#finish) |
 | **Going further** | [Hard Surface](#hard-surface) · [Shape the flow](#shape-the-flow) · [Parts](#parts) · [Blockout and Hulls](#blockout-and-hulls) · [Pro tab and classic tools](#pro-tab-and-classic-tools) |
 | **Trust and speed** | [How it checks results](#how-it-checks-results) · [Results](#results) · [Big scans and small PCs](#big-scans-and-small-pcs) |
 | **Around the add-on** | [Which CurioMesh?](#which-curiomesh) · [Agent skills](#agent-skills) · [FAQ](#faq) · [Known limits](#known-limits) · [Contributing](#contributing) · [Credits](#credits) · [License](#license) |
@@ -187,6 +190,10 @@ The Animation row shows a higher View changed (10.7%) because its level 0 is a c
 
 ### Layout styles
 
+<p align="center"><img src="docs/images/choice.webp" alt="A marble bust retopologised by CurioMesh: a slider moves from Keep Detail (2,508 quads, fewest faces) through Balanced (3,920) to Clean Rows (14,147 quads in even rows), all keeping the same shape" width="700"></p>
+
+*The same 17,456-face sculpt at every setting, about 6% of the view changed: Keep Detail makes the fewest faces (2,508 quads), Clean Rows makes even rows (14,147 quads).*
+
 Pick what comes first when the two disagree:
 
 - **Keep Detail** holds the amount of change you allow with the fewest faces. The quads follow the shape, so on smooth surfaces they can look slanted. Use it for hard-surface props and game assets where face count matters most.
@@ -275,17 +282,26 @@ On the marble bust, Tidy Up at full strength now leaves 525 poles where 0.9.8 le
 
 [Back to top](#curiomesh-free-automatic-retopology-add-on-for-blender)
 
-## Face Flow: hand-made rows on faces
+## Face Flow (experimental): rings on faces
 
-![The marble bust face before and after Face Layout: plain Keep Detail on the left, rings round the eyes and mouth on the right](docs/images/releases/v100_face_layout.jpg)
+**Experimental in 1.0.** Face Flow is new and not yet at the level of a hand-made face. Use it to try rings round the eyes and mouth on a clean human sculpt, check the result by eye, and keep plain Keep Detail or Clean Rows where it does not help.
 
-On faces, Keep Detail gives a patchwork of quads. **Face Layout** and **Rings Round** build the rows an artist would draw instead: rings round each eye and the mouth, and rows that run along the face.
+<p align="center"><img src="docs/images/releases/v100_face_layout.jpg" alt="The marble bust face before and after Face Layout: plain Keep Detail on the left, rings round the eyes and mouth on the right" width="600"></p>
+
+On faces, Keep Detail gives a patchwork of quads. **Face Layout** and **Rings Round** try to build the rows an artist would draw instead: rings round each eye and the mouth, and rows that run along the face.
 
 - **Face Layout.** Click the marks on the face: both eyes, nose tip, both mouth corners, chin and nose bridge. **Rings Round** takes the middle of one eye or socket and where its rings should end.
 - **Look first.** A live preview card shows the new rows and the face count before anything changes. Drag a mark to correct it. Apply is one Ctrl+Z.
 - **Auto Fix** places the face again where your marks were kept.
 - **Long searches show their progress.** The Join Time setting stops the search when its time runs out and keeps the best result found so far.
 - **It can say no.** On rough scans it refuses and gives the reason instead of building a bad face.
+
+**Known limits of Face Flow:**
+- Made for human faces. Other heads, animals and masks may be refused, and so are some rough face scans.
+- Only the marked face gets rings. The rest of the head (ears, back of the head, neck) stays plain Keep Detail, and where the two meet the join can leave poles, a few crossing faces or an uneven band.
+- The face count can change when a mark moves, even a little.
+- Previews on big scans can take minutes. Stop works at any time.
+- Without marks, CurioMesh still does not find loops round eyes, mouths or joints on its own.
 
 An agent can drive the same tools through the agent commands (`recipes.*`, `view.pictures`, `view.points`, `result.measure`), using the `curiomesh-face-layout` and `curiomesh-rings-and-loops` skills in `skills/`. See [docs/AGENTS.md](docs/AGENTS.md).
 
@@ -548,6 +564,8 @@ Every example ran the real add-on on a free [Poly Haven](https://polyhaven.com) 
 Asset settings: Keep Detail, **Detail 6%**. You can download the same models and check the numbers. Each picture shows the original (left) and the result (right), the whole
 object on top and a close-up below.
 
+**1.0 against 0.9.9 on 54 test models** (same settings, same scorer): Loop Quality (how well the quads run in rows, 0 to 100) rose on 40 models and fell by more than 2 points on none; the median went from 15.6 to 17.2. Hard surface gains the most: spinning wheel 43, drill press 42, chess set 38. For scale, the artists' own meshes of those three score 75, 64 and 67, so CurioMesh is not hand-made topology yet. The share of poles went up (median 41% to 50%) and folded and crossing faces went up a little (by 8% and 17% in total); the worst are the same crowded machine models as in 0.9.9, and Fix Bad Spots finds them.
+
 ![Automatic retopology in Blender: wireframe of an air compressor before and after CurioMesh, 79,042 faces reduced to 15,881 all-quad faces, whole object and close-up](docs/images/old_military_compressor.jpg)
 
 *[Old military compressor](https://polyhaven.com/a/old_military_compressor) (free CC0 model), Keep Detail, fewest faces: 79,042 faces to 15,881 quads, 5.6% of the view changed. Wire shown on both sides.*
@@ -765,6 +783,8 @@ Yes, from Blender 3.6 LTS up to 5.2. See [Install](#install) for which versions 
 - **Exact UV seams cost 2-4x the faces, not 2x.** Keeping every UV seam exactly (Exact) needs two to four times the faces of a run without it, depending on how many small islands the source has. Light keeps the seams that matter within the extra-faces allowance; the card says what it left undone, and Keep going or a higher allowance fixes more.
 <!-- main-only: uv end -->
 - **Big scans are slow.** A scan of over a million faces can take a long time on a busy PC, and Blender can pause for a few seconds at a time. Use Effort, or Export Job.
+- **Face Flow is experimental.** It works only on human faces you mark, and the join to the rest of the head can leave poles and a few crossing faces. See [Face Flow](#face-flow-experimental-rings-on-faces).
+- **More poles than hand-made meshes.** On organic models and scans about half the vertices are poles (artists: 2 to 10%), and strips are short. Tidy Up and Balanced help; Clean Rows gives rows at the cost of faces.
 - **No global patch layout.** CurioMesh has none, and it does not promise exact loops round eyes, mouths or joints without your help. An optional script, `scripts/flowtool.py`, can use QuadWild if you install it separately. It is not in the panel, it covers organic parts only, and it is untested on Linux and macOS.
 
 <details>
