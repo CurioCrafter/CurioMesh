@@ -12,6 +12,7 @@ import uv_common as common  # noqa: F401  (puts the add-on folder on the path)
 
 from triadq import autofix, trial as T, uvauto, uvkeep
 from test_uv_keep import grid, two_island_source
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 
 def faces_of(ip, fl):

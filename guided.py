@@ -302,7 +302,7 @@ DETAIL_PICK_ITEMS = [
 ]
 CLEANUP_ITEMS = [
     ("QUICK", "Quick", "No extra tidying after the search. Fastest", 0),
-    ("NORMAL", "Normal", "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended", 1),
+    ("NORMAL", "Normal", "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces", 1),
     ("THOROUGH", "Thorough", "Also redraws messy patches as grids and evens out the quads. Tidiest; adds a few minutes", 2),
 ]
 
@@ -462,7 +462,7 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     auto_chords: bpy.props.BoolProperty(name="Redraw Messy Quads", description="Redraws messy patches as plain grids of quads. Much tidier loops; adds a minute or two, and can stall on models of many loose pieces", default=False)
     auto_tidy: bpy.props.BoolProperty(name="Tidy Quads", description="Evens out the quads after the search, closer to hand-made. Slow, and the shape changes a little more", default=False)
     auto_fix: bpy.props.BoolProperty(name="Auto Fix", description="After the search, each tidy tool finds the spots it is made for and fixes them, keeping only fixes that make the quads better within Most Detail Loss. Every fix is a step you can undo", default=True)
-    auto_redo_rough: bpy.props.BoolProperty(name="Redo Rough Spots", description="Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended", default=False)
+    auto_redo_rough: bpy.props.BoolProperty(name="Redo Rough Spots", description="Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces", default=False)
     keep_uvs: bpy.props.BoolProperty(name="Keep UV Seams", description="Keeps quads inside each piece of your UV map so textures stay in place. Can double the faces; for game assets, baking is usually better", default=False)
     lod0_percent: bpy.props.FloatProperty(name="LOD0", description="Faces of the most detailed LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[0], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
     lod1_percent: bpy.props.FloatProperty(name="LOD1", description="Faces of the middle LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[1], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")

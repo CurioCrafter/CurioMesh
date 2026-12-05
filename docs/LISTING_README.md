@@ -19,11 +19,15 @@ CurioMesh contains Python code only and no compiled or third-party code.
   three layout styles: Fewest Faces, Balanced and Even Rows.
 - **Uses:** Low Poly, Game Asset, Animation, Subdivision, Scan Cleanup, Sculpt Base and Hard Surface.
 - **Adjust:** the Quad Size, Rows and Organize sliders, and Tidy Up with its Loop Quality and Loop Flow meters.
-- **Fix:** the Issue Finder (faces turned inward, folded over, crossing or sunk), Fix Bad Spots, Redo this spot, Keep
-  original here, and Fix Selection in Edit Mode.
+- **Fix:** the Issue Finder (faces turned inward, folded over, crossing or sunk), Fix Bad Spots, Review Parts (pick any
+  part and redo it, even when there are no bad spots), Redo this spot, Keep original here, and Fix Selection in Edit
+  Mode. After a tool or Auto Fix changes the result, its bad spots are looked for again in short steps; the verdict
+  says "Checking..." until they are counted.
 - **Tools:** small tidy tools (relax, loops, poles, clean-up, hard edges) that show their change on the mesh first, with
   Apply, Cancel and Before/After; each can run **Again** on its own result or **Keep going** while it still helps.
-  **Auto Fix** after Start runs the same tools on the spots they are made for, within Most Detail Loss.
+  **Auto Fix** after Start runs the same tools on the spots they are made for, within Most Detail Loss, and keeps a fix
+  only when the quads get better as a whole (faces that cut through each other count as bad faces); when none did,
+  it says so and leaves the result as it was.
 - **History:** every Apply of a tool, slider and pass is a step you can jump back to, and Ctrl+Z / Ctrl+Shift+Z undo
   and redo them.
 - **Help:** a "?" on each step explains it in plain words. The panels are translated into Spanish, Portuguese

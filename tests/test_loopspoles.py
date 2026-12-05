@@ -7,6 +7,7 @@ import numpy as np
 from triadq import autofix, trial
 from triadq import loopspoles as L
 from triadq.patterns import Topology
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 
 def _grid(nx: int, ny: int, xs=None):

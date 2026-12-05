@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from triadq import hardtidy, trial
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 
 def _fold(n: int = 6, rows: int = 3):

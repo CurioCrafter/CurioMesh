@@ -278,7 +278,7 @@ class CURIOMESH_OT_issue_put_back(tidytools.PartSwap, bpy.types.Operator):
 
 def _record(context) -> dict:
     res = _g().state["res"]
-    rec = dict(res["issues"])
+    rec = dict(res.get("issues") or {})
     rec["meta"] = dict(rec.get("meta", {}), source=_g().state["source"], blend=os.path.basename(bpy.data.filepath))
     return rec
 
@@ -442,7 +442,7 @@ def draw_overlay(guided, preview, res, flat, batch_for_shader) -> None:
                 out.append((guided._world(preview.matrix_world, res["co"][corners]).astype(np.float32), np.tile(np.float32(colour), (len(corners), 1))))
         return out
 
-    built = overlay.drawn_arrays("issues.spots", (id(res), matrix, cur, marked, ui["batch_key"]), arrays)
+    built = overlay.drawn_arrays("issues.spots", (id(res), id(res.get("issue_spots")), matrix, cur, marked, ui["batch_key"]), arrays)
     if built is None:
         return
     if ui.get("batch_of") is not built:

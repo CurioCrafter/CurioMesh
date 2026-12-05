@@ -8,6 +8,7 @@ import numpy as np
 
 from triadq import tidytools as T
 from triadq import trial
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 
 def _grid(n: int, size: float = 1.0):

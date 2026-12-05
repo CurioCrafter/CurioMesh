@@ -255,3 +255,14 @@ def analyse(verts, faces, defect_flags: dict[str, np.ndarray] | None = None, par
     flags.update(topology_flags(verts, faces))
     spots = find_spots(verts, faces, flags, part_of_face, max_spots)
     return spots, report(spots, dict(meta or {}, faces=len(faces)))
+
+
+def recount_steps(co, faces, source_co=None, source_faces=None, part_of_face=None):
+    """Generator: (spots, report) of a result that was changed after its search: the defect masks looked at again (a
+    slice at a time, `checks.defect_steps`), then `analyse`."""
+    from . import checks
+
+    found = yield from checks.defect_steps(np.asarray(co, dtype=np.float64), faces, source_co, source_faces)
+    yield
+    sizes = len(source_faces) if source_faces is not None else len(faces)
+    return analyse(np.asarray(co, dtype=np.float64), faces, {k: getattr(found, k) for k in checks.Defects.KINDS}, part_of_face, {"source_faces": sizes})

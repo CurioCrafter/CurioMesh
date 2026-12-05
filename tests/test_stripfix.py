@@ -13,6 +13,7 @@ from triadq import autofix, trial  # noqa: E402
 from triadq import stripfix as SF  # noqa: E402
 from triadq.trial import Spot  # noqa: E402
 import _addon  # noqa: E402
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 SF._flowstroke = lambda: _addon.load("flowstroke")  # inside the add-on it is `from .. import flowstroke`
 

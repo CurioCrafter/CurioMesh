@@ -55,7 +55,7 @@ import bpy
 import numpy as np
 
 from . import history, overlay
-from .triadq import autofix
+from .triadq import autofix, issues
 from .triadq import trial as T
 from .translations import tr
 
@@ -493,6 +493,7 @@ class Session:
         """A chip on the card's fourth row was clicked: flip that setting and work the preview out again."""
         self.settings[key] = not bool(self.settings.get(key))
         self.ran_for, self.full, self.work = None, None, None  # stale: the exact run starts once it rests
+        self.cand = None  # a card that refused runs again too
         self.moved_at = time.perf_counter()
         self.status = "..."
 
@@ -1074,7 +1075,10 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
         parent = None if cand.parent is None else np.asarray(cand.parent, dtype=np.int64)
         for k in FACE_ARRAYS:
             if out.get(k) is not None and len(out[k]) == len(out["faces"]):
-                new[k] = np.asarray(out[k])[parent] if parent is not None else np.zeros(len(new["faces"]), dtype=np.asarray(out[k]).dtype)
+                arr = np.asarray(out[k])
+                new[k] = np.zeros(len(new["faces"]), dtype=arr.dtype) if parent is None or not len(arr) else arr[np.clip(parent, 0, len(arr) - 1)]
+                if parent is not None and len(arr):
+                    new[k][parent < 0] = 0  # a face with no parent (Auto Fix's new faces) takes nothing from the last face
         piece = segments.seg.get("piece")
         if piece is not None and parent is not None and len(piece) == len(out["faces"]):
             segments.seg.update(piece=np.asarray(piece)[parent], batch_key=None, bad_key=None, tris=None, hover=None)
@@ -1083,6 +1087,7 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
     if gs is not None:
         gs["organize"] = 0.0
     base["out"] = guided.state["res"] = new
+    refresh_issues(new)
     source = guided.state_source()
     if source is not None:
         from .ladder import _make_mesh
@@ -1092,6 +1097,63 @@ def commit(context, cand: T.Candidate, name: str, numbers: str = "", push: bool 
     history.record(context, name if push else f"Tidy: {name}", numbers, push=push)
     overlay.tag_redraw()
     return True
+
+
+recount = {"steps": None, "want": None}  # the issue check running now (a generator) and the result it is for
+
+
+def _issue_args(res):
+    src_co, src_faces = _source()
+    piece = res.get("piece")
+    parts = piece if piece is not None and len(piece) == len(res["faces"]) else res.get("parts")
+    return res["co"], res["faces"], src_co, src_faces, parts
+
+
+def _land(res, spots, record) -> None:
+    from . import issue_panel
+
+    res.update(issue_spots=spots, issues=record)
+    res.pop("issues_stale", None)
+    issue_panel.ui["cur"] = -1  # the walk over the old spots means nothing now
+    overlay.tag_redraw()
+
+
+def refresh_issues(res) -> None:
+    """After a commit changed the mesh: the old verdict, spots and counts described the mesh before, so they go, and the
+    bad spots are looked for again on the new one in timer slices (`issues_stale` says it is coming; the panel shows
+    "Checking..." meanwhile). In a background Blender there are no timers: it is done here."""
+    res.pop("issue_spots", None)
+    res["issues"] = None
+    res["issues_stale"] = True
+    if bpy.app.background:
+        _land(res, *T.finish(issues.recount_steps(*_issue_args(res))))
+        return
+    recount.update(steps=None, want=res)  # a check still running for an older result starts over on this one
+    if not bpy.app.timers.is_registered(_recount_tick):
+        bpy.app.timers.register(_recount_tick, first_interval=0.05)
+
+
+def _recount_tick():
+    """One slice of the issue check (about `BUDGET` seconds), on the main thread."""
+    res = recount["want"]
+    if res is None or _g().state["res"] is not res:  # undone or replaced meanwhile: nothing to look for
+        recount.update(steps=None, want=None)
+        return None
+    if recount["steps"] is None:
+        recount["steps"] = issues.recount_steps(*_issue_args(res))
+    ends = time.perf_counter() + BUDGET
+    try:
+        while time.perf_counter() < ends:
+            next(recount["steps"])
+    except StopIteration as done:
+        spots, record = done.value
+    except Exception:  # a check that fails says "no spots found" rather than "Checking..." for good
+        spots, record = [], issues.report([], {})
+    else:
+        return 0.02
+    recount.update(steps=None, want=None)
+    _land(res, spots, record)
+    return None
 
 
 def numbers_text(cand: T.Candidate, trial: T.Trial, cap=None) -> str:
@@ -1437,4 +1499,7 @@ def register() -> None:
 def unregister() -> None:
     close("")
     _remove_handlers()
+    if bpy.app.timers.is_registered(_recount_tick):
+        bpy.app.timers.unregister(_recount_tick)
+    recount.update(steps=None, want=None)
     _SOURCE_KEEP.clear()

@@ -372,13 +372,14 @@ def bad_faces(base: Base, co, faces=None, parent=None, splits=False) -> np.ndarr
     """Per face of (co, faces): turned over against the face of `base` it came from (the same face, or `parent`), or a
     quad folded or concave. `faces=None`: base's faces. The one bad-face test of the Tidy Tools and Auto Fix.
     `splits` (`Trial.splits_faces`): a split can leave a zero-area piece (the cut runs along an edge) whose sign is
-    noise; it is not counted as turned over. A real turned or folded face still is."""
+    noise; it is not counted as turned over. A real turned or folded face still is. Faces that cut through each other
+    count too."""
     return finish(bad_faces_steps(base, co, faces, parent, splits))
 
 
 def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
     """`bad_faces` as a generator: yields (nothing) every `BAD_CHUNK` faces, so no slice runs long. Same answer."""
-    from .checks import folded_quads
+    from .checks import crossing_slices, folded_quads
 
     yield
     faces = base.faces if faces is None else faces
@@ -404,6 +405,8 @@ def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
             out[s : s + len(part)] |= turned
         if s + BAD_CHUNK < len(faces):
             yield
+    pairs = yield from crossing_slices(co, faces)  # a fix that makes faces cut through each other is never an improvement
+    out[pairs.ravel()] = True
     return out
 
 

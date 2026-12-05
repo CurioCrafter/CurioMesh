@@ -7,6 +7,7 @@ import numpy as np
 
 from triadq import autofix, trial
 from triadq.trial import Candidate, Spot, Trial
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 N = 6
 

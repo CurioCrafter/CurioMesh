@@ -31,8 +31,8 @@ from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 from .triadq import tasks
-from .triadq import bakescore, cases, checks, detail, hardsurf, issues, parts, patch, patterns, redo, repair, special, views
-from .triadq.chords import ChordReducer, PictureJudge
+from .triadq import bakescore, cases, checks, detail, hardsurf, issues, loopscore, parts, patch, patterns, redo, repair, special, views
+from .triadq.chords import ChordReducer, PictureJudge, kept_turn_steps
 from .triadq.budget import Level, allocate, allocate_to_faces, best_levels, hottest, next_ask, vertex_heat_steps
 from .triadq.fit import fit_vertices, vertex_parts
 from .triadq.flatquad import FlatQuadOptions, _close_piece_steps, _face_frames, flat_quad_remesh_steps, flatten_region_steps, pair_and_close_steps
@@ -1665,7 +1665,18 @@ class AutoJob:
         if not (yield from reducer.turn_pole_steps()):
             return mesh
         yield
-        return MeshData(mesh.vertices, [tuple(face) for face in reducer.faces], list(reducer.materials))
+
+        def check(faces):  # the Issue Finder's serious kinds on the whole result, copies included, in slices
+            full, back = yield from self._slice(lambda: self._with_copies(MeshData(mesh.vertices, faces, mesh.face_materials), owner))
+            found = yield from checks.defect_steps(full.vertices, full.faces, self.co, self.faces)
+            return found.inward | found.folded_over | found.crossing, full.faces if not self.twins else [back[list(f)] for f in full.faces]
+
+        def quality(faces):  # the Loop Quality the user sees
+            full, _back = yield from self._slice(lambda: self._with_copies(MeshData(mesh.vertices, faces, mesh.face_materials), owner))
+            return (yield from loopscore.loop_quality_steps(full.vertices, full.faces))["quality"]
+
+        kept = yield from kept_turn_steps(mesh.faces, reducer.faces, check, quality)
+        return mesh if kept is None else MeshData(mesh.vertices, kept, list(mesh.face_materials))
 
     def _score(self, points, faces) -> None:
         try:
@@ -2018,19 +2029,24 @@ class AutoJob:
         found = yield from self._defects_of(points, faces, self.co, self.faces, pairs=after.pairs)
         self._defects = (points, faces, found)
         bad = found.inward | found.folded_over
+        self._log(f"untangle: {int(found.inward.sum())} inward, {int(found.folded_over.sum())} folded")
         if not bad.any():
             return same
         moved, count = yield from repair.untangle_steps(points, faces, piece, bad, self._near_source, stopped=lambda: self._stopped or self.clock() > budget_from + UNTANGLE_SECONDS)  # one group of corners per slice
         self.timings["untangle"] = self.timings.get("untangle", 0.0) + time.perf_counter() - began
         if not count:
+            self._log("untangle: no corner moved")
             return same
         now = yield from self._inspected(moved, faces, piece)
         if any(getattr(now, k) > getattr(after, k) for k in ("nm_edges", "nm_verts", "flipped", "dups", "holes", "selfx", "folded")):
+            self._log(f"untangle: {count} corners moved, dropped: broke topology")
             return same
         yield from checks.source_steps(self.co, self.faces, crossed=True)  # the source's half of the check, made once in slices
         left = yield from self._defects_of(moved, faces, self.co, self.faces, pairs=now.pairs)
         if (left.inward | left.folded_over).sum() >= bad.sum():
+            self._log(f"untangle: {count} corners moved, dropped: {int((left.inward | left.folded_over).sum())} bad left of {int(bad.sum())}")
             return same
+        self._log(f"untangle: {count} corners moved, {int((left.inward | left.folded_over).sum())} bad left of {int(bad.sum())}")
         kept = list(faces)  # a new list: copies placed as instances no longer match
         self._defects = (moved, kept, left)
         seen = yield from self._look(moved, faces, *self._view)
@@ -2062,10 +2078,15 @@ class AutoJob:
             out.append(p)
         return out
 
+    def _log(self, text: str) -> None:
+        """One line of what the repair steps did, kept in the report's check (for the bench, not shown)."""
+        self._trace.append(text)
+
     def _check(self, points, faces, mats, piece, view):
         """Generator: measure the result against the source, repair the parts that got new problems, say what happened."""
         began = time.perf_counter()
         self.stage = "Checking for broken topology"
+        self._trace = []  # what each repair step did, for the report
         yield
         if self._src_check is None or self._src_pieces != len(self.pieces):  # the size ladder hands its rungs the search's own
             self._src_pieces = len(self.pieces)
@@ -2093,7 +2114,9 @@ class AutoJob:
             if serious is None:
                 serious = yield from self._serious(points, faces, after)
             spots += [p for p in checks.worst_parts(piece, serious) if p not in stuck and p not in spots]
-            bad = self._affordable([p for p in spots[:MOST_REPAIRED] if len(self.pieces[p]) <= REPAIR_MOST_FACES and not self._cut(self.pieces[p])], start_faces)
+            wanted = [p for p in spots[:MOST_REPAIRED] if len(self.pieces[p]) <= REPAIR_MOST_FACES and not self._cut(self.pieces[p])]
+            bad = self._affordable(wanted, start_faces)
+            self._log(f"try {attempt + 1}: {int(serious.sum())} serious, parts wanted {wanted[:8]}, affordable {bad[:8]}, {self.clock() - (self._repair_until - REPAIR_SECONDS):.1f} s of {REPAIR_SECONDS:.0f}")
             if not bad or self._stopped or self.clock() > self._repair_until:
                 break
             self.stage = f"Repairing {len(bad)} part{'s' if len(bad) != 1 else ''}, try {attempt + 1}"
@@ -2103,10 +2126,12 @@ class AutoJob:
             tried = yield from self._remake(bad, points, faces, mats, piece, attempt == FIX_TRIES - 1 and self.output_kind != "QUADS")
             seen = yield from self._look(tried[0], tried[1], *self._view)
             if seen[0] > max(1.1 * self.detail, 1.02 * view[0]) or len(tried[1]) > REPAIR_GROWTH * start_faces:  # worse than what it repairs
+                self._log(f"try {attempt + 1}: dropped, look {seen[0]:.2f} vs {view[0]:.2f}, faces {len(tried[1])}")
                 self.picked, self.tuned = picked, tuned
                 break
             now = yield from self._inspected(tried[0], tried[1], tried[3])
             better = yield from self._serious(tried[0], tried[1], now)
+            self._log(f"try {attempt + 1}: serious {int(serious.sum())} -> {int(better.sum())}")
             if better.sum() > serious.sum():  # a size up that leaves more broken faces is no repair
                 self.picked, self.tuned = picked, tuned
                 stuck |= set(bad)
@@ -2141,7 +2166,7 @@ class AutoJob:
         self.timings["check and repair"] = self.timings.get("check and repair", 0.0) + time.perf_counter() - began
         if left and self.clock() > self._repair_until:
             self.notes.append(f"Repair stopped at its {REPAIR_SECONDS:.0f} s limit: {len(left)} part(s) with crossings are selected on Apply. Time Limits: Longer or No Limit keeps going")
-        check = {"first": first, "text": checks.describe(before, after, max(fixed, 0), len(left), int(found.overlap.sum())), "result": {k: getattr(after, k) for k in keys}, "source": {k: getattr(before, k) for k in keys}, "fixed": max(fixed, 0), "unfixed": len(left), "bad": int(self.bad.sum())}
+        check = {"first": first, "text": checks.describe(before, after, max(fixed, 0), len(left), int(found.overlap.sum())), "result": {k: getattr(after, k) for k in keys}, "source": {k: getattr(before, k) for k in keys}, "fixed": max(fixed, 0), "unfixed": len(left), "bad": int(self.bad.sum()), "steps": self._trace}
         return points, faces, mats, view, check
 
     def _redo_rough(self, points, faces, mats, piece, view, after):

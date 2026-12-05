@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 from triadq import tidytools, trial
+import _nobvh  # noqa: E402,F401  (no BVH outside Blender)
 
 
 def _strip(n: int, x0: float = 0.0):
