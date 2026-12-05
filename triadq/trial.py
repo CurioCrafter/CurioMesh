@@ -160,6 +160,7 @@ class Candidate:
     rows: list = field(default_factory=list)  # a report's lines (Preview Tidy): {"key", "words", "spots", "cost", ...}
     uv: object = None  # a tool's UV payload (new UVs): carried through `autofix.propose` untouched, for `Trial.after_commit`
     uv_cand: object = None  # the tool's own candidate that made `uv` (what its `after_commit` bakes from)
+    facing: np.ndarray | None = None  # per face, the way it should face when not its parent's (a recipe's new quads: your original under them)
     lines: np.ndarray | None = None  # the pink Kept lines layer: (k, 2, 3) float points, or (k, 2) int corner pairs of the candidate (they follow its corners)
 
 
@@ -195,6 +196,9 @@ class Trial:
     auto: bool = True  # False: manual only (it needs the user's intent; there is no defect to find)
     own: str = ""  # this tool's own measure, lower is better ("square", "wave", "bump", ...); "" until it has `own_number`
     least: float = 0.0  # the smallest drop of the own number that counts as better: a tolerance against noise, not a cap
+    moves_picks = False  # True: a placed pick is a mark you can drag; moving one keeps the others (`mark_points`)
+    guards_look = False  # True: Most Detail Loss, when it is on, decides (a refusal, not a warning)
+    baked_look = False  # True: the look is judged as it will be after baking a normal map from your original
     changes_faces: bool = False  # True when `run` returns new faces (with `parent`)
     splits_faces: bool = False  # True: the tool splits faces (Seam Fit): the faces made by a split are expected, see `bad_by_parent`
 
@@ -232,6 +236,14 @@ class Trial:
     def picked_lines(self, base: Base, settings: dict) -> np.ndarray:
         """(k, 2, 3) segments outlining what the picks in `settings` pick (drawn orange; white for a hover)."""
         return np.zeros((0, 2, 3))
+
+    def mark_points(self, base: Base, settings: dict) -> dict:
+        """Name -> point of each placed mark (tools with `moves_picks`), drawn with its name and dragged by it."""
+        return {}
+
+    def kept_settings(self, base: Base, settings: dict) -> dict:
+        """The settings Again opens the tool with next time: all but the picks (they were clicks on this result)."""
+        return {k: v for k, v in settings.items() if k not in self.picks}
 
     def value_text(self, value: float) -> str:
         """The dial's value on the card: "Strength 0.60". A tool whose dial means something else says it its way."""
@@ -383,17 +395,18 @@ BAD_CHUNK = 400  # faces checked between two yields of `bad_faces_steps` (about 
 DEGENERATE = 1e-6  # a piece of a split with less than this share of its parent's area has no direction: it is not "turned over"
 
 
-def bad_faces(base: Base, co, faces=None, parent=None, splits=False) -> np.ndarray:
+def bad_faces(base: Base, co, faces=None, parent=None, splits=False, facing=None) -> np.ndarray:
     """Per face of (co, faces): turned over against the face of `base` it came from (the same face, or `parent`), or a
     quad folded or concave. `faces=None`: base's faces. The one bad-face test of the Tidy Tools and Auto Fix.
     `splits` (`Trial.splits_faces`): a split can leave a zero-area piece (the cut runs along an edge) whose sign is
-    noise; it is not counted as turned over. A real turned or folded face still is."""
-    return finish(bad_faces_steps(base, co, faces, parent, splits))
+    noise; it is not counted as turned over. A real turned or folded face still is. `facing` (per face, or None): the
+    way each face should face instead of its parent's (`Candidate.facing`; rows of zeros keep the parent's)."""
+    return finish(bad_faces_steps(base, co, faces, parent, splits, facing))
 
 
-def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
+def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False, facing=None):
     """`bad_faces` as a generator: yields (nothing) every `BAD_CHUNK` faces, so no slice runs long. Same answer."""
-    from .checks import folded_quads
+    from .checks import crossing_faces, folded_quads
 
     yield
     faces = base.faces if faces is None else faces
@@ -406,6 +419,9 @@ def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
     if faces is not base.faces:
         ok = parent is not None and len(parent) == len(faces) and len(ref)
         ref = ref[np.clip(np.asarray(parent, dtype=np.int64), 0, len(ref) - 1)] if ok else None
+        if ref is not None and facing is not None and len(facing) == len(faces):
+            given = np.asarray(facing, dtype=np.float64)
+            ref = np.where((given != 0.0).any(axis=1, keepdims=True), given, ref)
     co = np.asarray(co, dtype=np.float64)
     out = np.zeros(len(faces), dtype=bool)
     for s in range(0, len(faces), BAD_CHUNK):
@@ -419,6 +435,8 @@ def bad_faces_steps(base: Base, co, faces=None, parent=None, splits=False):
             out[s : s + len(part)] |= turned
         if s + BAD_CHUNK < len(faces):
             yield
+    yield
+    out |= crossing_faces(co, faces)  # a fix that makes faces cut through each other is never an improvement
     return out
 
 
@@ -475,6 +493,12 @@ def measure(base: Base, cand: Candidate, stages=("poles", "move", "look"), look=
         yield
     if "faces" in stages:
         cand.numbers["faces"] = (len(base.faces), len(faces))
+    if "per100" in stages and cand.faces is not None and "per100" not in cand.numbers:  # a recipe's run sets it; Auto Fix's spot path does not
+        from .recipes import per100
+
+        b, a = per100(base.co, base.faces), per100(co_after, faces)
+        cand.numbers["per100"] = (f"poles {b:.1f} -> {a:.1f} per 100", 1 if a < b - 0.05 else -1 if a > b + 0.05 else 0)
+        yield
     if "move" in stages and cand.moved is not None:
         cand.numbers["move"] = float(cand.moved.max()) if len(cand.moved) else 0.0
     if "tidy" in stages:
@@ -492,7 +516,7 @@ def measure(base: Base, cand: Candidate, stages=("poles", "move", "look"), look=
     if "bad" in stages:
         if "bad" not in base.cache:
             base.cache["bad"] = int((yield from bad_faces_steps(base, base.co)).sum())
-        bad = yield from bad_faces_steps(base, co_after, faces if cand.faces is not None else None, cand.parent, splits)
+        bad = yield from bad_faces_steps(base, co_after, faces if cand.faces is not None else None, cand.parent, splits, cand.facing)
         cand.numbers["bad"] = (base.cache["bad"], bad_by_parent(bad, cand.parent) if cut else int(bad.sum()))
         yield
     if "look" in stages and look is not None:

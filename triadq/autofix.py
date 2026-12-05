@@ -27,10 +27,13 @@ WHY = {  # the reasons of AUTO_FIX.md 2.3, in the readout's words
     "held": "could not be worked on",
 }
 EXTRA = ("poles", "tidy", "loops", "bad")  # measured on top of the tool's own stages: the accept rule needs them
+PASS_GAIN = 0.05  # a pass must lift Tidiness or Loop Quality by this (or remove a pole or bad face), or it changed nothing the result is judged by
+TOP_SCORE = 99.0  # Tidiness and Loop Quality this high (and no pole or bad face) leave nothing for a score to show
 STRENGTH_LEAST = 0.02  # a handle below this moves nothing visible: halving ends there (nothing left to try, not a cap)
 
 FINISHED = "Auto Fix finished: another round found nothing it could make better."
 NOTHING = "Auto Fix found nothing to fix."
+NOTHING_KEPT = "Auto Fix found nothing worth keeping: none of its fixes made the quads better, so the result is as it was."
 
 
 @dataclass
@@ -86,17 +89,28 @@ def verdict(trial, proposal: Proposal, budget=None) -> str:
     b, a = proposal.before, proposal.after
     if proposal.cand is None or proposal.cand.refusal or proposal.cand.co is None:
         return "held"
-    if proposal.judged and not proposal.fixed:
-        return "no better"
+    if proposal.judged and not proposal.fixed:  # a tool that says why it refused (the recipes): its own words
+        return next((why for _sp, why in proposal.left if why not in WHY), "no better")
     if a.bad is not None and b.bad is not None and a.bad > b.bad:
         return "bad faces"
     if a.tidy is not None and b.tidy is not None and a.tidy < b.tidy - MIN_GAIN:
         return "worse"
     if a.loops is not None and b.loops is not None and a.loops < b.loops - MIN_GAIN:
         return "worse"
-    if a.poles is not None and b.poles is not None and a.poles > b.poles:
+    per100 = proposal.cand.numbers.get("per100")  # a recipe adds faces on purpose: its poles count per 100 corners
+    if (per100[1] < 0) if per100 is not None else (a.poles is not None and b.poles is not None and a.poles > b.poles):
         return "worse"
-    return "" if _fits(proposal, budget) else "look"
+    if not _fits(proposal, budget):
+        return "look"
+    # spots whose own number got better are not enough: the result must be better by what it is judged by
+    moves_mesh = getattr(trial, "fitted", None) is None  # Hard Edges moves nothing: its fix is the angle it settled on
+    return "no better" if proposal.judged and moves_mesh and _has_room(b) and not _round_gained(b, a, PASS_GAIN) else ""
+
+
+def _has_room(b: Scores) -> bool:
+    """Whether the measured numbers before a pass could still improve: on a mesh already scoring top marks a fix to a spot
+    cannot show up in them, so the spot's own number is the judge there."""
+    return bool(b.poles or b.bad) or any(x is not None and x < TOP_SCORE for x in (b.tidy, b.loops))
 
 
 def _better(before: float, after: float, least: float) -> bool:
@@ -184,6 +198,8 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
     not better is skipped and the mesh stays as it was before it."""
     cur, origin, changed = base, np.arange(len(base.faces)), False
     fixed, left, last = [], [], None
+    facing = np.zeros((len(base.faces), 3))  # per face of `cur`: the way a kept step's new faces should face (zeros: the parent's)
+    region = np.zeros(len(base.faces), dtype=bool)  # per face of `cur`: a recipe's own quads (`Candidate.region`)
     for k, sp in enumerate(spots):
         here = np.isin(origin, np.asarray(sp.faces, dtype=np.int64))
         scope = here & cur.scope
@@ -195,7 +211,8 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
         refusal = trial.check(work)
         cand = None if refusal else (yield from _run(trial, work, dict(settings, **sp.pick), rough))
         if cand is None or cand.refusal or cand.co is None:
-            left.append((sp, "held"))
+            words = refusal or (cand.refusal if cand is not None else "")
+            left.append((sp, words if getattr(trial, "says_why", False) and words else "held"))
             continue
         faces = cur.faces if cand.faces is None else cand.faces
         parent = np.arange(len(faces)) if cand.faces is None else (np.asarray(cand.parent, dtype=np.int64) if cand.parent is not None else None)
@@ -210,7 +227,7 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
         why = "" if _better(a, b, trial.least) else "no better"
         if not why:
             before = yield from T.bad_faces_steps(cur, cur.co)
-            after = yield from T.bad_faces_steps(cur, co, faces if cand.faces is not None else None, parent, getattr(trial, "splits_faces", False))
+            after = yield from T.bad_faces_steps(cur, co, faces if cand.faces is not None else None, parent, getattr(trial, "splits_faces", False), cand.facing)
             bad_before = int(before[now.faces].sum())
             if getattr(trial, "splits_faces", False):
                 bad_after = T.bad_by_parent(after[then.faces], parent[then.faces])
@@ -221,10 +238,18 @@ def _faces(trial, base: T.Base, settings: dict, spots: list, rough: bool):
             left.append((sp, why))
             continue
         changed |= cand.faces is not None
+        given = np.asarray(cand.facing, dtype=np.float64) if cand.facing is not None and len(cand.facing) == len(faces) else np.zeros((len(faces), 3))
+        facing = np.where(given.any(axis=1, keepdims=True), given, np.where((parent >= 0)[:, None], facing[np.clip(parent, 0, max(len(facing) - 1, 0))], 0.0))
+        laid = getattr(cand, "region", None)
+        region = np.asarray(laid, dtype=bool) if laid is not None and len(laid) == len(faces) else (parent >= 0) & region[np.clip(parent, 0, max(len(region) - 1, 0))]
         cur, origin, last = T.rebase(cur, T.Candidate(co, faces=None if cand.faces is None else list(faces), parent=parent)), new_origin, cand
         fixed.append(sp)
         yield (k + 1) / len(spots)
     out = T.Candidate(cur.co.copy(), faces=list(cur.faces) if changed else None, parent=origin.copy() if changed else None, exact=not rough)
+    if changed and facing.any():  # judged as the button judges them: a recipe's new quads by your original under them
+        out.facing = facing
+    if changed and region.any():
+        out.region = region
     if last is not None:
         out.note, out.lines = last.note, last.lines if not changed else None
         out.uv, out.uv_cand = last.uv, last.uv_cand
@@ -429,7 +454,12 @@ PASSES = (  # AUTO_FIX.md 3.2: (group switch, module, class, kinds or None for a
     ("uv", "uvtrial", "BakeSpots", None),  # main-only: uv
     ("leftovers", "tidytools", "PreviewTidy", ("slivers",)),
 )
-GROUPS = ("leftovers", "seam", "poles", "patches", "hard", "rows", "shape")
+PASSES = (  # first, on the result as the search left it (the button's input): only where you kept the marks
+    ("marks", "recipes", "FaceLayout", None),
+    ("marks", "recipes", "RingStack", None),
+    ("marks", "recipes", "RingsRound", None),
+) + PASSES
+GROUPS = ("marks", "leftovers", "seam", "poles", "patches", "hard", "rows", "shape")
 GROUPS = GROUPS + ("uv",)  # main-only: uv
 
 
@@ -483,12 +513,12 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
     mesh an earlier round ended on also ends it (the tools went round in a circle). `rnd` and `carried` resume a round a stop cut short: its number, and whether its passes before the
     stop kept something (then another round follows, as it would have)."""
     settings = settings or {}
-    seen, found, first = set(), carried, True
+    seen, found, first, ever = set(), carried, True, carried
     while True:
         kept, gain, carried = carried, carried, False
         first_before = None
         for i, (cls, kinds) in enumerate(plan):
-            if first and i < start:
+            if (first and i < start) or (rnd > 1 and getattr(cls, "once", False)):
                 continue
             why = stopped() if stopped is not None else ""
             if why:
@@ -502,11 +532,12 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
                 continue
             found = True
             s = dict(settings.get(cls.__name__, {}))
-            p = yield from _relay(propose(trial, base, s, spots, look, budget), rnd, i, trial, len(spots))
+            lk, bd = look.of(trial, budget) if hasattr(look, "of") else (look, budget)  # a recipe's look is judged after baking, as its button does
+            p = yield from _relay(propose(trial, base, s, spots, lk, bd), rnd, i, trial, len(spots))
             yield Event("left" if p.reason else "kept", rnd, i, trial, p, len(spots), 1.0, p.words)
             first_before = first_before or p.before
             if not p.reason:
-                kept = True
+                kept = ever = True
                 gain = gain or _round_gained(first_before, p.after)
         first = False
         if kept and gain:  # passes that only trade their own numbers back and forth do not start another round
@@ -515,11 +546,11 @@ def run(make_base, plan, settings=None, look=None, budget=None, stopped=None, st
                 seen.add(key)
                 rnd += 1
                 continue
-        yield Event("done", rnd, len(plan), words=FINISHED if found else NOTHING)
+        yield Event("done", rnd, len(plan), words=(FINISHED if ever else NOTHING_KEPT) if found else NOTHING)
         return
 
 
-def _round_gained(b: Scores, a: Scores) -> bool:
+def _round_gained(b: Scores, a: Scores, least: float = MIN_GAIN) -> bool:
     """Whether the round so far made the result better as a whole: a pole or a bad face fewer, or Tidiness or Loop
     Quality up by `MIN_GAIN` (`organize.gained`'s measure). Rounds go on while this holds. Nothing measured: True."""
 
@@ -529,7 +560,7 @@ def _round_gained(b: Scores, a: Scores) -> bool:
     pairs = ((b.poles, a.poles), (b.bad, a.bad), (b.tidy, a.tidy), (b.loops, a.loops))
     if all(x is None or y is None for x, y in pairs):
         return True
-    return up(a.poles, b.poles, 1) or up(a.bad, b.bad, 1) or up(b.tidy, a.tidy, MIN_GAIN) or up(b.loops, a.loops, MIN_GAIN)
+    return up(a.poles, b.poles, 1) or up(a.bad, b.bad, 1) or up(b.tidy, a.tidy, least) or up(b.loops, a.loops, least)
 
 
 def _relay(work, rnd, i, trial, count):
@@ -540,4 +571,5 @@ def _relay(work, rnd, i, trial, count):
             progress = next(work)
         except StopIteration as done:
             return done.value
-        yield Event("working", rnd, i, trial, spots=count, progress=float(progress) if isinstance(progress, (int, float)) else -1.0)
+        words = progress if isinstance(progress, str) and progress != "measuring" else ""  # a tool's own words ("tried 37 joins, ...")
+        yield Event("working", rnd, i, trial, spots=count, progress=float(progress) if isinstance(progress, (int, float)) else -1.0, words=words)

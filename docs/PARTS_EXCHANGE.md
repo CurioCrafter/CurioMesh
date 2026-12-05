@@ -27,7 +27,7 @@ Agent*, *Bring Back*, *Save for a Report*. GitHub add-on only.
 {
   "format": "curiomesh-parts",
   "version": [1, 0],
-  "made_by": "CurioMesh 0.9.9",
+  "made_by": "CurioMesh 1.0.0",
   "object": "Statue",
   "result": {"source_faces": 120000, "source_verts": 60210, "result_faces": 9800, "result_key": "3f9a1c0e"},
   "units": "metres, object space, Z up",
