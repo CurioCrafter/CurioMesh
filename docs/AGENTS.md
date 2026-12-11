@@ -130,7 +130,7 @@ still be running: ask `job.status` before you send the command again.
 An agent over MCP (or the mailbox) fixing one model for a game. Each line is one command and what the agent reads.
 
 ```
- 1  session.info                          -> CurioMesh 1.0.0, Blender 4.2, active "Crate", no result yet
+ 1  session.info                          -> CurioMesh 1.0.1, Blender 4.2, active "Crate", no result yet
  2  use.pick {"use": "GAME"}              -> ok
  3  auto.start                            -> running: true
  4  job.wait {"seconds": 60}              -> running: true, "Part 9 of 14"   (ask again; no cap on asking)

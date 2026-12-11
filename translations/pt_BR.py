@@ -350,7 +350,7 @@ MESSAGES = {
     "Ctrl+Z undoes the last thing you did, Ctrl+Shift+Z does it again. Nothing is lost by trying.": "Ctrl+Z desfaz a última coisa que você fez, Ctrl+Shift+Z refaz. Nada se perde por tentar.",
     "Ctrl+Z: undo": "Ctrl+Z: desfazer",
     "Ctrl+Z: undo edit": "Ctrl+Z: desfazer edição",
-    "CurioMesh 1.0.0": "CurioMesh 1.0.0",
+    "CurioMesh 1.0.1": "CurioMesh 1.0.0",
     "CurioMesh AI prompt": "Prompt de IA do CurioMesh",
     "CurioMesh Game Asset (.fbx/.glb/.obj)": "Asset de Jogo CurioMesh (.fbx/.glb/.obj)",
     "CurioMesh Pro": "CurioMesh Pro",

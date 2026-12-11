@@ -65,7 +65,7 @@ There are three builds. They share the same ideas, but not the same features.
 | History and Tidy Tools | ✓ | ✓ since 0.9.9 | ✗ (Redo this spot and Put back only) |
 | Face Flow (experimental) | ✓ new in 1.0.0 | ✓ from 1.0.0 once the site approves it | ✗ |
 | Parts exchange | ✓ | ✗ | ✗ |
-| Released | ✓ 1.0.0 | each version goes through the site's review | ✓ 0.5.0 |
+| Released | ✓ 1.0.1 | each version goes through the site's review | ✓ 0.5.0 |
 
 The GitHub add-on is the fastest build inside Blender and has every feature. The Blender Extensions build follows that site's rules, so it is the most limited. Standalone has no Blender in the loop, so it can be faster; that is not measured yet. It has fewer tools.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 - 2026-12-11
+
+### Fixed
+- **Even Rows works again.** Every Even Rows run ended with "Auto Segments failed: 'NoneType' object has no attribute
+  'close'" and no result, on every system, in 0.9.9 and 1.0.0: stopping its helper Blender failed. Reported by
+  nosebleedcode (issue 7).
+
 ## 1.0.0 - 2026-12-05
 
 Across 54 test models, Auto against 0.9.9: Loop Quality rose on 40 and fell by more than 2 points on none (median 15.6 to 17.2),
