@@ -228,10 +228,11 @@ class Pool:
 
 
 def _kill(proc: subprocess.Popen) -> None:
-    try:
-        proc.stdin.close()
-    except OSError:
-        pass
+    if proc.stdin is not None:  # the Even Rows helper has no stdin pipe
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
     proc.kill()
     try:
         proc.wait(5.0)

@@ -141,6 +141,17 @@ def _autojob_signature() -> inspect.Signature:
     return inspect.Signature(params)
 
 
+class KillTests(unittest.TestCase):
+    def test_a_helper_started_without_a_stdin_pipe_is_killed_too(self):
+        # Even Rows starts its helper Blender with no stdin pipe (issue #7: 'NoneType' object has no attribute 'close')
+        import subprocess
+
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.assertIsNone(proc.stdin)
+        parallel._kill(proc)
+        self.assertIsNotNone(proc.poll())
+
+
 class WorkerJobTests(unittest.TestCase):
     def test_a_helper_builds_the_job_with_autojobs_own_arguments(self):
         signature = _autojob_signature()
