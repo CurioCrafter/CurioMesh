@@ -78,6 +78,13 @@ def levels_for(base_faces: int, free_gb: float, source_faces: int = 10**9) -> in
 
 
 def choose(facts: dict, free_gb: float) -> dict:
+    """`_choose` plus `asset`: which "What is it?" tile fits (scan, hard-surface and assembly meshes are props, organic ones sculpt bases)."""
+    out = _choose(facts, free_gb)
+    out["asset"] = KIND_ASSET[out["kind"]]
+    return out
+
+
+def _choose(facts: dict, free_gb: float) -> dict:
     """What the Auto button picks from `detail.mesh_facts` and the free memory: a Use, Multires levels (0 is off), a bake and why."""
     faces, parts = facts["faces"], facts["parts"]
     many_parts = parts >= 20 or facts["biggest_part"] < 0.3
@@ -92,6 +99,30 @@ def choose(facts: dict, free_gb: float) -> dict:
     if facts["flat"] < 0.06:
         return {"use": "SCAN", "levels": 0, "bake": "NORMAL", "bake_size": bake_size, "kind": "scan", "why": f"{size}, almost no flat edges: a scan. Scan Cleanup keeps its surface, and a baked normal map holds what is left."}
     return {"use": "ANIMATION", "levels": levels, "bake": "OFF", "bake_size": bake_size, "kind": "organic", "why": f"{size}, smooth with few flats: an organic shape. Animation with Multires Detail: clean quads at level 0, the shape back in the levels. {room}."}
+
+
+# "What is it?" tiles key: (label, tip, Use, bake). A tile only sets existing settings (Use, Bake) and
+# both stay editable.
+ASSET_KINDS = {
+    "SCAN": ("Scan", "A 3D scan of a real thing: rocks, ruins, statues. Keeps the outline, bakes the surface into textures", "SCAN", "NORMAL_COLOR"),
+    "PROP": ("Game prop", "A machine, tool or piece of furniture. Keeps hard edges sharp and flat areas flat", "HARD", "NORMAL"),
+    "AI": ("AI export", "A model made by an AI tool. Makes new UVs and bakes color and detail onto a clean low mesh", "GAME", "NORMAL_COLOR"),
+    "SCULPT": ("Sculpt base", "Even quads to sculpt or subdivide. No bake, no export", "SCULPT", "OFF"),
+}
+ASSET_ITEMS = [(k, v[0], v[1]) for k, v in ASSET_KINDS.items()]
+KIND_ASSET = {"scan": "SCAN", "hard": "PROP", "assembly": "PROP", "organic": "SCULPT"}  # `choose()`'s kind -> tile
+READY_KEY = {"SCAN": "scan", "PROP": "game_prop", "AI": "ai_export", "SCULPT": "sculpt"}  # tile -> verdict.ready() class
+USE_ASSET = {"SCAN": "SCAN", "HARD": "PROP", "GAME": "PROP", "LOW_POLY": "PROP", "SCULPT": "SCULPT"}  # when no tile was picked: from the Use
+
+
+def asset_kind_settings(key: str) -> dict:
+    """{use, bake} for a tile (KeyError for an unknown key)."""
+    _label, _tip, use, bake = ASSET_KINDS[key]
+    return {"use": use, "bake": bake}
+
+
+def asset_for_use(use: str) -> str:
+    return USE_ASSET.get(use, "PROP")
 
 
 def preset(key: str):
@@ -111,3 +142,21 @@ def lod_name(source: str, level: int) -> str:
 def lod_targets(percents, faces: int) -> list[int]:
     """Faces to land on per LOD: never so few that nothing is left."""
     return [max(12, int(round(p / 100.0 * faces))) for p in percents]
+
+
+# Game-Ready Asset: faces for the most detailed LOD when you do not choose. Faces, not triangles: a quad is two triangles.
+GAME_READY_FACES = {"LOW_POLY": 10_000, "GAME": 30_000, "HARD": 30_000, "SCAN": 50_000}
+GAME_READY_FACES_OTHER = 30_000
+
+
+def game_ready_faces(use: str, asked: int = 0) -> int:
+    """LOD0 faces for the Game-Ready button: what you asked for (any number, nothing caps it), else a size for this Use."""
+    return int(asked) if asked > 0 else GAME_READY_FACES.get(use, GAME_READY_FACES_OTHER)
+
+
+def fit_budget(targets, budget: int) -> list[int]:
+    """The LOD targets, all scaled down together when the first is over `budget`, so the sizes keep their ratios."""
+    if budget <= 0 or not targets or targets[0] <= budget:
+        return list(targets)
+    scale = budget / targets[0]
+    return [max(12, int(round(t * scale))) for t in targets]

@@ -13,7 +13,8 @@ WIDTH = 44  # characters per popup line
 HELP = {
     "empty": ("Start here", "Click a mesh in the 3D view. CurioMesh makes a clean, lighter copy next to it. Your mesh is not changed until you press Apply."),
     "dashboard": ("Dashboard", "A small box in the corner of the 3D view with the quad count, quality and live progress. It stays off until you press Show Dashboard."),
-    "use": ("What Is It For", "Pick what the new mesh is for: a game, animation, a scan clean-up and so on. Each choice sets many options for you. Not sure? Pick Auto and Start will choose."),
+    "asset": ("What Is It", "Pick what your model is. It sets the Use and the Bake for you. Not sure? Pick for me looks at your mesh when you press Start."),
+    "use": ("Use (by hand)", "Change the Use yourself, for example Animation, Subdiv or Blockout. What is it? already sets it for you."),
     "detail": ("Detail", "How much of the shape to keep. Higher keeps more small shapes and uses more quads. Lower gives a lighter, simpler mesh."),
     "shape_flow": ("Shape the Flow", "Guide which way the quad rows run, for example along a limb or round an eye. Skip it if the first result already looks right."),
     "options": ("Options", "Less common choices: symmetry, hard edges, output type and more. The defaults work for most meshes."),

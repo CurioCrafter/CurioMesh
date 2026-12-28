@@ -63,7 +63,7 @@ There are three builds. They share the same ideas, but not the same features.
 | Background helpers and threads | ✓ | ✗ no threads; optional background Blenders, off by default | not needed |
 | Agent tools | ✓ new in 0.9.9 | ✗ | ✗ command line only (`curiomesh batch`, `curiomesh measure`) |
 | History and Tidy Tools | ✓ | ✓ since 0.9.9 | ✗ (Redo this spot and Put back only) |
-| Face Flow (experimental) | ✓ new in 1.0.0 | ✓ from 1.0.0 once the site approves it | ✗ |
+| Face Flow (experimental) | ✓ new in 1.0.0 | ✗ | ✗ |
 | Parts exchange | ✓ | ✗ | ✗ |
 | Released | ✓ 1.0.0 | each version goes through the site's review | ✓ 0.5.0 |
 

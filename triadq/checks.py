@@ -427,12 +427,20 @@ class _Source:
         yield
         self.stacked = yield from _overlapping_steps(co, faces, self.pad, self.normals, self.middle, sides, tree)
         self._parts = self._tris = self._crossed = None
+        self._part_trees: dict[int, tuple] = {}
 
     @property
     def parts(self) -> np.ndarray:
         if self._parts is None:
             self._parts = source_parts(self.pad)
         return self._parts
+
+    def part_tree(self, p: int) -> tuple:
+        """(the faces of one part, a tree of them)."""
+        if p not in self._part_trees:
+            these = np.flatnonzero(self.parts == p)
+            self._part_trees[p] = these, face_tree(self.co, [self.faces[f] for f in these.tolist()])
+        return self._part_trees[p]
 
     @property
     def tris(self) -> np.ndarray:
@@ -520,16 +528,56 @@ def source_parts(pad: np.ndarray) -> np.ndarray:
     same = key[1:] == key[:-1]
     label = np.arange(len(pad))
     first, second = face[:-1][same], face[1:][same]
-    while True:  # hook to the smaller label, then jump, until every edge agrees
-        low = np.minimum(label[first], label[second])
-        if np.array_equal(label[first], label[second]):
+    while True:  # hook each group's root to the smaller root across an edge, then jump to the roots, until every edge agrees
+        one, two = label[first], label[second]
+        apart = one != two
+        if not apart.any():
             return label
-        np.minimum.at(label, first, low)
-        np.minimum.at(label, second, low)
-        label = label[label]
+        first, second, one, two = first[apart], second[apart], one[apart], two[apart]
+        np.minimum.at(label, np.maximum(one, two), np.minimum(one, two))
+        while not np.array_equal(up := label[label], label):
+            label = up
 
 
-def touching_parts(ids, normal, middle, size, tree, source_normals, part) -> np.ndarray:
+def closest_part(votes: np.ndarray, away) -> int:
+    """Which part these faces are of: of the parts nearest to any of them (`votes`, one per face), the one they lie closest to
+    all together. `away(part)` gives each face's distance to that part.
+
+    A count of the votes is not enough: a bolt's flat end can be nearer to the plate it is in than to its own source, and
+    most of a small bolt's faces are on that end."""
+    found, count = np.unique(votes, return_counts=True)
+    if len(found) > 1:
+        found = found[np.argsort(-count, kind="stable")]  # as close: the part nearest to more of them
+        found = found[[int(np.argmin([np.asarray(away(p)).sum() for p in found.tolist()]))]]
+    return int(found[0])
+
+
+def right_on_own_steps(ids, normal, middle, size, pad, towards, hit, votes_of, source: _Source):
+    """Generator, a slice per part: of these faces turned inward by the votes of the whole source, those that face the way of
+    the part they came from.
+
+    On a thin sheet with another part against it, that part's surface can be nearer than the sheet's own and faces back at it."""
+    out = np.zeros(len(normal), bool)
+    if not len(ids):
+        return out
+    mesh = source_parts(pad)
+    for label in np.unique(mesh[ids]).tolist():
+        yield
+        whole = np.flatnonzero(mesh == label)
+        own = closest_part(source.parts[hit[whole]], lambda p: source.part_tree(p)[1].nearest(middle[whole])[2])
+        yield
+        these, tree = source.part_tree(own)
+        mine = ids[mesh[ids] == label]
+        _at, at_middle, gap = tree.nearest(middle[mine])
+        _at, near, _away = tree.nearest(towards[mine].reshape(-1, 3))
+        votes = votes_of(these[np.asarray(near, dtype=np.int64)].reshape(len(mine), -1), these[np.asarray(at_middle, dtype=np.int64)])
+        length = np.linalg.norm(votes, axis=1)
+        faces_out = (normal[mine] * votes).sum(axis=1) >= FACING * np.maximum(length, 1e-300)
+        out[mine] = faces_out & (np.asarray(gap) < TOUCH_NEAR * size[mine])
+    return out
+
+
+def touching_parts(ids, normal, middle, size, source: _Source) -> np.ndarray:
     """Of these faces turned inward, those lying on their own part's surface with another part pressed against it.
 
     Just behind such a face its own part's surface faces the same way; just in front another part's surface faces back
@@ -539,13 +587,13 @@ def touching_parts(ids, normal, middle, size, tree, source_normals, part) -> np.
     if not len(ids):
         return out
     step = (TOUCH_PROBE * size[ids])[:, None] * normal[ids]
-    _a, behind, back_gap = tree.nearest(middle[ids] - step)
-    _b, ahead, front_gap = tree.nearest(middle[ids] + step)
+    _a, behind, back_gap = source.tree.nearest(middle[ids] - step)
+    _b, ahead, front_gap = source.tree.nearest(middle[ids] + step)
     behind, ahead = np.asarray(behind, dtype=np.int64), np.asarray(ahead, dtype=np.int64)
     near = (np.asarray(back_gap) < TOUCH_NEAR * size[ids]) & (np.asarray(front_gap) < TOUCH_NEAR * size[ids])
-    own = (source_normals[behind] * normal[ids]).sum(axis=1) > -FACING
-    other = (source_normals[ahead] * normal[ids]).sum(axis=1) < FACING
-    out[ids[near & own & other & (part[behind] != part[ahead])]] = True
+    own = (source.normals[behind] * normal[ids]).sum(axis=1) > -FACING
+    other = (source.normals[ahead] * normal[ids]).sum(axis=1) < FACING
+    out[ids[near & own & other & (source.parts[behind] != source.parts[ahead])]] = True
     return out
 
 
@@ -555,7 +603,7 @@ def defects(co, faces, source_co=None, source_faces=None, pairs=None) -> Defects
     return drain(defect_steps(co, faces, source_co, source_faces, pairs))
 
 
-def _nearest_steps(tree, queries):
+def nearest_steps(tree, queries):
     """Generator: `tree.nearest(queries)`, STEP_ROWS queries per slice."""
     if len(queries) <= STEP_ROWS:
         return tree.nearest(queries)
@@ -600,20 +648,25 @@ def defect_steps(co, faces, source_co=None, source_faces=None, pairs=None):
     tree = None if src is None else src.tree
     if src is not None:
         source_co, source_normals, source_middle, stacked = src.co, src.normals, src.middle, src.stacked
-        at, hit, away = yield from _nearest_steps(tree, middle)
+        at, hit, away = yield from nearest_steps(tree, middle)
         hit = np.asarray(hit, dtype=np.int64)
         source_normal = source_normals[hit]
         # Which way is out, from the middle and halfway to each corner: a face across a sharp edge of the source gets
         # both sides' say. A face lying on two source faces back to back (a sheet with both sides) can't be turned. The
         # points sit just in front of the face, so one midway between the two sides of a plate asks the side it faces.
         towards = 0.5 * (middle[:, None, :] + co[pad]) + (LOOK_AHEAD * size)[:, None, None] * normal[:, None, :]
-        _at, near, _away = yield from _nearest_steps(tree, towards.reshape(-1, 3))
+        _at, near, _away = yield from nearest_steps(tree, towards.reshape(-1, 3))
         near = np.asarray(near, dtype=np.int64).reshape(len(pad), -1)
-        votes = np.where(stacked[near][:, :, None], 0.0, source_normals[near]).sum(axis=1) + np.where(stacked[hit][:, None], 0.0, source_normal)
+
+        def votes_of(near, hit):
+            return np.where(stacked[near][:, :, None], 0.0, source_normals[near]).sum(axis=1) + np.where(stacked[hit][:, None], 0.0, source_normals[hit])
+
+        votes = votes_of(near, hit)
         length = np.linalg.norm(votes, axis=1)
         inward = (length > 0.0) & ((normal * votes).sum(axis=1) < FACING * np.maximum(length, 1e-300))
         yield
-        touching = touching_parts(np.flatnonzero(inward), normal, middle, size, tree, source_normals, src.parts)
+        touching = touching_parts(np.flatnonzero(inward), normal, middle, size, src)
+        touching |= yield from right_on_own_steps(np.flatnonzero(inward & ~touching), normal, middle, size, pad, towards, hit, votes_of, src)
         inward &= ~touching
         depth = -((middle - at) * source_normal).sum(axis=1)
         deep = np.flatnonzero((depth > SUNK * size) & (np.asarray(away) > 0.99 * SUNK * size))

@@ -602,7 +602,7 @@ class CURIOMESH_OT_tidy_again(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return active() and ready() and org["shown"] > 0.0 and not org["keep"]
+        return overlay.need(cls, (active(), "Move the Tidy Up slider first"), (ready(), "Tidy Up is still working. Wait a moment"), (org["shown"] > 0.0, "Move the Tidy Up slider to the right first"), (not org["keep"], "Keep Tidying is running. Press Stop first"))
 
     def execute(self, context):
         history.before(context)
@@ -656,7 +656,7 @@ class CURIOMESH_OT_tidy_back(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return active() and bool(org["passes"])
+        return overlay.need(cls, (active() and bool(org["passes"]), "No Tidy Again pass to take back yet"))
 
     def execute(self, context):
         org["keep"] = False

@@ -254,7 +254,7 @@ def rate(machine: dict, est: dict, settings: Settings, slow: bool = False) -> tu
 # i.e. 1.18 s per megapixel per map and next to no fixed part. The source's face count is not modelled (a denser source
 # makes each ray dearer); the unwrap of 3,000 faces is inside the fixed part.
 BAKE_FIXED_S = 0.04
-BAKE_S_PER_MPIX_MAP = 1.18
+BAKE_S_PER_MPIX_MAP = 0.34  # bakes take 4 samples now, not 16: a 2048 px map measured 9.4 s against 32.9 s on the same busy PC
 BAKE_FIT_THREADS = 4  # more cores bake faster, up to BAKE_MOST_THREADS (limitation: assumes bake time falls linearly with cores)
 BAKE_MOST_THREADS = 16
 BAKE_MAPS = {"OFF": 0, "NORMAL": 1, "NORMAL_COLOR": 2}

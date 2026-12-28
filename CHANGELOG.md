@@ -1,9 +1,70 @@
 # Changelog
 
+This is the build for extensions.blender.org. Sections from 1.0.0 up list only what this build has; older ones were
+written for every build.
+
+## 1.1.0 - 2026-12-27
+
+### Fixes
+- New quads no longer stop with "operands could not be broadcast together" on models with repeated parts that touch their
+  neighbours, such as the air compressor at a set face count.
+- Ctrl+Z right after the colored parts were redrawn could crash Blender. It no longer does.
+- Ctrl+Z while the parts of a result are being checked or remade no longer ends in "Remaking the part failed", and the parts
+  that come back are not searched for again.
+- The panel shows no empty box in the last step, and the lines under Make Game-Ready are no longer cut off.
+
+### One step at a time
+- **The panel is a path of six steps**: What is it?, Find parts, Choose methods, Make it, Check it, Finish. One step is on
+  screen at a time with one main button, Back and Skip, and the numbered strip goes to any step that makes sense now.
+- **What is it?** Four tiles: Scan, Game prop, AI export, Sculpt base. A tile only sets the Use and the Bake; both stay editable
+  and Ctrl+Z puts them back. "Not sure? Pick for me" is Auto.
+
+### Make Game-Ready Asset
+- **One button**: reduces your mesh, makes new UVs, bakes a normal map from your original (and color, roughness and metallic when
+  it has them), makes three LODs and writes the files for your engine. You pick the engine and folder first; nothing is
+  written before every size is baked.
+- The dashboard says "1 of 5 Reducing" ... "5 of 5 Writing files". Stop or Esc leaves no half set and no files. Baking one map is
+  Blender's own work and can't be cut short, so Stop acts between the maps. One Ctrl+Z removes the new objects.
+- **LOD0 Faces** sets how many faces the most detailed LOD gets (0 picks a size for the Use). Nothing caps it.
+- Above 1,000 faces the new UVs come from Blender's own Smart UV Project, which takes under a second. **CurioMesh's own UVs (slow)**
+  uses ours at any size, and the dialog says which one it will use.
+- Every bake, here and in Bake Detail, is three to four times as fast: 4 samples per pixel instead of 16 (less than half a step of
+  255 apart on average), and Blender no longer loads the scene's other objects for it.
+- **Ready or not** card under the result: "Fit for a game prop: yes / check / not yet", the reasons and the numbers, judged by
+  what the asset is for.
+
+### Leave Out Scan Grain
+- **For noisy scans, off by default.** Faces go to the form of the scan and none to its noise. Clean models come out the same
+  with it on. Fine carving, hair and rock texture can go with the noise, so bake a normal map to keep them in the shading.
+
+### Parts
+- **Drag one part onto another** in Review Parts to merge them, and see where **Split in Two** would cut before you press it.
+  **Join Back** is the way back up from a split.
+- **Smallest Part** (Finder) joins parts with too few faces to the part next to them; 0 keeps them all. The panel says how
+  many parts were found and how many were kept.
+
+### Better results
+- **Fix Folds.** A new tool (Tools > Cleanup, and Fix Selection in Edit Mode) finds folded and crossing faces and moves their
+  corners back onto your original, one spot at a time, with a preview. A spot that does not get better is left as it was,
+  and no faces are added.
+- **Even Rows follows the shape.** After the rows are laid, their corners are fitted to your original with the same faces. If the
+  result does not look better, the rows stay as they were.
+- **Already light?** When new faces come out as more triangles than your mesh had, the result says so with both numbers.
+
+### Fixed
+- **Even Rows** no longer ends with "'NoneType' object has no attribute 'close'" when its background Blender is stopped.
+- **Small bolts stay round** when their end touches the part they are screwed into.
+- **Ends of thin L-shaped posts** follow the real outline, so their faces no longer cross through the sheet.
+- **Bad Faces** no longer reports good faces on thin sheets with another part pressed against them.
+- **Copies of a part land the right way up**, such as the shelves of a rack.
+- **Posts and end caps stay whole**, and the repair step no longer mistakes a thin rail for the part beside it.
+- **Broken meshes** (doubled faces, points at impossible positions, stray points) are handled or refused in plain words.
+- **Faster repair on big meshes**: what a check looks up on the original is built once a run.
+
 ## 1.0.0 - 2026-12-05
 
 Across 54 test models, Auto against 0.9.9: Loop Quality rose on 40 and fell by more than 2 points on none (median 15.6 to 17.2),
-with the biggest gains on hard surface. Face Flow is new and experimental.
+with the biggest gains on hard surface.
 
 ### Better results everywhere
 - **The verdict is never stale.** After Auto Fix or a Tidy Tool changes the mesh, the verdict, the bad-spot count, Fix Bad Spots
@@ -18,47 +79,12 @@ with the biggest gains on hard surface. Face Flow is new and experimental.
 - **The step strip hint says what is happening**: while the search runs it says it is searching, while Auto Fix runs it says so,
   and with Auto picked it no longer goes back to "pick what it is for".
 - **Redo Rough Spots tooltip** no longer says "recommended" for an option that is off by default; it says when to turn it on.
-- **HUD On** in the add-on preferences shows or hides the dashboard live in every open scene, and sets it for files you open (off by
-  default). Show Dashboard and Hide still work in one scene. Idea and first version by xan2622 (pull request 6).
 - **Spinning edges at poles is judged on the whole result.** Auto puts back the turns that make a face fold, cross or
   turn inward, and the whole step when Loop Quality would drop.
 
-### Face Flow (experimental)
-- **Face Flow (experimental): Face Layout and Rings Round** under Face Loops in Adjust. Click a few marks on the result
-  (the eyes, nose, mouth corners, chin and nose bridge; the middle of an eye or socket and where its rings end) and that
-  part gets rows the way an artist would lay them: rings round the eyes and mouth, or nested rings. You see the new quads, their poles and a card (faces, poles per 100 corners, how much
-  the look changes after baking) before anything changes; drag a mark and the preview follows. Apply is one Ctrl+Z and
-  one History step; Again opens on the same marks. If the new quads would fold, pass through other faces or change the
-  look by more than Most Detail Loss after baking, the part stays as it was and the card says why.
-- **Keep going tries several joins and keeps the best.** When a face tool joins its new quads to your mesh, Keep going now
-  tries the join at several ring widths and keeps the one with the best quads, and says how many it tried. Again opens
-  on the kept join.
-- **Auto Fix puts a Face Flow part back where your marks were.** When you kept the marks of a face or rings-round part, Auto Fix places it again there first, judged against your original, and its later passes work round it.
-- **The fixes of this release:** the join's collar is turned and evened so most of it pairs into quads; kept marks keep
-  full precision, so Again gives the same faces you applied; new quads face the way the original does; a held-back part says
-  what keeping it would take (look change, faces added, the limit) and follows Most Detail Loss live; the step-down band
-  between fine new rows and the coarser rows round it is spaced by length.
-- **The face tools show their search.** The card says how many joins it has tried and the best so far ("tried 37 joins,
-  best so far: 4 crossing faces"). A new Join Time setting (10 minutes by default; 0 looks until done) stops a long
-  search with the best so far, and Keep going carries on from where it stopped.
-- **Agents can drive the face tools.** New agent commands place, check and move marks, preview with the card's numbers,
-  apply, run Again, forget kept marks, take pictures of the model and turn a picture's pixel into a point on it, and
-  measure rings and poles in a region. All of them go through the same code as the buttons and are one Ctrl+Z each.
-  Seven new skills teach an agent to turn plain wishes ("loops round the eyes", "under 5k faces") into those commands,
-  place the face marks, pick the right tool, read a refusal and try the next thing, and check the result.
-- **More join fixes:** a mesh split along its UV seams is no longer stitched shut where the face meets it; Again builds the
-  same face from kept marks; Auto Fix judges a new quad by the original under the whole quad; joins on big scans are
-  about three times faster.
-
 ### Known limits
-- Face Layout is made for human faces. Other heads, animals and masks may be refused or need other tools. Some rough scans
-  of faces are refused too (the card says why, for example faces that would pass through each other).
-- The face count can change when a mark moves, even a little: the join is sensitive to where the cut falls.
-- Previews on big scans can take minutes. Stop works at any time.
 - On a few models (parts pressed together, some skulls) Auto can leave a few more folded or crossing faces than 0.9.x
   left, while its rows are better. Redo Rough Spots is the next step there.
-- Face Flow is experimental and not yet at the level of a hand-made face; only the marked face gets rings, and the join to the
-  rest of the head can leave poles and a few crossing faces.
 - On the 54 test models the share of poles went up (median 41% to 50%) and folded and crossing faces went up a little (8% and 17%
   in total). Fix Bad Spots finds them.
 

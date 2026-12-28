@@ -395,7 +395,7 @@ def _make_draw():
         bl_description = "Draw on your mesh with the left mouse button held. Each stroke reshapes the quads around it. F, R, E right after a stroke change it to Flow, Ring or Edge. Right click, Enter or Esc: done"
         HINT = "Flow Editor: hold left mouse and draw on the mesh  F/R/E: change the last stroke to Flow/Ring/Edge  Right click/Enter/Esc: done"
 
-        kind: bpy.props.EnumProperty(name="Kind", items=KIND_ITEMS, default="AUTO", options={"SKIP_SAVE"})
+        kind: bpy.props.EnumProperty(name="Kind", description="What your stroke becomes", items=KIND_ITEMS, default="AUTO", options={"SKIP_SAVE"})
 
         @classmethod
         def description(cls, context, properties):
@@ -535,7 +535,7 @@ def _make_draw():
         bl_label = "Place Shape"
         HINT = "Flow Editor: click where the shape goes  Right click/Enter/Esc: done"
 
-        shape: bpy.props.EnumProperty(name="Shape", items=[
+        shape: bpy.props.EnumProperty(name="Shape", description="Which shape your click places", items=[
             ("EYE", "Eye Ring", "Click the middle of an eye: a closed ring round it, and one on the other eye when Both Sides is on"),
             ("MOUTH", "Mouth Ring", "Click the middle of the mouth: a closed ring round the lips"),
             ("NOSE_MOUTH", "Nose to Mouth", "Click the middle of the mouth: two lines from beside the nose round the mouth corners, the fold that creases in a smile"),
@@ -618,7 +618,7 @@ class CURIOMESH_OT_flow_change(bpy.types.Operator):
     bl_label = "Change To"
     bl_options = {"REGISTER", "UNDO"}
 
-    kind: bpy.props.EnumProperty(name="Kind", items=[(k, n, "") for k, n, _d in KIND_ITEMS[1:]], default="FLOW", options={"SKIP_SAVE"})
+    kind: bpy.props.EnumProperty(name="Kind", description="What the last stroke is changed into", items=KIND_ITEMS[1:], default="FLOW", options={"SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, properties):

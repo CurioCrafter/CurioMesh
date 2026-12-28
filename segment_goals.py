@@ -40,12 +40,10 @@ ATTRIBUTE = "curiomesh_segment"
 SAVED = "curiomesh_segments"
 MOST_MEASURED = 60  # segments looked at by the camera after finding them: a model of thousands of parts would take minutes
 LOW_POLY_EDGE = 2.2  # Low Poly's quads against the sizes the others use at the same detail
-SMALLEST_RESULT = 60  # a found segment with fewer faces in the result joins a neighbour: too few to be worth remaking
 WORSE_TIMES, WORSE_BY = 1.5, 4.0  # Reduce may change the view this many times, and this many points, more than the part had before
 MATCH_SHARE = 0.6  # a segment's surface on the result may be this share of its surface on your mesh, or its inverse
 LOOSE_TIMES, LOOSE_BY = 3.0, 15.0  # the other Uses change more on purpose, but never this much: past it the part has lost its shape
 CLOSED_SHARE, STROKE_SHARE = 1.3, 0.8  # triangles to reduce to, per quad wanted, with closure and with drawn lines
-HISTORY = 20  # hand edits Undo Edit can go back through
 FIELD_MOST = 300_000  # faces of your mesh above which a part is too slow for the field mesher
 SHARPEN_DROP = 8.0  # topology score a sheet may give up for following the camera's misses
 GOAL_ITEMS = [
@@ -74,14 +72,30 @@ def save() -> None:
     labels = view.seg.get("src")
     if source is None or src is None or labels is None or len(src.get("keep", ())) != len(labels):
         return
+    parts = view.seg["parts"]
+    write_saved(source, src, labels, {
+        "names": [r["name"] for r in parts],
+        "goals": [r["goal"] for r in parts],
+        "details": [r["goal_detail"] for r in parts],
+        "methods": [r.get("choice", "AUTO") for r in parts],
+        "multires": [r.get("multires", True) for r in parts],
+        "locked": [bool(r.get("locked")) for r in parts],
+        "pairs": [r.get("pair", 0) for r in parts],  # the two halves of one split share a number: Join Back takes them back
+        "sel": sorted(view.seg["sel"]),
+        "settings": view.seg.get("settings"),  # what they were found with: after Ctrl+Z on a slider the parts are found again
+    })
+
+
+def write_saved(source, src, labels, data: dict) -> bool:
+    """Keep these parts on the object: a label per face and `data` about them. False when they can't be kept."""
     mesh = source.data
     attribute = mesh.attributes.get(ATTRIBUTE)
     if attribute is not None and (attribute.domain != "FACE" or attribute.data_type != "INT"):
-        return  # an attribute of that name that isn't ours: never overwrite or remove it
+        return False  # an attribute of that name that isn't ours: never overwrite or remove it
     bm = bmesh.from_edit_mesh(mesh) if mesh.is_editmode else None  # in Edit Mode the faces live in the edit mesh
     values = np.zeros(len(bm.faces) if bm is not None else len(mesh.polygons), dtype=np.int32)
     if len(values) <= int(src["keep"].max(initial=-1)):
-        return  # the mesh was edited since the segments were found
+        return False  # the mesh was edited since the segments were found
     values[src["keep"]] = labels
     if bm is not None:
         layer = bm.faces.layers.int.get(ATTRIBUTE) or bm.faces.layers.int.new(ATTRIBUTE)
@@ -92,15 +106,8 @@ def save() -> None:
         if attribute is None:
             attribute = mesh.attributes.new(ATTRIBUTE, "INT", "FACE")
         attribute.data.foreach_set("value", values)
-    source[SAVED] = json.dumps({
-        "names": [r["name"] for r in view.seg["parts"]],
-        "goals": [r["goal"] for r in view.seg["parts"]],
-        "details": [r["goal_detail"] for r in view.seg["parts"]],
-        "methods": [r.get("choice", "AUTO") for r in view.seg["parts"]],
-        "multires": [r.get("multires", True) for r in view.seg["parts"]],
-        "locked": [bool(r.get("locked")) for r in view.seg["parts"]],
-        "sel": sorted(view.seg["sel"]),
-    })
+    source[SAVED] = json.dumps(data)
+    return True
 
 
 def load(source, src, count: int):
@@ -156,7 +163,7 @@ def _record(job, label: int, ids: np.ndarray, count: int, saved=None) -> dict:
     return {
         "id": label, "name": pick("names", f"Part {label + 1}"), "kind": P.classify(points, polys), "before": len(ids), "after": count,
         "change": change, "topology": None, "method": "AUTO", "goal": pick("goals", "REDUCE"), "goal_detail": pick("details", 0.5), "multires": pick("multires", True),
-        "loose": loose, "whole": whole, "source": ids, "choice": pick("methods", "AUTO"), "locked": bool(pick("locked", False)),
+        "loose": loose, "whole": whole, "source": ids, "choice": pick("methods", "AUTO"), "locked": bool(pick("locked", False)), "pair": pick("pairs", 0),
         "tries": [{"method": "AUTO", "after": count, "change": change, "topology": None, "detail": None, "build": None}], "cur": 0,
     }
 
@@ -183,7 +190,8 @@ def install(base: dict, src_labels: np.ndarray, out: dict, saved=None) -> None:
     _g().state["draw_key"] = None
     from . import history
 
-    history.refresh(bpy.context)  # the step on screen keeps the result with its parts, so Ctrl+Z comes back to this mesh
+    if not history.settled("finder", f"{count:,} parts"):  # a Finder slider asked for these: they are that slider's step
+        history.refresh(bpy.context)  # the step on screen keeps the result with its parts, so Ctrl+Z comes back to this mesh
     overlay.tag_redraw()
 
 
@@ -217,8 +225,8 @@ def _drop_labels(labels, gone, fa, fb, avoid=()) -> np.ndarray:
     return labels
 
 
-def _tiny_segments(job, labels, piece, keep=()) -> list[int]:
-    """Segments with few faces in the result, that are only part of a loose piece (a whole loose piece has no neighbour to join). Never one in `keep`."""
+def tiny_segments(job, labels, piece, least: int, keep=()) -> list[int]:
+    """Segments with fewer than `least` faces in the result, that are only part of a loose piece (a whole loose piece has no neighbour to join). Never one in `keep`."""
     loose = _loose_of(job)
     count = int(labels.max()) + 1
     made = np.bincount(piece, minlength=count)
@@ -228,7 +236,7 @@ def _tiny_segments(job, labels, piece, keep=()) -> list[int]:
     order = np.argsort(made)
     tiny = []
     for k in order.tolist():  # never the last segment of a loose piece
-        if made[k] < SMALLEST_RESULT and per_loose[pieces[k]] > 1 and k not in keep:
+        if made[k] < least and per_loose[pieces[k]] > 1 and k not in keep:
             tiny.append(k)
             per_loose[pieces[k]] -= 1
     return tiny
@@ -322,7 +330,7 @@ def carried(labels, old, locked) -> dict:
 
 def _kept_records(count: int, carry: dict, records: list) -> dict:
     """What `_record` reads, for segments found again: the locked ones keep their names, Uses and lock."""
-    saved = {key: [] for key in ("names", "goals", "details", "methods", "multires", "locked")}
+    saved = {key: [] for key in ("names", "goals", "details", "methods", "multires", "locked", "pairs")}
     for k in range(count):
         old = records[carry[k]] if k in carry and carry[k] < len(records) else None
         saved["names"].append(old["name"] if old else f"Part {k + 1}")
@@ -331,6 +339,7 @@ def _kept_records(count: int, carry: dict, records: list) -> dict:
         saved["methods"].append(old.get("choice", "AUTO") if old else "AUTO")
         saved["multires"].append(old.get("multires", True) if old else True)
         saved["locked"].append(old is not None)
+        saved["pairs"].append(old.get("pair", 0) if old else 0)
     return saved
 
 
@@ -362,17 +371,21 @@ class FindJob(view.PartJob):
         tree = view.seg.get("tree")
         st = box["settings"]
         labels, saved = (None, None) if self.fresh else load(source, src, len(job.faces))
+        if saved is not None and saved.get("found"):  # found before the search (flow.py): not edited yet, so they are fitted to the result like new ones
+            saved = None
         if tree is None or view.seg.get("tree_job") is not job:
             tree = S.build(job.co, job.faces, _thickness(bvh, float(np.ptp(job.co, axis=0).max()) or 1.0), cancelled=cancelled, creases=st["creases"])
             box["tree"] = tree
         elif abs(tree.creases - st["creases"]) > 1e-9:
             tree = box["tree"] = S.remerge(tree, st["creases"], cancelled)
         locked = box["locked"] if labels is None else set()
+        edited = (box["old"], locked) if labels is None else (labels, {k for k, on in enumerate((saved or {}).get("locked", ())) if on})
         if labels is None:
             self.fraction = 0.4
             scale = S.patch_scale(tree, box["paint"]) if box["paint"] is not None else None
             labels = S.find(tree, job.faces, st["detail"], cancelled, scale, st["largest"], st["smallest"], st["smooth"])
             labels = S.keep_locked(labels, box["old"], locked, tree.links[0], tree.links[1])
+        found = len(np.unique(labels))
         out = self.base["out"]
         co, faces = out["co"], out["faces"]
         self.fraction, self.stage = 0.5, "Marking the segments on the result"
@@ -393,8 +406,10 @@ class FindJob(view.PartJob):
                     back[before] = new
                 mapped = back[old_piece]
                 raw = np.where(mapped >= 0, mapped, np.where(np.isin(raw, held), -1, raw))
-                gone = raw < 0  # was not locked, but the map gave it a locked segment: tidying decides
-                raw[gone] = piece[gone]
+                gone = raw < 0  # was not locked, but the map gave it a locked segment: it joins an unlocked one beside it, so the locked one gains no face
+                other = int(max(raw.max(), piece.max())) + 1
+                beside = S.shrink_into(np.where(gone | np.isin(raw, held), other, raw), gone, other, links[0], links[1])
+                raw[gone] = np.where(beside == other, piece, beside)[gone]
             fix = np.isin(raw, held) | np.isin(piece, held)
             piece[fix] = raw[fix]
         missing = np.setdiff1d(np.unique(labels), np.unique(piece))
@@ -404,9 +419,12 @@ class FindJob(view.PartJob):
         values, labels = np.unique(labels, return_inverse=True)
         piece = np.searchsorted(values, piece)
         labels = labels.reshape(-1)
+        if saved is not None and len(values) < len(saved["names"]):  # some joined a neighbour: the rest keep their own names, Uses and locks
+            saved = {key: [v[k] for k in values.tolist()] if isinstance(v, list) and len(v) == len(saved["names"]) else v for key, v in saved.items() if key != "sel"}
         if saved is None:  # segments found here, not ones you kept, painted or split
             keep = set(carried(labels, box["old"], locked))
-            tiny = _tiny_segments(job, labels, piece, keep)
+            tiny = tiny_segments(job, labels, piece, st["least"], keep)
+            box["tiny"] = len(tiny)
             box["debug"]["tiny"] = list(tiny)[:20]
             if tiny:
                 labels = _drop_labels(labels, tiny, tree.links[0], tree.links[1], keep)
@@ -414,7 +432,7 @@ class FindJob(view.PartJob):
                 values, labels = np.unique(labels, return_inverse=True)
                 labels = labels.reshape(-1)
                 piece = np.searchsorted(values, piece)
-            for _round in range(4):  # a segment finer than the result's faces gets result faces that are not it: it joins a neighbour
+            for _round in range(4 if st["least"] else 0):  # Smallest Part 0 keeps these too; a segment finer than the result's faces gets result faces that are not it: it joins a neighbour
                 keep = set(carried(labels, box["old"], locked))
                 off = [k for k in _mismatched(labels, piece, tree.areas, areas, tree.centroids, centres) if k not in keep]
                 if not off:
@@ -430,7 +448,8 @@ class FindJob(view.PartJob):
         moved = moved.astype(np.float32).astype(np.float64)  # what the preview mesh will hold, so comparing it with this later finds no false change
         if saved is None and locked:
             saved = _kept_records(int(labels.max()) + 1, carried(labels, box["old"], locked), box["records"])
-        box.update(labels=labels, piece=piece, co=moved, saved=saved)
+        S.tree_order(tree)  # here, not under the mouse: the first hover needs it
+        box.update(labels=labels, piece=piece, co=moved, saved=saved, found=found, lost=len(edited[1]) - len(carried(labels, *edited)))
 
     def _run(self):
         guided = _g()
@@ -468,8 +487,9 @@ class FindJob(view.PartJob):
         old = self.base["out"]
         out = dict(old, co=box["co"], piece=box["piece"], parts=box["piece"])
         self.debug = box.get("debug")
+        # what joined on the way, for the panel to say. Before install(): History keeps a copy there
+        view.seg.update(found=(box["found"], int(box["labels"].max()) + 1, box.get("tiny", 0)), settings=box["settings"], lost=box["lost"], res_src=(out["faces"], box["res_src"]))
         install(self.base, box["labels"], out, box["saved"])
-        view.seg["res_src"] = (out["faces"], box["res_src"])
         self.output = out
         self.output_id += 1
         self.committed = True
@@ -844,6 +864,11 @@ def _fresh_record(job, label, ids, count, like=None) -> dict:
     return record
 
 
+def _shells(faces, links) -> np.ndarray:
+    """Per face: its loose piece."""
+    return np.unique(S._labels(len(faces), links[0], links[1]), return_inverse=True)[1].reshape(-1)
+
+
 def relabel(src_labels, piece, touched, lock=(), store: bool = True) -> str:
     """Hand edits go in: `src_labels` and `piece` hold the new segments, and old segments in `touched` lose their tries.
     Segments in `lock` (by their label before renumbering) are locked, so a size change keeps them. Returns a problem, or ''."""
@@ -851,9 +876,9 @@ def relabel(src_labels, piece, touched, lock=(), store: bool = True) -> str:
     base = guided.state["auto_base"]
     out, job = base["out"], base["job"]
     links = S.face_links(out["faces"])
-    piece = S.one_piece_each(piece, links[0], links[1], smallest=1)
+    piece = S.keep_whole(piece, links[0], links[1], _shells(out["faces"], links))
     src_links = view.seg["tree"].links if view.seg.get("tree") is not None else S.face_links(job.faces)
-    src_labels = S.one_piece_each(src_labels, src_links[0], src_links[1], smallest=1)
+    src_labels = S.keep_whole(src_labels, src_links[0], src_links[1], view.seg["tree"].shell if view.seg.get("tree") is not None else _shells(job.faces, src_links))
     only_source = np.setdiff1d(np.unique(src_labels), np.unique(piece))
     # A loose piece the result left out has no faces there and no neighbour to join: it was like that before this edit.
     only_source = np.setdiff1d(only_source, np.setdiff1d(np.unique(view.seg["src"]), np.unique(view.seg["piece"])))
@@ -882,9 +907,9 @@ def relabel(src_labels, piece, touched, lock=(), store: bool = True) -> str:
         records.append(record)
     selected = {int(np.searchsorted(values, p)) for p in view.seg["sel"] if p in values}
     if store:  # Undo Edit goes back to this
-        history = view.seg.setdefault("history", [])
+        view.seg["lost"] = 0  # said until the next edit
+        history = view.seg["history"] = view.seg.get("history") or []  # None after going back to before the first edit
         history.append((base["out"], view.seg["piece"], view.seg["parts"], view.seg["src"], set(view.seg["sel"])))
-        del history[:-HISTORY]
     out = dict(out, piece=new_piece, parts=new_piece)
     base.update(out=out, id=time.perf_counter_ns())
     job._face_piece = new_src
@@ -922,10 +947,49 @@ def undo_edit() -> str:
     return ""
 
 
+def _memo() -> dict:
+    """What was worked out about these very parts (a cut, who touches whom): thrown away when any of them changes."""
+    now = (view.seg["src"], view.seg["piece"], view.seg.get("tree"))
+    held = view.seg.get("cuts")
+    if held is None or any(a is not b for a, b in zip(held[0], now)):
+        held = view.seg["cuts"] = (now, {})
+    return held[1]
+
+
+def _near() -> set:
+    """The pairs of parts that share an edge on your mesh."""
+    memo = _memo()
+    if "near" not in memo:
+        memo["near"] = S.touching(view.seg["tree"], view.seg["src"])
+    return memo["near"]
+
+
+def _apart(selected) -> bool:
+    """True when these parts lie on one loose piece without touching: as one part they would fall into two islands."""
+    tree, src = view.seg.get("tree"), view.seg["src"]
+    if tree is None or len(tree.leaf) != len(src):
+        return False
+    memo, key = _memo(), frozenset(selected)
+    if key in memo:
+        return memo[key]
+    groups = [({p}, set(np.unique(tree.shell[src == p]).tolist())) for p in selected]
+    for a, b in _near():
+        if a in selected and b in selected:
+            one, two = (next(g for g in groups if p in g[0]) for p in (a, b))
+            if one is not two:
+                groups.remove(two)
+                one[0].update(two[0])
+                one[1].update(two[1])
+    memo[key] = len(set().union(*(g[1] for g in groups))) < sum(len(g[1]) for g in groups)
+    return memo[key]
+
+
 def merge_selected() -> str:
     selected = sorted(view.seg["sel"])
     if len(selected) < 2:
         return "Select two or more segments"
+    if _apart(selected):
+        return "These parts do not touch. Pick the parts between them too"
     first = selected[0]
     src, piece = view.seg["src"].copy(), view.seg["piece"].copy()
     src[np.isin(src, selected)] = first
@@ -1006,16 +1070,61 @@ def shrink(segment: int, source_mask: np.ndarray, result_mask: np.ndarray) -> st
     return relabel(src, piece, touched, lock={segment})
 
 
+def cut_here(segment: int) -> dict:
+    """What Split in Two and Join Back would do to this part, for the preview and for the click: they can't differ.
+    {"side": faces of your mesh that leave, or None, "res": the same on the result, "counts": faces of the two halves on
+    the result, "why": why there is no split, "back": the part it joins back to, or None}. Kept until the parts change."""
+    tree, src, piece = view.seg.get("tree"), view.seg.get("src"), view.seg["piece"]
+    if tree is None or src is None or len(tree.leaf) != len(src):
+        return {"side": None, "res": None, "counts": None, "why": "Find the segments first", "back": None}
+    memo = _memo()
+    if segment in memo:
+        return memo[segment]
+    out = {"side": None, "res": None, "counts": None, "why": "This segment has no smaller parts inside: draw a line with Split"}
+    side, mapping = S.split_in_two(tree, src, segment), view.seglive.res_map()
+    if side is not None:
+        side = S.no_islands(src == segment, side, tree.links[0], tree.links[1])  # the tree cuts by patch, and a part can hold a few faces of a patch that is not its own
+    if side is not None and mapping is not None:
+        links = S.face_links(_g().state["res"]["faces"]) if "links" not in memo else memo["links"]
+        memo["links"] = links
+        res = S.no_islands(piece == segment, side[mapping], links[0], links[1])  # no loose bits, or the click would give them to another part
+        moved, whole = int(res.sum()), int((piece == segment).sum())
+        if 0 < moved < whole and side.any():
+            out.update(side=np.flatnonzero(side), res=np.flatnonzero(res), counts=(whole - moved, moved), why="")
+        else:
+            out["why"] = "The result has too few faces here to split this part"
+    near = {a if b == segment else b for a, b in _near() if segment in (a, b)}
+    pair = view.seg["parts"][segment].get("pair")  # split off by hand: back to the other half, whatever the tree would join first
+    half = next((q for q in sorted(near) if pair and view.seg["parts"][q].get("pair") == pair), None)
+    out["back"] = half if half is not None else S.join_back(tree, src, segment, near)
+    memo[segment] = out
+    return out
+
+
 def halve(segment: int) -> str:
-    """Split a segment where the merge tree last joined it: its own natural border, no line needed."""
-    tree = view.seg.get("tree")
-    if tree is None:
-        return "Find the segments first"
-    side = S.split_in_two(tree, view.seg["src"], segment)
-    mapping = view.seglive.res_map()
-    if side is None or mapping is None:
-        return "This segment has no smaller parts inside: draw a line with Split"
-    return split(segment, side, side[mapping])
+    """Split a segment where the merge tree last joined it: its own natural border, no line needed. The new part is
+    picked, so doing it again splits that one further."""
+    cut = cut_here(segment)
+    if cut["why"]:
+        return cut["why"]
+    source, result = np.zeros(len(view.seg["src"]), dtype=bool), np.zeros(len(view.seg["piece"]), dtype=bool)
+    source[cut["side"]] = result[cut["res"]] = True
+    problem = split(segment, source, result)
+    if not problem:
+        view.seg["sel"] = {len(view.seg["parts"]) - 1}
+        view.seg["parts"][segment]["pair"] = view.seg["parts"][-1]["pair"] = time.time_ns()
+        view.seg["cuts"] = None
+        save()
+    return problem
+
+
+def step_up(segment: int) -> str:
+    """The other way: a segment joins the one beside it that the merge tree joins it to first."""
+    other = cut_here(segment)["back"]
+    if other is None:
+        return "This part has nothing to join back to"
+    view.seg["sel"] = {segment, other}
+    return merge_selected()
 
 
 def rename_part(piece: int, name: str) -> bool:
@@ -1041,14 +1150,25 @@ def reload_saved() -> None:
     source, base = guided.state_source(), guided.state["auto_base"]
     if source is None or base is None or not view.ready() or view.seg.get("src") is None:
         return
-    view.seglive.clear()
+    view.seglive.stop()
+    work = guided.state["work"]
+    if work is not None and getattr(work["runner"], "is_find", False) and work["runner"].busy and not work["runner"].committed:
+        guided.stop_work()  # it looks for the parts of the setting that was just undone
     src = guided._source_data(source)
     labels, data = load(source, src, len(base["job"].faces))
-    if labels is None:
+    now = view.seglive.snapshot(source)
+    fitted = labels is not None and not data.get("found")  # parts found before the search are not the result's own
+    if ((data.get("settings") or now) if fitted else view.seg.get("settings")) != now:  # a slider's undo step is older than the parts found for it: find them again
+        view.seglive.request()
         return
+    if not fitted:
+        return
+    view.seg["settings"] = now
     current = view.seg["src"]
     locks = [bool(x) for x in data.get("locked", [])]
     if len(current) == len(labels) and np.array_equal(labels, current):
+        for record, pair in zip(view.seg["parts"], data.get("pairs", [])):
+            record["pair"] = pair
         if locks != [bool(r.get("locked")) for r in view.seg["parts"]]:
             for record, on in zip(view.seg["parts"], locks):
                 record["locked"] = on
@@ -1066,6 +1186,7 @@ def reload_saved() -> None:
             record["name"] = data["names"][k]
         if k < len(locks):
             record["locked"] = locks[k]
+        record["pair"] = data["pairs"][k] if k < len(data.get("pairs", ())) else 0
 
 
 def _centres():
@@ -1075,99 +1196,118 @@ def _centres():
     return S.face_frames(job.co, job.faces)[2], S.face_frames(out["co"], out["faces"])[2]
 
 
-class _SegmentOp:
-    bl_options = {"INTERNAL", "UNDO"}
+def edit(op, context, name: str, change) -> set:
+    """A hand edit of the parts: `change()` does it and returns a problem, or "". One History step and one Ctrl+Z, pushed
+    here and not by an UNDO flag, so it is the same from a button, a key while reviewing and a drag."""
+    from . import history
 
-    def _done(self, problem: str):
-        if problem:
-            self.report({"WARNING"}, tr(problem))
-            _g().state["message"] = problem
-            return {"CANCELLED"}
-        return {"FINISHED"}
+    history.before(context)
+    selected = set(view.seg["sel"])
+    problem = change()
+    if problem:
+        view.seg["sel"], view.seg["batch_key"] = selected, None
+        op.report({"WARNING"}, tr(problem))
+        _g().state["message"] = problem
+        return {"CANCELLED"}
+    history.record(context, name, f"{len(view.seg['parts']):,} parts", push=True)
+    return {"FINISHED"}
 
 
-class CURIOMESH_OT_seg_merge(_SegmentOp, bpy.types.Operator):
+class CURIOMESH_OT_seg_merge(bpy.types.Operator):
     bl_idname = "curiomesh.seg_merge"
     bl_label = "Merge"
     bl_description = "Makes the selected parts one (Shift+click two while reviewing, then M). The merged part is locked, so size changes keep it"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and len(view.seg["sel"]) > 1
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (len(view.seg["sel"]) > 1, "Pick two or more parts first: Shift+click them"))
 
     def execute(self, context):
-        return self._done(merge_selected())
+        return edit(self, context, "Merge Parts", merge_selected)
 
 
-class CURIOMESH_OT_seg_halve(_SegmentOp, bpy.types.Operator):
+class CURIOMESH_OT_seg_halve(bpy.types.Operator):
     bl_idname = "curiomesh.seg_halve"
     bl_label = "Split in Two"
     bl_description = "Splits the selected part in two along its most natural border. Both halves are locked"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and len(view.seg["sel"]) == 1 and view.seg.get("tree") is not None
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"), (len(view.seg["sel"]) == 1, "Pick one part, not several"), (view.seg.get("tree") is not None, "This part has nothing to split it by. Use Split and draw a line"))
 
     def execute(self, context):
-        return self._done(halve(next(iter(view.seg["sel"]))))
+        return edit(self, context, "Split Part in Two", lambda: halve(next(iter(view.seg["sel"]))))
 
 
-class CURIOMESH_OT_seg_undo(_SegmentOp, bpy.types.Operator):
+class CURIOMESH_OT_seg_join_back(bpy.types.Operator):
+    bl_idname = "curiomesh.seg_join_back"
+    bl_label = "Join Back"
+    bl_description = "Joins the selected part to the neighbour it came from: the step back up from Split in Two. Again goes up further (J while reviewing)"
+    bl_options = {"INTERNAL"}
+
+    poll = CURIOMESH_OT_seg_halve.poll
+
+    def execute(self, context):
+        return edit(self, context, "Join Part Back", lambda: step_up(next(iter(view.seg["sel"]))))
+
+
+class CURIOMESH_OT_seg_undo(bpy.types.Operator):
     bl_idname = "curiomesh.seg_undo"
     bl_label = "Undo Edit"
     bl_description = "Puts the parts back as they were before the last merge, split, grow, shrink or paint (Ctrl+Z while reviewing)"
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and bool(view.seg.get("history"))
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (bool(view.seg.get("history")), "No part edit to undo yet"))
 
     def execute(self, context):
-        return self._done(undo_edit())
+        return edit(self, context, "Undo Edit", undo_edit)
 
 
 class CURIOMESH_OT_seg_lock(bpy.types.Operator):
     bl_idname = "curiomesh.seg_lock"
     bl_label = "Lock"
     bl_description = "Locks the selected parts, so size changes keep them face for face. Parts you merge, split or paint are locked for you"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and bool(view.seg["sel"])
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"))
 
     def execute(self, context):
         selected = sorted(view.seg["sel"])
-        set_locked(selected, not all(view.seg["parts"][p].get("locked") for p in selected))
-        return {"FINISHED"}
+        on = not all(view.seg["parts"][p].get("locked") for p in selected)
+        return edit(self, context, "Lock Parts" if on else "Unlock Parts", lambda: set_locked(selected, on) or "")
 
 
 class CURIOMESH_OT_seg_rename(bpy.types.Operator):
     bl_idname = "curiomesh.seg_rename"
     bl_label = "Rename Part"
     bl_description = "Gives the selected part a name of your own"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     name: bpy.props.StringProperty(name="Name", description="The new name of the part", default="")
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and len(view.seg["sel"]) == 1
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"), (len(view.seg["sel"]) == 1, "Pick one part, not several"))
 
     def invoke(self, context, event):
         self.name = view.seg["parts"][next(iter(view.seg["sel"]))]["name"]
         return context.window_manager.invoke_props_dialog(self)
 
     def execute(self, context):
-        rename_part(next(iter(view.seg["sel"])), self.name)
-        return {"FINISHED"}
+        return edit(self, context, "Rename Part", lambda: "" if rename_part(next(iter(view.seg["sel"])), self.name) else "Type a name first")
 
 
-class CURIOMESH_OT_seg_from_shapes(_SegmentOp, bpy.types.Operator):
+class CURIOMESH_OT_seg_from_shapes(bpy.types.Operator):
     bl_idname = "curiomesh.seg_from_shapes"
     bl_label = "Make a Part"
     bl_description = "The faces inside the shapes in the list become a new part. Union, Subtract and Intersect combine the shapes"
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
@@ -1178,12 +1318,12 @@ class CURIOMESH_OT_seg_from_shapes(_SegmentOp, bpy.types.Operator):
         source = guided.state_source()
         shapes = [(s.operation, s.obj) for s in context.scene.curiomesh_guided.bool_shapes if s.obj is not None and s.obj != source]
         if not shapes:
-            return self._done("Add a shape over a part first")
+            return edit(self, context, "", lambda: "Add a shape over a part first")
         src_centres, res_centres = _centres()
         depsgraph = context.evaluated_depsgraph_get()
         src_mask = patch.combine_masks(len(src_centres), [(op, region.volume_mask(shape, guided._world(source.matrix_world, src_centres), depsgraph)) for op, shape in shapes])
         res_mask = guided._shape_mask(context, source, guided.state["auto_base"], shapes)
-        return self._done(claim(src_mask, res_mask))
+        return edit(self, context, "Make a Part", lambda: claim(src_mask, res_mask))
 
 
 def _screen(context, region_, matrix_world, points):
@@ -1223,11 +1363,11 @@ class CURIOMESH_OT_seg_split(bpy.types.Operator):
     bl_idname = "curiomesh.seg_split"
     bl_label = "Split"
     bl_description = "Draw a line across a part to cut it in two, through to the back. Both halves are locked; Esc cancels"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and context.area is not None and context.area.type == "VIEW_3D"
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (context.area is not None and context.area.type == "VIEW_3D", "Move the mouse over the 3D view and try again"))
 
     def invoke(self, context, event):
         self.stroke, self.object, self.target, self.handle = [], None, None, None
@@ -1271,13 +1411,10 @@ class CURIOMESH_OT_seg_split(bpy.types.Operator):
             self.stroke.append(point)
             src_centres, res_centres = _centres()
             matrix = self.object.matrix_world
-            problem = "Draw a longer line"
-            if len(self.stroke) >= 2:
-                problem = split(self.target, S.side_of_line(_screen(context, region_, matrix, src_centres), self.stroke), S.side_of_line(_screen(context, region_, matrix, res_centres), self.stroke))
-            if problem:
-                self.report({"WARNING"}, tr(problem))
+            cut = lambda: split(self.target, S.side_of_line(_screen(context, region_, matrix, src_centres), self.stroke), S.side_of_line(_screen(context, region_, matrix, res_centres), self.stroke))  # noqa: E731
+            done = edit(self, context, "Split Part", cut)
             self._end(context)
-            return {"FINISHED"} if not problem else {"CANCELLED"}
+            return done
         return {"PASS_THROUGH"}
 
 
@@ -1285,7 +1422,7 @@ class CURIOMESH_OT_seg_paint(bpy.types.Operator):
     bl_idname = "curiomesh.seg_paint"
     bl_label = "Paint"
     bl_description = "Paint a new part on the mesh with the left mouse button. [ and ] change the brush; Enter ends, Esc cancels"
-    bl_options = {"INTERNAL", "UNDO"}
+    bl_options = {"INTERNAL"}
 
     mode: bpy.props.EnumProperty(description="New paints a new part. Grow and Shrink move the border of the selected part", items=[
         ("NEW", "New", "Paint a new segment"),
@@ -1303,7 +1440,7 @@ class CURIOMESH_OT_seg_paint(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and context.area is not None and context.area.type == "VIEW_3D"
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (context.area is not None and context.area.type == "VIEW_3D", "Move the mouse over the 3D view and try again"))
 
     def invoke(self, context, event):
         self.target = None
@@ -1375,17 +1512,19 @@ class CURIOMESH_OT_seg_paint(bpy.types.Operator):
             return {"CANCELLED"}
         if event.type in {"RET", "NUMPAD_ENTER", "RIGHTMOUSE"} and event.value == "PRESS":
             self._end(context)
-            if self.target is None:
-                problem = claim(self.src_mask, self.res_mask)
-            else:
+
+            def change():
+                if self.target is None:
+                    return claim(self.src_mask, self.res_mask)
                 problem = ""
                 if self.src_mask.any() or self.res_mask.any():
                     problem = grow(self.target, self.src_mask, self.res_mask)
                 if not problem and (self.src_take.any() or self.res_take.any()):
                     target = next(iter(view.seg["sel"]), self.target)  # grown first: the numbers may have moved
                     problem = shrink(target, self.src_take, self.res_take)
-            if problem:
-                self.report({"WARNING"}, tr(problem))
+                return problem
+
+            edit(self, context, {"NEW": "Paint Part", "GROW": "Grow Part", "SHRINK": "Shrink Part"}[self.mode], change)
             return {"FINISHED"}
         if event.type in {"LEFT_BRACKET", "RIGHT_BRACKET"} and event.value == "PRESS":
             self.size *= 0.8 if event.type == "LEFT_BRACKET" else 1.25
@@ -1429,7 +1568,7 @@ class CURIOMESH_OT_seg_goal(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and bool(view.seg["sel"]) and _g().progress_info() is None
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"), (_g().progress_info() is None, "Wait for the work running now, or press Stop"))
 
     def execute(self, context):
         gs = context.scene.curiomesh_guided
@@ -1497,7 +1636,7 @@ class CURIOMESH_OT_seg_multires(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and view.seg.get("src") is not None and bool(view.seg["sel"])
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (view.seg.get("src") is not None, "The parts are still being found. Wait a moment"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"))
 
     def execute(self, context):
         records = [view.seg["parts"][p] for p in view.seg["sel"]]
@@ -1514,27 +1653,29 @@ def draw_finder(layout) -> None:
     if view.seg["src"] is None or source is None:
         layout.label(text="Parts are not ready yet", icon="INFO")
         return
-    view.seglive.draw(layout, source)
+    view.seglive.draw(layout, source, finder=True)
 
 
 def draw_edit(layout) -> None:
-    """The hand tools for parts: merge, split, lock, grow, shrink, paint, rename, undo (the Edit Parts popover of Fix)."""
+    """The hand tools for parts: merge, split, join back, lock, rename, grow, shrink, paint (the Edit Parts popover of Fix). Undo is Ctrl+Z or the History list."""
     col = layout.column(align=True)
     row = col.row(align=True)  # two by two: four buttons in one row were cut to "Ren..." in a narrow sidebar
     row.operator("curiomesh.seg_merge", icon="AUTOMERGE_ON")
     row.operator("curiomesh.seg_split", icon="SCULPTMODE_HLT")
     row = col.row(align=True)
     row.operator("curiomesh.seg_halve", icon="MOD_EDGESPLIT")
+    row.operator("curiomesh.seg_join_back", icon="LOOP_BACK")
     selected = view.seg["sel"]
     on = bool(selected) and all(view.seg["parts"][p].get("locked") for p in selected if p < len(view.seg["parts"]))
+    row = col.row(align=True)
     row.operator("curiomesh.seg_lock", text=tr("Locked" if on else "Lock"), icon="LOCKED" if on else "UNLOCKED", depress=on)
+    row.operator("curiomesh.seg_rename", text="Rename", icon="GREASEPENCIL")
     row = col.row(align=True)
     row.operator("curiomesh.seg_paint", text="Grow", icon="ADD").mode = "GROW"
     row.operator("curiomesh.seg_paint", text="Shrink", icon="REMOVE").mode = "SHRINK"
     row = col.row(align=True)
     row.operator("curiomesh.seg_paint", text="Paint New", icon="BRUSH_DATA").mode = "NEW"
-    row.operator("curiomesh.seg_rename", text="Rename", icon="GREASEPENCIL")
-    col.operator("curiomesh.seg_undo", icon="LOOP_BACK")
+    col.label(text="Ctrl+Z undoes an edit", icon="LOOP_BACK")
 
 
 def _fold(layout, key: str, text: str):
@@ -1637,7 +1778,7 @@ def draw_selected(layout, gs) -> None:
     row.operator("curiomesh.seg_frame", text="", icon="VIEWZOOM")
     selected = sorted(view.seg["sel"])
     if not selected:
-        layout.label(text="Click a part, or press Next: worst first", icon="INFO")
+        overlay.wrap_label(layout.column(align=True), "Click a part, or press Next: worst first", icon="INFO", width=32, limit=3)
         return
     box = layout.box()
     if len(selected) == 1:
@@ -1892,14 +2033,14 @@ def _tick():
 
 def stop_try_all(quiet: bool = False) -> None:
     """Stop at the way now running (it is dropped), keep the ways done, and finish. quiet: just forget it (unregister)."""
+    if quiet and bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
     s = view.seg.get("tryall")
     if s is None:
         return
     s["stop"] = True
     if quiet:
         view.seg["tryall"] = None
-        if bpy.app.timers.is_registered(_tick):
-            bpy.app.timers.unregister(_tick)
         return
     runner = s["runner"]
     if runner is not None and runner.busy:
@@ -1944,7 +2085,7 @@ class CURIOMESH_OT_seg_try_all(bpy.types.Operator):
     def poll(cls, context):
         if view.seg.get("tryall") is not None:
             return True
-        return view.ready() and not view.mirrored() and len(view.seg["sel"]) == 1 and _g().progress_info() is None
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (not view.mirrored(), "Parts of this result can't be redone one by one (it is mirrored, in Even Rows, imported or very large)"), (bool(view.seg["sel"]), "Click a part first, in the list or on the mesh"), (len(view.seg["sel"]) == 1, "Pick one part, not several"), (_g().progress_info() is None, "Wait for the work running now, or press Stop"))
 
     def execute(self, context):
         if self.stop:
@@ -1962,7 +2103,7 @@ class CURIOMESH_OT_seg_try_all(bpy.types.Operator):
 HOVER_GAP = 1.0 / 30.0  # seconds between looks under the mouse, stretched when a look takes long
 
 
-STATUS_PARTS = "Review Segments   Click: select   Shift+Click: add   Left, Right: worst first   M: merge   K: split in two   L: lock   G, S: grow, shrink   Ctrl+Z: undo edit   Esc: done   (options: CurioMesh panel)"
+STATUS_PARTS = "Review Segments   Click: select   Shift+Click: add   Left, Right: worst first   Drag onto a part, or M: merge   K: split in two   J: join back   L: lock   G, S: grow, shrink   Ctrl+Z, Ctrl+Shift+Z: undo, redo   Esc: done   (options: CurioMesh panel)"
 STATUS_SPOTS = "Fix Bad Spots   Click: mark or unmark a part   Shift+Click: add   Left, Right: next spot, worst first   Space: mark the current spot   A: mark all bad   C: clear   R: redo marked   O: keep original on marked   Ctrl+Z: undo   Esc: done"
 
 
@@ -2010,7 +2151,7 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return view.ready() and context.area is not None and context.area.type == "VIEW_3D"
+        return overlay.need(cls, (view.ready(), "Make a result first with Start"), (context.area is not None and context.area.type == "VIEW_3D", "Move the mouse over the 3D view and try again"))
 
     def invoke(self, context, event):
         if view.seg.get("reviewing"):
@@ -2021,6 +2162,7 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
             return {"FINISHED"}
         view.seg["reviewing"] = True
         self.next_look, self.gap = 0.0, HOVER_GAP
+        self.press = None  # (x, y, part) while the left button is down on a part
         if context.space_data is not None and hasattr(context.space_data, "show_region_ui"):
             context.space_data.show_region_ui = True
         context.window_manager.modal_handler_add(self)
@@ -2029,7 +2171,7 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
 
     def _end(self, context):
         view.seg["reviewing"] = False
-        view.seg["hover"] = None
+        view.seg["hover"] = view.seg["drag"] = None
         view.seg["review_mode"] = "PARTS"
         _restore_bad(context.scene.curiomesh_guided)
         context.workspace.status_text_set(None)
@@ -2045,6 +2187,10 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
         if now < self.next_look:
             return
         part = view._part_at(context, region_, event)
+        if part is not None and view.seg.get("review_mode") == "PARTS":
+            cut_here(part)  # worked out here, once per part: drawing only reads it
+            if view.seg.get("drag") not in {None, part}:
+                _apart([view.seg["drag"], part])
         spent = time.perf_counter() - now
         self.gap = max(HOVER_GAP, 4.0 * spent)
         self.next_look = time.perf_counter() + self.gap
@@ -2078,8 +2224,21 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
             self._end(context)
             return {"FINISHED"}
         if event.type == "ESC" and event.value == "PRESS":
+            if view.seg.get("drag") is not None:  # only the drag
+                self.press = view.seg["drag"] = None
+                overlay.tag_redraw()
+                return {"RUNNING_MODAL"}
             self._end(context)
             return {"FINISHED"}
+        if self.press is not None and event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            start, target, self.press = view.seg.get("drag"), view.seg["hover"], None
+            view.seg["drag"] = None
+            overlay.tag_redraw()
+            if start is not None and target not in {None, start} and view.ready() and max(start, target) < len(view.seg["parts"]):
+                view.select([start, target])
+                bpy.ops.curiomesh.seg_merge()
+                view.seg["hover"], self.next_look = None, 0.0
+            return {"RUNNING_MODAL"}
         if not view.ready():  # a redo is putting its result in: look again in a moment
             return {"PASS_THROUGH"}
         spots = view.seg.get("review_mode") == "SPOTS"
@@ -2090,22 +2249,26 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
             else:
                 walk(context, step)
             return {"RUNNING_MODAL"}
-        if event.type == "Z" and event.value == "PRESS" and (event.ctrl or event.oskey) and not event.shift:
-            if bpy.ops.curiomesh.seg_undo.poll():
-                bpy.ops.curiomesh.seg_undo()
-                return {"RUNNING_MODAL"}
+        if event.type == "Z" and (event.ctrl or event.oskey):  # Blender's own undo and redo: every edit is one of its steps
+            self.press = view.seg["drag"] = None
             return {"PASS_THROUGH"}
         if spots and self._spots_key(context, event):
             return {"RUNNING_MODAL"}
-        tool = {"M": "merge", "K": "halve", "L": "lock", "G": "GROW", "S": "SHRINK"}.get(event.type) if event.value == "PRESS" and not (event.ctrl or event.alt or event.oskey) else None
+        tool = {"M": "merge", "K": "halve", "J": "join_back", "L": "lock", "G": "GROW", "S": "SHRINK"}.get(event.type) if event.value == "PRESS" and not (event.ctrl or event.alt or event.oskey) else None
         if tool is not None:
             if tool in {"GROW", "SHRINK"}:
                 if bpy.ops.curiomesh.seg_paint.poll():
                     bpy.ops.curiomesh.seg_paint("INVOKE_DEFAULT", mode=tool)
             else:
+                if tool in {"halve", "join_back"} and view.seg["hover"] is not None:
+                    view.select([view.seg["hover"]])  # the part whose cut you see
                 op = getattr(bpy.ops.curiomesh, "seg_" + tool)
                 if op.poll():
                     op()
+                region_ = view._region_under_mouse(context, event)
+                if region_ is not None and view.ready():  # what is under the mouse now, so K again works without moving it
+                    self.next_look = 0.0
+                    self._look(context, region_, event)
             return {"RUNNING_MODAL"}
         region_ = view._region_under_mouse(context, event)
         if region_ is None:
@@ -2118,8 +2281,10 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
             return {"PASS_THROUGH"}
         if event.type == "MOUSEMOVE":
             view.seg["mouse"], view.seg["region"] = (x, y), region_.as_pointer()
+            if self.press is not None and view.seg.get("drag") is None and max(abs(x - self.press[0]), abs(y - self.press[1])) > DRAG_FROM * overlay._ui_scale():
+                view.seg["drag"] = self.press[2]
             self._look(context, region_, event)
-            return {"PASS_THROUGH"}
+            return {"RUNNING_MODAL" if self.press is not None else "PASS_THROUGH"}
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
             part = view._part_at(context, region_, event)
             if part is None:
@@ -2129,9 +2294,35 @@ class CURIOMESH_OT_seg_review(bpy.types.Operator):
                 view.select(set(view.seg["sel"]) | {part} if event.shift else [part], extend=not event.shift)
                 view.issue_panel.focus_part(part)
             else:
+                self.press = (x, y, part)  # moving on from here with the button down drags it onto another part
                 view.select([part], extend=event.shift)  # its options are in the pinned CurioMesh panel: a popup closed as soon as the mouse moved
             return {"RUNNING_MODAL"}
         return {"PASS_THROUGH"}
+
+
+DRAG_FROM = 6  # pixels the mouse moves with the button down before a click is a drag
+STAYS, LEAVES, JOINS = (0.2, 0.55, 1.0, 0.5), (1.0, 0.55, 0.1, 0.55), (0.25, 0.9, 0.45, 0.5)  # Split's two halves; two parts about to be one
+
+
+def card_lines(piece: int) -> list[str]:
+    """What the keys and a drag would do to the part under the mouse, for the card beside it. Drawing calls this, so it
+    only reads what `_look` worked out."""
+    if view.seg.get("review_mode") != "PARTS" or view.seg.get("src") is None:
+        return []
+    drag, memo = view.seg.get("drag"), _memo()
+    if drag is not None:
+        if piece == drag:
+            return ["Drag onto another part to merge them"]
+        if frozenset((drag, piece)) not in memo:
+            return []
+        return ["These parts do not touch. Pick the parts between them too"] if _apart([drag, piece]) else [f"Release: merge with {view.name_of(drag)}"]
+    cut = memo.get(piece)
+    if cut is None:
+        return []
+    lines = [f"K: split here, {cut['counts'][0]:,} and {cut['counts'][1]:,} faces" if not cut["why"] else "Nothing to split by here: draw a line with Split"]
+    if cut["back"] is not None:
+        lines.append(f"J: join back with {view.name_of(cut['back'])}")
+    return lines
 
 
 def _outlines(res, piece):
@@ -2155,22 +2346,36 @@ def draw_highlight(guided, preview, res, piece, flat, batch_for_shader) -> None:
     hover, selected = seg["hover"], frozenset(seg["sel"])
     if seg.get("high_key") is None:  # set to None elsewhere: built again
         seg["high_key"] = time.perf_counter_ns()
-    key = (id(res), id(piece), hover, selected, tuple(round(x, 5) for row in preview.matrix_world for x in row), seg["high_key"])
+    drag = seg.get("drag")
+    live = bool(seg.get("reviewing")) and seg.get("review_mode") == "PARTS" and hover is not None
+    key = (id(res), id(piece), hover, selected, tuple(round(x, 5) for row in preview.matrix_world for x in row), seg["high_key"], drag, live)
 
     def arrays():  # in overlay.drawn_arrays' timer, not in the draw
+        cut = cut_here(hover) if live and drag is None else None
+        pair = (drag, hover) if live and drag not in {None, hover} and not _apart([drag, hover]) else None
+        going = pair or ((hover, cut["back"]) if cut is not None and cut["back"] is not None else None)  # their shared border is what would go
         fill, lines = None, None
         outline = _outlines(res, piece)
         if hover is not None:
             _id, corners, owners = view._triangles(guided, res, piece)
-            fill = guided._world(preview.matrix_world, res["co"][corners[owners == hover]]).astype(np.float32)
+            shown = np.isin(owners, pair) if pair else owners == hover
+            world = guided._world(preview.matrix_world, res["co"][corners[shown]]).astype(np.float32)
+            colours = np.tile(np.float32(JOINS if pair else (1.0, 1.0, 1.0, 0.22)), (len(world), 1))
+            if cut is not None and not cut["why"]:
+                leaves = np.zeros(len(piece), dtype=bool)
+                leaves[cut["res"]] = True
+                colours = np.where(leaves[seg["tris"][4][shown]][:, None], np.float32(LEAVES), np.float32(STAYS))
+            fill = (world, colours.astype(np.float32))
         if outline is not None and (hover is not None or selected):
             u, v, la, lb = outline
-            lit = {*selected} | ({hover} if hover is not None else set())
+            lit = {*selected} | ({hover} if hover is not None else set()) | set(pair or ())
             near = np.isin(la, list(lit)) | np.isin(lb, list(lit))
             if near.any():
                 ends = np.stack((u[near], v[near]), axis=1).reshape(-1)
                 on_hover = (la[near] == hover) | (lb[near] == hover) if hover is not None else np.zeros(int(near.sum()), dtype=bool)
                 colour = np.where(np.repeat(on_hover, 2)[:, None], np.float32((1.0, 1.0, 1.0, 1.0)), np.float32((1.0, 0.6, 0.1, 1.0))).astype(np.float32)
+                if going:
+                    colour[np.repeat(np.isin(la[near], going) & np.isin(lb[near], going), 2)] = (1.0, 0.25, 0.25, 1.0)
                 lines = (guided._world(preview.matrix_world, res["co"][ends]).astype(np.float32), colour)
         return fill, lines
 
@@ -2180,7 +2385,7 @@ def draw_highlight(guided, preview, res, piece, flat, batch_for_shader) -> None:
     if seg.get("high_of") is not built:
         fill, lines = built
         seg["high"] = (
-            batch_for_shader(flat, "TRIS", {"pos": fill, "color": np.tile(np.float32((1.0, 1.0, 1.0, 0.22)), (len(fill), 1))}) if fill is not None else None,
+            batch_for_shader(flat, "TRIS", {"pos": fill[0], "color": fill[1]}) if fill is not None else None,
             batch_for_shader(flat, "LINES", {"pos": lines[0], "color": lines[1]}) if lines is not None else None,
         )
         seg["high_of"] = built
@@ -2201,6 +2406,7 @@ CLASSES = (
     CURIOMESH_OT_seg_merge,
     CURIOMESH_OT_seg_halve,
     CURIOMESH_OT_seg_lock,
+    CURIOMESH_OT_seg_join_back,
     CURIOMESH_OT_seg_undo,
     CURIOMESH_OT_seg_rename,
     CURIOMESH_OT_seg_from_shapes,

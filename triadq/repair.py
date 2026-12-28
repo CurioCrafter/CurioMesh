@@ -562,3 +562,217 @@ def untangle_steps(points, faces, piece, bad, near, rounds: int = ROUNDS, stoppe
         if not changed:
             break
     return points, moved
+
+
+ALONG = (0.25, 0.5)  # Fix Folds tries a corner this share of the way along each of its edges
+
+
+class _Spots:
+    """The mesh as Fix Folds sees it: which faces use each corner, which faces share an edge, and how bad a set of faces is."""
+
+    def __init__(self, points, faces, piece, near, crossing: bool):
+        self.points, self.faces, self.piece, self.near = points, faces, piece, near
+        self.pad = checks.corner_table(faces)
+        self.sizes = np.fromiter((len(f) for f in faces), dtype=np.int64, count=len(faces))
+        self.users: dict[int, list[int]] = {}
+        for f, face in enumerate(faces):
+            for v in face:
+                self.users.setdefault(v, []).append(f)
+        self.across: dict[int, list[int]] = {}
+        for a, b in checks._edge_faces(self.pad).tolist():
+            self.across.setdefault(a, []).append(b)
+            self.across.setdefault(b, []).append(a)
+        self.crossing = crossing
+
+    def around(self, corners) -> list[int]:
+        return sorted({f for v in corners for f in self.users.get(v, ())})
+
+    def judged(self, ids) -> list[int]:
+        """These faces and every face across one of their edges: all the faces whose badness a move of their corners can change."""
+        return sorted(set(ids) | {g for f in ids for g in self.across.get(f, ())})
+
+    def masks(self, ids, cross_ids=None) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """({kind: per face of `ids`}, crossing pairs as face numbers), by the checks' rules: turned against the source at
+        its middle, folded over a neighbour (unless the source has a knife edge there), a bent quad, or crossing another
+        face of `cross_ids` (default `ids`)."""
+        ids = np.asarray(ids, dtype=np.int64)
+        p = self.points[self.pad[ids]]
+        normal = np.cross(p, np.roll(p, -1, axis=1)).sum(axis=1)
+        normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-300)[:, None]
+        real = np.arange(self.pad.shape[1]) < self.sizes[ids][:, None]
+        middle = (p * real[..., None]).sum(axis=1) / self.sizes[ids][:, None]
+        out = np.empty_like(middle)
+        for part in np.unique(self.piece[ids]).tolist():
+            these = self.piece[ids] == part
+            out[these] = np.asarray(self.near(part, middle[these])[1]).reshape(-1, 3)
+        inward = np.einsum("ij,ij->i", normal, out) < checks.FACING
+        local = {f: i for i, f in enumerate(ids.tolist())}
+        pairs = np.asarray([(i, local[g]) for f, i in local.items() for g in self.across.get(f, ()) if g > f and g in local], dtype=np.int64).reshape(-1, 2)
+        folded = np.zeros(len(ids), bool)
+        if len(pairs):
+            fold = (np.einsum("ij,ij->i", normal[pairs[:, 0]], normal[pairs[:, 1]]) < checks.FOLD) & (np.einsum("ij,ij->i", out[pairs[:, 0]], out[pairs[:, 1]]) > checks.FACING)
+            folded[pairs[fold].ravel()] = True
+        bent = self.sizes[ids] == 4
+        if bent.any():
+            bent[bent] = patch.quad_quality(p[bent][:, :4]) <= 0.0
+        crossing = np.zeros(len(ids), bool)
+        found = np.zeros((0, 2), np.int64)
+        if self.crossing:
+            group = np.asarray(ids if cross_ids is None else cross_ids, dtype=np.int64)
+            found = group[checks.crossing_pairs(self.points, [self.faces[f] for f in group.tolist()])]
+            for f in found.ravel().tolist():
+                if f in local:
+                    crossing[local[f]] = True
+        return {"inward": inward, "folded": folded, "bent": bent, "crossing": crossing}, found
+
+    def bad(self, ids, cross_ids=None) -> tuple[np.ndarray, dict[str, int]]:
+        """(bad per face of `ids`, count per kind), by `masks`."""
+        masks, _pairs = self.masks(ids, cross_ids)
+        return masks["inward"] | masks["folded"] | masks["bent"] | masks["crossing"], {k: int(m.sum()) for k, m in masks.items()}
+
+
+def fold_check(points, faces, piece, near) -> checks.Defects:
+    """`checks.Defects` of the whole mesh by Fix Folds' own rules (`_Spots.masks`), for when only `near` is at hand and
+    not the source mesh itself (the Tidy Tool). Only inward, folded_over, bent and crossing are filled in."""
+    points = np.asarray(points, dtype=np.float64)
+    faces = [tuple(int(v) for v in f) for f in faces]
+    empty = np.zeros(len(faces), bool)
+    if not faces:
+        return checks.Defects(*(empty.copy() for _ in checks.Defects.BROKEN))
+    masks, pairs = _Spots(points, faces, np.asarray(piece, dtype=np.int64), near, True).masks(np.arange(len(faces)))
+    return checks.Defects(masks["inward"], empty.copy(), masks["crossing"], masks["folded"], masks["bent"], empty.copy(), empty.copy(), empty.copy(), pairs, empty.copy())
+
+
+def fold_spots(faces, bad, pairs) -> list[list[int]]:
+    """The bad faces in groups, most faces first: bad faces that share a corner, or are one of `pairs`, are one group."""
+    from .issues import components
+
+    bad = np.asarray(bad, dtype=bool)
+    users: dict[int, list[int]] = {}
+    for f in np.flatnonzero(bad).tolist():
+        for v in faces[f]:
+            users.setdefault(v, []).append(f)
+    a = [f for ids in users.values() for f in ids[:-1]]
+    b = [f for ids in users.values() for f in ids[1:]]
+    pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    pairs = pairs[bad[pairs[:, 0]] & bad[pairs[:, 1]]] if len(pairs) else pairs
+    label = components(len(faces), np.asarray(a + pairs[:, 0].tolist(), dtype=np.int64), np.asarray(b + pairs[:, 1].tolist(), dtype=np.int64))
+    groups: dict[int, list[int]] = {}
+    for f in np.flatnonzero(bad).tolist():
+        groups.setdefault(int(label[f]), []).append(f)
+    return sorted(groups.values(), key=lambda g: (-len(g), g[0]))
+
+
+def _tries(points, faces, users, v, more: bool) -> list[np.ndarray]:
+    """Places for corner v to try, before they are put on the source: the middle of its neighbours and where it is now;
+    with `more`, also the middle of its faces weighted by their area, and a quarter and a half of the way along each edge."""
+    ids = users[v]
+    ring = sorted({w for f in ids for w in faces[f]} - {v})
+    here = points[v]
+    out = [points[ring].mean(axis=0), here.copy()]
+    if more:
+        middles = np.asarray([points[list(faces[f])].mean(axis=0) for f in ids])
+        areas = np.asarray([np.linalg.norm(np.cross(points[list(faces[f])], np.roll(points[list(faces[f])], -1, axis=0)).sum(axis=0)) for f in ids])
+        if areas.sum() > 0:
+            out.append((middles * areas[:, None]).sum(axis=0) / areas.sum())
+        edges = sorted({face[(k + s) % len(face)] for f in ids for face in (faces[f],) for k in range(len(face)) if face[k] == v for s in (1, -1)})
+        out += [here + t * (points[w] - here) for w in edges for t in ALONG]
+    return out
+
+
+def fix_folds_steps(points, faces, piece, found, near, more: bool = True, crossing: bool = True, check=None, stay=None, rounds: int = ROUNDS):
+    """Generator, yielding a progress 0..1 after each corner: move the corners of folded, crossing and inward faces back onto the source, one spot at a time.
+
+    `found` is `checks.defects` of the mesh. Bad faces that share a corner, or cross each other, are one spot. Per spot,
+    worst first, each corner tries the places `_tries` gives, each put on the source by `near(piece, points)`, and keeps
+    the one that leaves fewer bad faces round it with no quad bent. Then the spot and the faces round it are judged as a
+    whole: fewer bad faces and no new kind of fault, or every corner of the spot goes back where it was. `check(points)`,
+    if given, is a generator of `checks.defects` of the whole mesh: a spot whose faces are worse by it is put back, and it is asked
+    again. `stay` (per point) marks corners that must not move. Faces are never added or removed.
+    `more=False, crossing=False` is the corner search of `untangle` judged spot by spot. `rounds` passes over a spot's
+    corners make the result the same on any computer.
+
+    Returns (points, report): report["spots"] holds per spot its faces, bad before and after, whether it was kept and
+    where it is ("at").
+    """
+    points = np.array(points, dtype=np.float64)
+    faces = [tuple(int(v) for v in f) for f in faces]
+    piece = np.asarray(piece, dtype=np.int64)
+    report = {"spots": [], "kept": 0, "put_back": 0, "moved": 0}
+    if not faces:
+        return points, report
+    bad = np.asarray(found.inward, dtype=bool) | np.asarray(found.folded_over, dtype=bool)
+    if crossing:
+        bad = bad | np.asarray(found.crossing, dtype=bool)
+    if not bad.any():
+        return points, report
+    mesh = _Spots(points, faces, piece, near, crossing)
+    spots = fold_spots(faces, bad, found.pairs if crossing else np.zeros((0, 2), np.int64))
+    held_corners = set(np.flatnonzero(np.asarray(stay, dtype=bool)).tolist()) if stay is not None else set()
+    kept: list[tuple[list[int], np.ndarray, list[int], dict]] = []  # corners, where they were, faces round them, record
+    for number, spot in enumerate(spots):
+        yield number / len(spots)
+        corners = sorted({v for f in spot for v in faces[f]} - held_corners)
+        record = {"faces": len(spot), "at": np.asarray([points[list(faces[f])].mean(axis=0) for f in spot]).mean(axis=0).tolist(), "kept": False, "why": "every corner is held"}
+        report["spots"].append(record)
+        if not corners:
+            continue
+        ring = mesh.around(corners)
+        judged = mesh.judged(ring)
+        was = points[corners].copy()
+        before, before_kinds = mesh.bad(judged, ring)
+        for _round in range(rounds):
+            changed = False
+            for v in corners:
+                yield number / len(spots)
+                own = mesh.judged(mesh.users[v])
+                here = points[v].copy()
+                part = int(piece[mesh.users[v][0]])
+                tries = np.asarray(near(part, np.asarray(_tries(points, faces, mesh.users, v, more)))[0]).reshape(-1, 3)
+
+                def score():  # bad faces round the corner; a bent quad of its own rules the place out (as in untangle)
+                    return np.inf if _bent_round(points, faces, mesh.users[v]) else float(mesh.bad(own, ring)[0].sum())
+
+                best, pick = score(), None
+                for at in tries:
+                    points[v] = at
+                    value = score()
+                    if value < best:
+                        best, pick = value, at
+                points[v] = here if pick is None else pick
+                changed |= pick is not None
+            if not changed:
+                break
+        after, after_kinds = mesh.bad(judged, ring)
+        new_kind = any(after_kinds[k] and not before_kinds[k] for k in after_kinds)
+        record.update(bad_before=int(before.sum()), bad_after=int(after.sum()))
+        if after.sum() < before.sum() and not new_kind:
+            record.update(kept=True, why="", moved=int((np.abs(points[corners] - was).max(axis=1) > 0).sum()))
+            kept.append((corners, was, ring, record))
+        else:
+            points[corners] = was
+            record.update(why="worse" if after.sum() > before.sum() else ("a new kind of fault" if new_kind else "no better"), bad_after=int(before.sum()))
+    if check is not None and kept:
+        old = _serious(found)
+        while kept:
+            now = _serious((yield from check(points)))
+            worse = [k for k in kept if now[k[2]].sum() > old[k[2]].sum()]
+            if not worse:
+                break
+            for corners, was, _ring, record in worse:
+                points[corners] = was
+                record.update(kept=False, why="worse on the whole mesh")
+            kept = [k for k in kept if k[3]["kept"]]
+    report["kept"] = sum(1 for r in report["spots"] if r["kept"])
+    report["put_back"] = len(report["spots"]) - report["kept"]
+    report["moved"] = sum(r.get("moved", 0) for r in report["spots"] if r["kept"])
+    return points, report
+
+
+def _bent_round(points, faces, ids) -> bool:
+    quads = [faces[f] for f in ids if len(faces[f]) == 4]
+    return bool(quads) and bool((patch.quad_quality(points[np.asarray(quads, dtype=np.int64)]) <= 0.0).any())
+
+
+def _serious(found) -> np.ndarray:
+    return np.asarray(found.inward | found.folded_over | found.crossing | found.bent, dtype=bool)

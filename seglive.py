@@ -24,7 +24,7 @@ import bmesh
 import bpy
 import numpy as np
 
-from . import overlay, parallel
+from . import history, overlay, parallel
 from . import segments as view
 from .triadq import segment as S
 
@@ -46,6 +46,7 @@ live = {
     "poked": 0.0,  # when the newest change came
     "ms": None,  # from the last change to its preview on screen
     "count": None,
+    "links": None,  # (the result's faces, which of them touch)
     "paint": None,  # (key, per face of your mesh)
     "paint_serial": 0,
     "error": "",
@@ -54,6 +55,8 @@ live = {
 
 
 def _changed(self, context) -> None:
+    if view.ready() and view.seg.get("src") is not None:
+        history.note(context, "finder", "Finder")  # a step of its own, which the parts found for it fill in
     request()
 
 
@@ -67,7 +70,8 @@ class CURIOMESH_PG_segsettings(bpy.types.PropertyGroup):
 
     detail: bpy.props.FloatProperty(name="Part Detail", description="How many parts the mesh is cut into. Left finds only the big parts, right also the small ones; locked parts stay", default=0.65, min=0.0, max=1.0, subtype="FACTOR", update=_changed)
     largest: bpy.props.FloatProperty(name="Largest Part", description="No part grows past this share of its loose piece. 100% leaves the size to Part Detail", default=100.0, min=2.0, max=100.0, subtype="PERCENTAGE", update=_changed)
-    smallest: bpy.props.FloatProperty(name="Smallest Part", description="A part smaller than this share of its loose piece joins its neighbour", default=0.4, min=0.0, max=10.0, subtype="PERCENTAGE", update=_changed)
+    smallest: bpy.props.FloatProperty(name="Smallest Share", description="A part smaller than this share of its loose piece joins its neighbour", default=0.4, min=0.0, max=10.0, subtype="PERCENTAGE", update=_changed)
+    least: bpy.props.IntProperty(name="Smallest Part", description="A part with fewer faces than this in the result joins the part next to it. 0 keeps every part the result has faces for", default=60, min=0, soft_max=500, update=_changed)
     creases: bpy.props.FloatProperty(name="Crease Strength", description="How much sharp edges split the mesh into parts. More: every crease becomes a part border", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_changed)
     smooth: bpy.props.FloatProperty(name="Border Smoothness", description="How much part borders are rounded off where no crease holds them. Right: smoother, rounder borders", default=0.5, min=0.0, max=1.0, subtype="FACTOR", update=_changed)
     size_paint: bpy.props.BoolProperty(name="Paint Size", description=f"Use the '{SIZE_GROUP}' vertex group: red makes smaller parts there, blue larger ones, green leaves it to the sliders", default=False, update=_size_paint_changed)
@@ -76,7 +80,7 @@ class CURIOMESH_PG_segsettings(bpy.types.PropertyGroup):
 def snapshot(source) -> dict:
     """The settings of this mesh, as plain numbers."""
     st = source.curiomesh_seg
-    return {"detail": st.detail, "largest": st.largest / 100.0, "smallest": st.smallest / 100.0, "creases": S.crease_factor(st.creases), "smooth": st.smooth, "paint": st.size_paint}
+    return {"detail": st.detail, "largest": st.largest / 100.0, "smallest": st.smallest / 100.0, "least": st.least, "creases": S.crease_factor(st.creases), "smooth": st.smooth, "paint": st.size_paint}
 
 
 def paint_for(source, src) -> np.ndarray | None:
@@ -150,17 +154,28 @@ def _start() -> None:
     paint = paint_for(source, src) if settings["paint"] else None
     mapping = res_map()
     locked = {r["id"] for r in view.seg["parts"] if r.get("locked")}
+    goals, job = view.segment_goals, base["job"]
     box = {"ticket": ticket, "asked": live["poked"], "base": base, "faces": base["out"]["faces"]}
 
     try:
         cut_tree = tree
         if abs(cut_tree.creases - settings["creases"]) > 1e-9:
             cut_tree = box["tree"] = S.remerge(tree, settings["creases"])
+            S.tree_order(cut_tree)
         scale = S.patch_scale(cut_tree, paint) if paint is not None else None
         labels = S.cut(cut_tree, settings["detail"], scale, settings["largest"], settings["smallest"])[cut_tree.leaf]
         labels = S.keep_locked(labels, old, locked, None, None, tidy_up=False)
         values, labels = np.unique(labels, return_inverse=True)
-        box.update(count=len(values), res=labels.reshape(-1)[mapping])
+        labels = labels.reshape(-1)
+        res = labels[mapping]
+        keep = set(goals.carried(labels, old, locked))
+        tiny = goals.tiny_segments(job, labels, res, settings["least"], keep)
+        if tiny:
+            if live["links"] is None or live["links"][0] is not box["faces"]:
+                live["links"] = (box["faces"], S.face_links(box["faces"]))
+            res = goals._drop_labels(res, tiny, *live["links"][1][:2], keep)
+        kept, res = np.unique(res, return_inverse=True)  # numbered without gaps: the colours have one row per part
+        box.update(count=len(kept), res=res.reshape(-1))
     except Exception as exc:  # shown under the sliders
         if str(exc) != "cancelled":
             box["error"] = str(exc)[:100]
@@ -198,6 +213,14 @@ def _tick():
     except Exception as exc:  # a timer has nobody above it to report to
         live["error"] = str(exc)[:100]
         return None
+
+
+def stop() -> None:
+    """The kept segments are on screen again, and nothing asked for before this still comes (an undo)."""
+    clear()
+    live["preview"].take()
+    live["keep"].take()
+    live["shown"] = live["preview"].serial
 
 
 def clear() -> None:
@@ -296,17 +319,34 @@ class CURIOMESH_OT_seg_paint_size(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def draw(layout, source) -> None:
-    """The size controls of this mesh, with the live count."""
+def joined_note() -> str:
+    """Why the result has fewer parts than were found, or "" when it has them all (or the parts were edited since)."""
+    lost = view.seg.get("lost") or 0
+    if lost and view.seg.get("live") is None:
+        return "A part you edited is too small for the faces here, so it joined the part next to it. Ctrl+Z brings it back" if lost == 1 else f"{lost} parts you edited are too small for the faces here, so they joined the parts next to them. Ctrl+Z brings them back"
+    found, kept, tiny = view.seg.get("found") or (0, 0, 0)
+    if found <= kept or kept != len(view.seg["parts"]) or view.seg.get("live") is not None:
+        return ""
+    if tiny:
+        return f"{found:,} parts found, {kept:,} kept. The others had too few faces here and joined the part next to them. Lower Smallest Part (Fix > Finder) to keep them"
+    return f"{found:,} parts found, {kept:,} kept. The faces here are too large to show the others, so they joined the part next to them"
+
+
+def draw(layout, source, finder: bool = False) -> None:
+    """The size controls of this mesh, with the live count. `finder`: the popover, which has them all."""
     st = source.curiomesh_seg
     col = layout.column(align=True)
     count = view.seg.get("live_count") if view.seg.get("live") is not None else len(view.seg["parts"])
     busy = live["preview"].asked is not None or live["keep"].asked is not None
     text = f"{count:,} parts" + (f"  ({live['ms']:.0f} ms)" if live["ms"] is not None and view.seg.get("live") is not None else "") + ("  ..." if busy else "")
     col.label(text=tr(text), icon="MESH_GRID")
+    if joined_note():
+        overlay.wrap_label(col, joined_note(), icon="INFO", width=32, limit=6)
     col.prop(st, "detail", slider=True)
     col.prop(st, "largest", slider=True)
     col.prop(st, "smallest", slider=True)
+    if finder:
+        col.prop(st, "least")
     col.prop(st, "creases", slider=True)
     col.prop(st, "smooth", slider=True)
     row = col.row(align=True)
@@ -334,6 +374,6 @@ def unregister() -> None:
     for timer in (_tick, _paint_tick):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
-    live.update(paint_sig=None, ms=None, count=None, paint=None)
+    live.update(paint_sig=None, ms=None, count=None, paint=None, links=None)
     if hasattr(bpy.types.Object, "curiomesh_seg"):
         del bpy.types.Object.curiomesh_seg

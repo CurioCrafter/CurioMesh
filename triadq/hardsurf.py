@@ -33,7 +33,7 @@ import numpy as np
 from . import parts
 from .flatquad import _Unfit, _bridge_holes, _ear_clip, _face_frames, _grow_region_steps
 from .patch import _key, _orient, _Planar
-from .types import drain
+from .types import drain, real_points
 
 PANEL_DEG = 4.0  # faces whose normals differ by less than this can share a panel
 PANEL_TOL = 0.001  # how far from its panel's plane a vertex may be, as a share of the part's diagonal
@@ -436,10 +436,10 @@ def panel_layout(points: np.ndarray, polys) -> dict | None:
 def panel_layout_steps(points: np.ndarray, polys):
     """Generator: `panel_layout`, the panels grown a few thousand faces per slice."""
 
-    points = np.asarray(points, dtype=np.float64)
     polys = [tuple(int(v) for v in p) for p in polys]
     if len(polys) < 4:
         return None
+    points = real_points(points, polys)
     diag = float(np.linalg.norm(np.ptp(points, axis=0)))
     if diag <= 0.0:
         return None
@@ -941,9 +941,11 @@ def fit_turned_steps(points: np.ndarray, polys):
     """Generator: a turned part's axis and profile, read as a curve through its rings (see the module text). None if it isn't one.
     A slice per axis tried and per few thousand points clustered."""
 
-    points = np.asarray(points, dtype=np.float64)
+    if len(points) < 12:
+        return None
+    points = real_points(points, polys)
     diag = float(np.linalg.norm(np.ptp(points, axis=0)))
-    if diag <= 0.0 or len(points) < 12:
+    if diag <= 0.0:
         return None
     edges = set()
     for p in polys:

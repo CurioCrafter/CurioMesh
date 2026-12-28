@@ -10,18 +10,27 @@ CurioMesh contains Python code only and no compiled or third-party code.
 ## Use
 
 1. Select a mesh and open `3D View > Sidebar > CurioMesh`.
-2. Under **What is it for?** click a tile (**Game** for most models, or **Auto**), then press **Start**.
-3. Read the verdict, then use **Adjust**, **Fix** and **Finish**. Nothing changes in your scene until **Apply**.
+2. The panel goes one step at a time: **What is it?**, **Find parts**, **Choose methods**, **Make it**, **Check it** and
+   **Finish**. Pick a tile (Scan, Game prop, AI export or Sculpt base, or "Not sure? Pick for me"), and skip any step you
+   don't need. **Start** makes the new mesh.
+3. Read the verdict in **Check it**, use **Adjust**, **Tools** and **Fix** there, then **Finish**. Nothing changes in your
+   scene until **Apply**.
 
 ## Features
 
 - **Auto Segments:** reduces each part to the fewest faces that keep the amount of view change you ask for. There are
-  three layout styles: Fewest Faces, Balanced and Even Rows.
+  three layout styles: Fewest Faces, Balanced and Even Rows. Even Rows fits its rows to your mesh's shape afterwards.
+- **Make Game-Ready Asset:** one button that reduces your mesh, makes new UVs, bakes a normal map (and color, roughness and
+  metallic when you ask for color), makes three LODs and writes the files for your engine in the folder you pick. A card then says
+  whether the result is fit for what you made it for, and why.
+- **Leave Out Scan Grain** (off by default): on a noisy scan, faces go to the form and none to the noise. Fine carving and
+  rock texture can go with it, so bake a normal map to keep them in the shading.
 - **Uses:** Low Poly, Game Asset, Animation, Subdivision, Scan Cleanup, Sculpt Base and Hard Surface.
 - **Adjust:** the Quad Size, Rows and Organize sliders, and Tidy Up with its Loop Quality and Loop Flow meters.
 - **Fix:** the Issue Finder (faces turned inward, folded over, crossing or sunk), Fix Bad Spots, Review Parts (pick any
-  part and redo it, even when there are no bad spots), Redo this spot, Keep original here, and Fix Selection in Edit
-  Mode. After a tool or Auto Fix changes the result, its bad spots are looked for again in short steps; the verdict
+  part and redo it, even when there are no bad spots; drag a part onto another to merge them, split one in two or join it
+  back), Redo this spot, Keep original here, Fix Folds (moves the corners of folded and crossing faces back onto your
+  mesh), and Fix Selection in Edit Mode. After a tool or Auto Fix changes the result, its bad spots are looked for again in short steps; the verdict
   says "Checking..." until they are counted.
 - **Tools:** small tidy tools (relax, loops, poles, clean-up, hard edges) that show their change on the mesh first, with
   Apply, Cancel and Before/After; each can run **Again** on its own result or **Keep going** while it still helps.
@@ -42,7 +51,7 @@ CurioMesh contains Python code only and no compiled or third-party code.
   source, **Seam Fit** says how closely the result follows your mesh's UV seams: Light (the default: the seams that
   matter, a few extra faces), Exact (every seam a border, as Keep UV Seams does) or Off. Look opens Seam Fit on the
   result first, and Apply writes the fit that was shown; Auto Fix's UV seams passes move edges onto the seams too.
-  On the applied mesh, **New UVs** (few seams, out of sight, straight rows), **New page layout**, **Cut here / Join
+  On the applied mesh, **New UVs** (nothing overlaps, seams kept out of sight where it can, straight rows), **New page layout**, **Cut here / Join
   here** and **Bake those spots** (faces across a seam get their own island and only those are baked) show their change
   first, with Apply, Cancel, Before/After, Again and Keep going; each Apply is one Ctrl+Z step and a History entry. A
   bake makes its UVs with New UVs (Smart Project when UVs are Off), and Classic Remesh carries UVs over island by island.
@@ -79,6 +88,12 @@ CurioMesh contains Python code only and no compiled or third-party code.
   slider starts it. While it runs the panel says so. It works in the same short steps and leaves Blender idle at
   least twice as long as each step took, so it uses about a third of Blender's time at most. Working out all the
   sizes can take several minutes; **Stop Working Out Sizes** ends it at any time (the sizes already made stay).
+- **Make Game-Ready Asset** takes minutes. On a 60,000-face mesh, at the size it picks by itself (30,000 faces for LOD0), with
+  2048 px maps, color baking on and four cores of a busy computer, we measured about 4 minutes: about 2.5 for reducing the
+  three LODs and 1.5 for baking their 12 maps. Above 1,000 faces it makes the UVs with Blender's own Smart UV Project, which
+  takes under a second. Turn on **CurioMesh's own UVs (slow)** in its dialog to use ours at any size: that adds about 1 minute
+  with LOD0 at 1,000 faces, 5 minutes at 5,000 and over 15 minutes at 30,000. Blender stays usable except while a map bakes
+  (about 6 to 10 seconds each).
 - Seam Fit, the UV tools, the bake's unwrap and the UV work of Apply and Classic Remesh run in the same short steps.
   On a 60,000-face mesh the longest single step we measured was about 0.7 seconds in Auto with Seam Fit Light or
   Exact, about 0.4 seconds in Seam Fit, the UV tools and the bake's unwrap, and about 0.9 seconds in Classic Remesh's
@@ -87,13 +102,13 @@ CurioMesh contains Python code only and no compiled or third-party code.
 - Some tools run in one go, like Blender's own Remesh, with the wait cursor, and Blender is busy until they finish:
   the remesh itself of the Advanced tab's Classic Remesh and Batch (about 10-20 seconds per 20,000-60,000-face mesh;
   Batch reads Esc between meshes), Classic Guided's Whole Mesh and Points Only updates, Lock Faces, Unlock All and Redraw Strip,
-  Redo Inside Shapes, Fix Selection, Bake Detail (Blender's own bake), Add Multires Detail and the Multires Detail
-  step of Apply.
+  Redo Inside Shapes, Fix Selection, Bake Detail (Blender's own bake, also inside Make Game-Ready Asset, where Stop acts
+  between the maps), Add Multires Detail and the Multires Detail step of Apply.
 - A Classic Remesh result carries a few CurioMesh custom properties (such as `curiomesh_engine`,
   `curiomesh_elapsed_ms`, `curiomesh_quad_ratio`, `curiomesh_strategy`) that the HUD reads; Debug Console Logs adds a
   few more. Auto's Apply writes none of these.
-- The Batch panel's report goes to the extension's user folder. Issue reports and exports go where you pick in the
-  file browser.
+- The Batch panel's report goes to the extension's user folder. Issue reports, exports and the files of Make Game-Ready
+  Asset go where you pick in the file browser.
 - Remembered fixes and resume points are kept in the extension's user folder. **Remember This Fix** also saves the fix
   on the mesh, as a custom property `curiomesh_kept`, so it travels with the .blend; **Forget Kept Fixes** removes it. A job's working files go in a folder
   there too (`jobs`) and are deleted when the job ends; folders left by a Blender that quit mid-job are cleared later.
@@ -102,9 +117,10 @@ CurioMesh contains Python code only and no compiled or third-party code.
   the preview off, disabling CurioMesh or opening the .blend with CurioMesh on removes the preview and shows your mesh
   again. If you save with a preview on and open the file without CurioMesh, delete the preview object and unhide your
   mesh (Alt+H).
-- Segments you edit by hand (merge, split, paint, rename, lock, a Use, Bigger/Smaller Quads on a part) are saved on your object, as a face attribute
-  `curiomesh_segment` and a custom property `curiomesh_segments`, so the next run and a saved .blend keep them. Finding
-  segments alone writes nothing on your object. Delete both to forget them.
+- The parts **Find Parts** makes in step 2, and parts you edit by hand in a result (merge, split, paint, rename, lock, a Use,
+  Bigger/Smaller Quads on a part), are saved on your object, as a face attribute
+  `curiomesh_segment` and a custom property `curiomesh_segments`, so the next run and a saved .blend keep them. The parts
+  a search finds by itself write nothing on your object. **Forget These Parts** (the X in step 2) takes both off again.
 - The dashboard in the 3D view is off until you press **Show Dashboard**. Its timer runs only while the dashboard, the
   heatmap or Live is on.
 - History, Auto Fix, hand-edited segments and the UV bake follow Blender's undo: they keep `undo_post`, `redo_post`

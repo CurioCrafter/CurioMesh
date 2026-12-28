@@ -27,6 +27,7 @@ from .triadq import organize as O
 from .triadq import rings as RG
 from .triadq import strips as S
 from .triadq.patterns import Topology
+from .triadq.types import drain
 from .translations import tr
 
 WIGGLY, UNEVEN, SHORT = SF.WIGGLY, SF.UNEVEN, SF.SHORT  # Fix This: straighten, even out, or take away a dead end
@@ -178,10 +179,10 @@ def _view(points, faces):
     if fl.get("look") is None or fl["look"][0] != src["sig"]:
         low, high = src["co"].min(axis=0), src["co"].max(axis=0)
         centre, reach = (low + high) / 2.0, (float(np.ptp(src["co"], axis=0).max()) or 1.0) * 0.55
-        fl["look"] = (src["sig"], ORG._drain(autoretopo.pictures(src["co"], src["faces"], centre, reach, autoretopo.MAX_PIXELS)), centre, reach)
+        fl["look"] = (src["sig"], drain(autoretopo.pictures(src["co"], src["faces"], centre, reach, autoretopo.MAX_PIXELS)), centre, reach)
     _sig, reference, centre, reach = fl["look"]
     pixels = autoretopo.MAX_PIXELS
-    wrong, shown = autoretopo.picture_counts(reference, ORG._drain(autoretopo.pictures(np.asarray(points, dtype=np.float64), faces, centre, reach, pixels)), 2.0 * reach / pixels)
+    wrong, shown = autoretopo.picture_counts(reference, drain(autoretopo.pictures(np.asarray(points, dtype=np.float64), faces, centre, reach, pixels)), 2.0 * reach / pixels)
     return 100.0 * wrong / max(shown, 1)
 
 
@@ -930,7 +931,7 @@ def draw(layout, gs) -> None:
     row.operator("curiomesh.strip_fix_all", icon="SHADERFX")
     row.operator("curiomesh.redraw_rows", icon="MOD_LATTICE")
     if fl["note"]:
-        overlay.wrap_label(col, fl["note"], width=36, limit=1)
+        overlay.wrap_label(col, fl["note"], width=36, limit=4)
     found = selected()
     if found is None:
         return

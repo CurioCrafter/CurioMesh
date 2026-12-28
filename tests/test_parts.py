@@ -37,6 +37,13 @@ def sphere(lat=10, lon=12):
 class ClassifyTests(unittest.TestCase):
     def test_kinds(self):
         self.assertEqual(parts.classify(*grid(6, 6)), "FLAT")
+
+    def test_taking_faces_keeps_their_order_and_sizes(self):
+        from triadq.types import FlatFaces
+
+        faces = [(0, 1, 2), (3, 4, 5, 6), (7, 8, 9), (1, 2, 3, 4, 5)]
+        self.assertEqual(list(FlatFaces.of(faces).take([3, 0, 1])), [faces[3], faces[0], faces[1]])
+        self.assertEqual(list(FlatFaces.of(faces).take([])), [])
         self.assertEqual(parts.classify(*cylinder()), "TUBE")
         self.assertEqual(parts.classify(*sphere()), "ROUGH")
 

@@ -170,6 +170,21 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(n["straight_rows_pct"], 100.0, label)
         return longest
 
+    def test_many_small_charts_still_fill_the_page(self):
+        # 3000 separate squares at 2048 px: the full 16-texel gap would leave each about 20 texels wide (a third of the page);
+        # the gap is halved until the charts cover MIN_FILL of the page (round 1 of the game-ready test filled 1.6 %).
+        n = 3000
+        base = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0.0]])
+        points = (base[None] + np.arange(n)[:, None, None] * [3.0, 0, 0]).reshape(-1, 3)
+        mesh = (points, np.arange(0, 4 * n + 1, 4), np.arange(4 * n))
+        settings = uvnew.Settings(out_of_sight=False, hidden_pct=100.0, texture_px=2048, time_per_pass=1.0)
+        r = uvnew.NewUVs(*mesh, settings=settings).run()
+        self.assertEqual(r.charts, n)
+        u = r.uv.reshape(n, 4, 2)
+        cover = float(np.abs((u[:, 2, 0] - u[:, 0, 0]) * (u[:, 2, 1] - u[:, 0, 1])).sum())
+        self.assertGreaterEqual(cover, uvnew.MIN_FILL)
+        self.assertTrue(any("gap was made" in m for m in r.messages))
+
     def test_cube_numpy(self):
         self.check_cube("numpy warm-up")  # the first run pays NumPy's start-up cost in one slice
         self.assertLess(self.check_cube("numpy"), 0.010)

@@ -45,12 +45,23 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         pass
 
 
+_FAKES: dict = {}  # the fake modules, so every load() sees the same ones
+
+
 def load(name: str):
-    """The add-on module `name` (e.g. "panel", "tidylive") imported against the mocks."""
-    if not any(isinstance(f, _Finder) for f in sys.meta_path):
-        sys.meta_path.insert(0, _Finder())
-    if "cm" not in sys.modules:
-        pkg = types.ModuleType("cm")
-        pkg.__path__ = [str(ROOT)]
-        sys.modules["cm"] = pkg
-    return importlib.import_module(f"cm.{name}")
+    """The add-on module `name` (e.g. "panel", "tidylive") imported against the mocks. The mocks leave sys.modules again
+    afterwards, so later tests still find no Blender; the loaded module keeps its own references."""
+    finder = _Finder()
+    sys.meta_path.insert(0, finder)
+    sys.modules.update(_FAKES)
+    try:
+        if "cm" not in sys.modules:
+            pkg = types.ModuleType("cm")
+            pkg.__path__ = [str(ROOT)]
+            sys.modules["cm"] = pkg
+        importlib.import_module("cm.guided")  # other modules import it late, when the mocks are gone again
+        return importlib.import_module(f"cm.{name}")
+    finally:
+        sys.meta_path.remove(finder)
+        for key in [k for k in sys.modules if k.split(".")[0] in ROOTS]:
+            _FAKES[key] = sys.modules.pop(key)

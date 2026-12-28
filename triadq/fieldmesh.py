@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .patch import _labels, quad_quality
+from .types import real_points
 
 SHARP_DEG = 60.0
 CREASE_DEG = 20.0  # faces this far apart may be a feature line
@@ -52,6 +53,7 @@ CREASE_SMOOTH = 4
 CORNER_COS = 0.5  # edges of a line this far from its direction make a corner
 FAR_SIDE = 25.0  # how much further away a point facing the other way counts
 SMALLEST_TARGET = 24
+NO_SURFACE = 1e-12  # a piece with less area than this share of its size squared is only lines: its cells would be endlessly small
 COUNT_SHARE = 0.88  # output quads per cell the sizes allow for: merged regions and row ends take the rest
 GUARD_QUALITY = 0.1
 UNTANGLE_BELOW = 0.05
@@ -218,6 +220,8 @@ def split_long_edges(points: np.ndarray, tris: np.ndarray, sizes: np.ndarray, sh
             m0, m1, m2 = marks[ids].T
             parts += [np.stack(c, axis=1) for c in ((x, m0, m2), (m0, y, m1), (m2, m1, z), (m0, m1, m2))]
         tris = np.vstack(parts)
+        if len(tris) > MOST_SOURCE:  # long slivers split into very many pieces: stop before the memory runs out
+            raise ValueError(f"This part's long thin triangles would have to be cut into over {MOST_SOURCE:,} pieces for rows of quads.")
     return points, tris, sizes, carried
 
 
@@ -695,7 +699,10 @@ class FieldMesher:
         self.source_tris = np.asarray(tris, dtype=np.int64)
         _normals, areas, _vertex = _normals_areas(self.source, self.source_tris)
         area = np.bincount(self.source_tris.reshape(-1), np.repeat(areas / 3.0, 3), len(self.source))
+        if areas.sum() <= NO_SURFACE * float(np.ptp(self.source[self.source_tris].reshape(-1, 3), axis=0).max()) ** 2:
+            raise ValueError("This part has no surface to lay rows of quads on: all its faces are flattened to lines.")
         even = float(np.sqrt(max(areas.sum(), 1e-30) / max(target, 1.0)))
+        self._stop_check()
         limits = segment_limits(self.source, self.source_tris, even, SEGMENT_TURN if turn is None else turn)
         self.target = float(target)
         sizes = fit_sizes(limits, area, self.target)
@@ -1178,6 +1185,8 @@ def quads_from_steps(mesh: FieldMesh):
         if all(len(f) == 4 for f in faces):
             break
     yield
+    if not faces:
+        raise ValueError("Rows of quads fell apart on this part.")
     points = untangle(points, faces)
     yield
     points = refit(mesh.fine_points, mesh.fine_tris, points, faces, creased=mesh.creased)[0]
@@ -1301,6 +1310,9 @@ def field_quad_steps(vertices, faces, target: float, turn: float | None = None, 
         raise ValueError("This part is too small for rows of quads.")
     if target > MOST_TARGET:
         raise ValueError(f"Rows of quads stop at {MOST_TARGET:,} quads on one part, and this one asks for {int(target):,}.")
+    if not len(faces):
+        raise ValueError("This part has no faces.")
+    vertices = real_points(vertices, faces)
     tris = triangulate(faces)[0]
     if len(tris) > MOST_SOURCE:
         raise ValueError(f"Rows of quads stop at {MOST_SOURCE:,} triangles on one part, and this one has {len(tris):,}.")

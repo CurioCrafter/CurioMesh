@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
 import traceback
 
 import bmesh
@@ -14,6 +15,18 @@ import bpy
 
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
+USER_FOLDER = Path(tempfile.mkdtemp())
+
+
+def user_folder(_package, path="", create=False):
+    """Stands in for `bpy.utils.extension_path_user`, which only knows installed extensions."""
+    folder = USER_FOLDER / path
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return str(folder)
+
+
+bpy.utils.extension_path_user = user_folder
 
 
 def load_addon():
@@ -1711,7 +1724,7 @@ def run_guided_case(module):
         raise AssertionError(f"guided: the drawn edge loop was not built: {runner.why} {guided.status()}")
     print(f"PASS guided edge loop: {runner.report['bend']['found']} of {runner.report['bend']['loops']} loops found")
     library = str(Path(tempfile.mkdtemp()) / "fixes.json")
-    guided.library_path = lambda: library
+    guided.library_path = lambda create=True: library
     res = guided.state["res"]
     preview = bpy.data.objects[guided.PREVIEW_NAME]
     import numpy as np

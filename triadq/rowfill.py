@@ -28,6 +28,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import fieldmesh
+from .types import drain
 from .patch import (
     _inside_polygon,
     _Locator,
@@ -224,13 +225,13 @@ def _loop_count(cell: np.ndarray) -> int:
 def grid_quads(vertices, faces, target: float, turn: float | None = None, seed: int = 0, cancelled=None, lines=None, across=None):
     """A grid of about `target` quads over a piece (a disk, or a disk with holes in it), along `direction` (`across`: the
     view's sideways direction, see there), its corners
-    on the piece: (points, quads). Same call as `fieldmesh.field_quads`, which does the work where the piece touches
+    on the piece: (points, quads). Same call as `fieldmesh.field_quad_steps`, which does the work where the piece touches
     itself. Each hole is closed by a fan for the flat map only, and the grid keeps out of it."""
     points = np.asarray(vertices, dtype=np.float64)
     tris = fieldmesh.triangulate(faces)[0]
     loops, pinched = boundary_loops([tuple(t) for t in tris.tolist()], range(len(tris)))
     if pinched or not loops:
-        return fieldmesh.field_quads(points, faces, target, turn, seed, cancelled, lines)
+        return drain(fieldmesh.field_quad_steps(points, faces, target, turn, seed, cancelled, lines))
     along = on_line = None
     if lines is not None:
         points, along, on_line = lines(points, tris)
@@ -327,7 +328,8 @@ def untangle(co, faces, free, project=None, rounds: int = UNTANGLE_ROUNDS) -> np
         return quad_quality(points[np.asarray([faces[i] for i in quads], dtype=np.int64)]) if quads else np.ones(1)
 
     def normals(points, ids):
-        n = np.asarray([np.cross(points[faces[i][2]] - points[faces[i][0]], points[faces[i][-1]] - points[faces[i][1]]) for i in ids])
+        a, b, c, d = points[np.asarray([(faces[i][0], faces[i][1], faces[i][2], faces[i][-1]) for i in ids], dtype=np.int64).T]
+        n = np.cross(c - a, d - b)
         return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
 
     def score(points, v):

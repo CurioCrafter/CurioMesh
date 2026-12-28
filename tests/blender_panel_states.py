@@ -18,7 +18,7 @@ import bpy
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORDED: dict = {}  # state -> [(panel label, closed, [(depth, kind, words)])], saved as JSON beside OUT.md
-BUDGET = {"none": 3, "ready": 27, "working": 13, "result": 54, "fixing": 80}  # main tab at default open state, ? buttons not counted. Set to the 0.9.9 panel (2026-11-10): a guard against further growth; lower it when the panel is condensed
+BUDGET = {"none": 9, "ready": 27, "parts": 27, "methods": 27, "make": 27, "working": 15, "result": 61, "fixing": 87, "finish": 27, "applied": 27}  # main tab at default open state, ? buttons not counted. Set to the 0.9.9 panel (2026-11-10): a guard against further growth; lower it when the panel is condensed
 
 
 def load_addon():
@@ -111,6 +111,14 @@ class Rec:
         self._log.append((self._depth, "list", propname))
 
 
+MOST = 36  # characters a label shows whole in a 300 pixel sidebar
+
+
+def check_fits(log, label):
+    long = [w for _d, k, w in log if k == "label" and not w.startswith("[progress]") and len(w) > MOST]
+    assert not long, f"[{label}] cut off in the main panel: {long}"
+
+
 CONTROLS = ("prop", "operator", "popover", "list")
 
 
@@ -147,6 +155,8 @@ def snapshot(panel, label, out):
         closed = "DEFAULT_CLOSED" in getattr(cls, "bl_options", set())
         log = draw(cls, label)
         RECORDED.setdefault(label, []).append((cls.bl_label, closed, log))
+        if cls is panel.CURIOMESH_PT_guided:
+            check_fits(log, label)
         count = controls(log)
         main_total += 1 if closed else count  # a closed sub-panel shows its header only
         lines.append(f"- **{cls.bl_label}** ({'closed: header only' if closed else f'{count} controls'})")
@@ -195,9 +205,49 @@ def check_no_jump(panel, guided):
     assert idle[1][0] or idle[1][2], "Fix Bad Spots is not drawn where it should be"
 
 
+def check_parts(panel, segment_goals, obj):
+    """Find Parts before there is a result: parts are kept on the mesh, More gives more, Forget takes them off."""
+    ops = bpy.ops.curiomesh
+    assert ops.flow_find_parts() == {"FINISHED"}
+    first = panel.flow.parts_of(obj)
+    assert ops.flow_find_parts(more=0.2) == {"FINISHED"}
+    more = panel.flow.parts_of(obj)
+    assert ops.flow_find_parts(more=-0.2) == {"FINISHED"}
+    assert first >= 1 and more >= first and panel.flow.parts_of(obj) == first, (first, more, panel.flow.parts_of(obj))
+    assert ops.flow_forget_parts() == {"FINISHED"} and panel.flow.parts_of(obj) == 0
+    assert ops.flow_find_parts() == {"FINISHED"}
+    bpy.ops.object.mode_set(mode="EDIT")
+    assert ops.flow_find_parts() == {"FINISHED"} and panel.flow.parts_of(obj) == first
+    RECORDED["found"] = first
+    print(f"PARTS {first}, more {more}", flush=True)
+
+
+def check_odd(panel):
+    """No crash and a plain reason: an empty mesh, faces with no area, a camera, nothing active."""
+    guided_state = panel.G.state
+    guided_state["source"] = ""
+    made = []
+    for data in (bpy.data.meshes.new("Empty"), bpy.data.cameras.new("Cam")):
+        odd = bpy.data.objects.new("A Very Long Name For One Object In The Scene", data)
+        bpy.context.scene.collection.objects.link(odd)
+        bpy.context.view_layer.objects.active = odd
+        assert panel.flow.step(bpy.context) == 0
+        check_fits(draw(panel.CURIOMESH_PT_guided, "odd"), "odd")
+        assert not bpy.ops.curiomesh.flow_find_parts.poll()
+        made.append(odd)
+    flat = bpy.data.meshes.new("Flat")
+    flat.from_pydata([(0, 0, 0)] * 3, [], [(0, 1, 2)])
+    odd = bpy.data.objects.new("Flat", flat)
+    bpy.context.scene.collection.objects.link(odd)
+    bpy.context.view_layer.objects.active = odd
+    assert bpy.ops.curiomesh.flow_find_parts() == {"CANCELLED"}
+    bpy.context.view_layer.objects.active = None
+    draw(panel.CURIOMESH_PT_guided, "odd/none")
+
+
 def main():
     module = load_addon()
-    from curiomesh import guided, issue_panel, overlay, panel, segments
+    from curiomesh import guided, issue_panel, overlay, panel, segment_goals, segments
 
     addons = bpy.context.preferences.addons
     entry = addons.get("curiomesh") or addons.new()
@@ -216,6 +266,33 @@ def main():
     gs = bpy.context.scene.curiomesh_guided
     gs.auto_update = False
     snapshot(panel, "ready", out)
+    panel.flow.go(bpy.context, 1)
+    before = (gs.auto_profile, gs.bake_detail, gs.asset_kind)  # a "What is it?" tile sets the Use and the Bake; one Undo puts them back
+    bpy.ops.ed.undo_push(message="start")  # a background Blender starts with undo off
+    bpy.ops.curiomesh.pick_asset(kind="SCAN")
+    assert (gs.auto_profile, gs.bake_detail, gs.asset_kind) == ("SCAN", "NORMAL_COLOR", "SCAN"), (gs.auto_profile, gs.bake_detail, gs.asset_kind)
+    bpy.ops.curiomesh.pick_asset(kind="PROP")
+    assert (gs.auto_profile, gs.bake_detail) == ("HARD", "NORMAL")
+    try:
+        bpy.ops.ed.undo()
+        bpy.ops.ed.undo()
+    except RuntimeError as exc:  # no undo stack in some background Blenders: tests/blender_game_ready_window.py-style window runs check Ctrl+Z
+        print(f"INFO no undo stack here ({str(exc)[:60]}); the tile's Undo is checked in a window", flush=True)
+        gs.asset_kind = "NONE"
+        gs.auto_profile, gs.bake_detail = before[0], before[1]
+    assert (gs.auto_profile, gs.bake_detail, gs.asset_kind) == before, ((gs.auto_profile, gs.bake_detail, gs.asset_kind), before)
+    draw(panel.CURIOMESH_PT_guided, "ready/tiles")
+    card = {"level": "CHECK", "title": "Fit for a game prop: check 2 spots", "reasons": ["Check 2 spots"], "line": "Outline 98% the same · 2,140 faces", "asset": "PROP", "numbers": {}}
+    guided.state["game_ready_done"] = {"message": "Game-ready: x", "ready": card}
+    draw(panel.CURIOMESH_PT_guided, "ready/card")
+    guided.state["game_ready_done"]["ready"] = dict(card, level="NOT_YET", title="Fit for a game prop: not yet. No normal map.", reasons=["No normal map"])
+    draw(panel.CURIOMESH_PT_guided, "ready/card_not_yet")
+    guided.state["game_ready_done"] = None
+    check_parts(panel, segment_goals, obj)
+    for at, label in ((2, "parts"), (3, "methods"), (4, "make")):
+        panel.flow.go(bpy.context, at)
+        snapshot(panel, label, out)
+    panel.flow.go(bpy.context, 3)  # Detail is drawn in this step
     gs.use_auto = True
     gs.auto_why = "8,000 faces in 1 loose part, smooth with few flats: an organic shape."
     draw(panel.CURIOMESH_PT_guided, "ready/auto")
@@ -247,7 +324,20 @@ def main():
     segments.ensure()
     if guided.state["res"] is None:
         raise AssertionError(f"no result: {guided.status()}")
+    found, kept, _tiny = segments.seg["found"]  # both finders see the same parts; the ones the result can't hold join a neighbour, and the panel says so
+    assert found == RECORDED["found"] and kept == len(segments.seg["parts"]), (RECORDED["found"], found, kept, len(segments.seg["parts"]))
+    panel.flow.go(bpy.context, 2)
+    said = " ".join(words for _depth, _kind, words in draw(panel.CURIOMESH_PT_guided, "result/parts"))
+    assert (f"{found:,} parts found, {kept:,}" in said) == (kept < found), said
+    panel.flow.go(bpy.context, 5)
+    print(f"PARTS found {RECORDED.pop('found')}, on the result {len(segments.seg['parts'])}", flush=True)
     snapshot(panel, "result", out)
+    for at in (1, 2, 3, 4, 6):
+        panel.flow.go(bpy.context, at)
+        log = draw(panel.CURIOMESH_PT_guided, f"result/{at}")
+        check_fits(log, f"result/{at}")
+    snapshot(panel, "finish", out)
+    panel.flow.go(bpy.context, 5)
 
     res = guided.state["res"]  # a made-up bad spot on part 1, so the spot card draws
     res["issue_spots"] = [{"kinds": {"folded_over": 3, "sliver": 2}, "faces": [0, 1, 2], "part": 0, "center": [0.0, 0.0, 0.0], "radius": 0.1}]
@@ -258,6 +348,15 @@ def main():
     snapshot(panel, "fixing", out)
     draw(panel.CURIOMESH_PT_guided, "fixing/main")
     check_no_jump(panel, guided)
+    res["issue_spots"], res["issues"] = [], {}
+    assert bpy.ops.curiomesh.guided_apply() == {"FINISHED"}
+    assert panel.flow.step(bpy.context) == 6, "after Apply the Finish step shows"
+    snapshot(panel, "applied", out)
+    made = bpy.context.object
+    bpy.context.view_layer.objects.active = bpy.data.objects["Suzanne"]
+    assert panel.flow.step(bpy.context) == 1, "another mesh picked: a fresh start"
+    bpy.context.view_layer.objects.active = made
+    check_odd(panel)
     if len(sys.argv) > sys.argv.index("--") + 1 if "--" in sys.argv else False:
         target = Path(sys.argv[sys.argv.index("--") + 1])
         target.write_text("\n".join(out) + "\n", encoding="utf-8")

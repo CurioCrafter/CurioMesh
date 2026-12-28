@@ -15,8 +15,7 @@ import math
 
 import numpy as np
 
-from .types import FlatFaces
-
+from .types import FlatFaces, real_points
 
 KINDS = ("TUBE", "FLAT", "ROUGH")
 KIND_WORDS = {"TUBE": "Tube", "FLAT": "Flat", "ROUGH": "Rough"}
@@ -29,10 +28,10 @@ def classify(points: np.ndarray, faces) -> str:
     of the vertex cloud. Under ten vertices there is nothing to tell, so it is ROUGH.
     """
 
-    used = np.unique(np.fromiter((v for f in faces for v in f), dtype=np.int64))
+    used = np.unique(FlatFaces.of(faces).flat)
     if len(used) < 10:
         return "ROUGH"
-    cloud = np.asarray(points, dtype=np.float64)[used]
+    cloud = real_points(points, faces)[used]
     spread = np.sqrt(np.maximum(np.linalg.eigvalsh(np.cov((cloud - cloud.mean(axis=0)).T)), 0.0))[::-1]
     s1, s2, s3 = (float(x) for x in spread)
     if s1 <= 1e-12:
@@ -184,9 +183,11 @@ def fit_revolve_steps(points: np.ndarray, polys):
     """Generator: find an axis around which the piece is turned, and its profile. None if the piece isn't such a part.
     In slices of a few thousand points or faces."""
 
-    points = np.asarray(points, dtype=np.float64)
+    if len(points) < 12:
+        return None
+    points = real_points(points, polys)
     diag = float(np.linalg.norm(np.ptp(points, axis=0)))
-    if diag <= 0.0 or len(points) < 12:
+    if diag <= 0.0:
         return None
     tol = CLUSTER * diag
     best = None

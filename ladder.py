@@ -129,7 +129,7 @@ def start(context) -> bool:
 def _settings(gs) -> tuple:
     """What `make_job` reads from the panel besides the search's inputs. Changed after the search (Symmetrize, a Tweak
     with Auto-Update off), the rungs still to come would not match the result on screen."""
-    return (gs.sym_axis, gs.sym_force, gs.sym_side, gs.sym_offset_use and round(gs.sym_offset, 6), tuple(_g().tweaks(gs).values()), gs.density_strength, gs.auto_tidy, gs.auto_method, gs.auto_output, gs.auto_rough, gs.auto_drop_hidden, gs.auto_redo_rough, gs.loop_count, gs.bend_loops, round(gs.loop_gap, 6))
+    return (gs.sym_axis, gs.sym_force, gs.sym_side, gs.sym_offset_use and round(gs.sym_offset, 6), tuple(_g().tweaks(gs).values()), gs.density_strength, gs.auto_tidy, gs.auto_method, gs.auto_output, gs.auto_rough, gs.auto_no_grain, gs.auto_drop_hidden, gs.auto_redo_rough, gs.loop_count, gs.bend_loops, round(gs.loop_gap, 6))
 
 
 def active() -> bool:

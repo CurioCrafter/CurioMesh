@@ -136,11 +136,22 @@ def _build_pending():
         name, (key, build) = _pending.popitem()
         try:
             _built[name] = (key, build())
+        except ReferenceError:
+            pass  # its object was removed after that draw (Apply removes the preview): the next draw asks again
         except Exception:
             _built[name] = (key, None)  # not tried again until the key changes
             draw_failed(name)
     tag_redraw()
     return None
+
+
+@bpy.app.handlers.persistent
+def _curiomesh_forget_pending(*_args):
+    """Undo, redo and a file load replace every object: a build that still holds the old ones can crash Blender. The next draw asks again."""
+    _pending.clear()
+
+
+PENDING_HANDLERS = (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post, bpy.app.handlers.load_post)
 
 
 def draw_failed(where: str) -> None:
@@ -296,6 +307,15 @@ def wrap_label(layout, text: str, icon: str = "NONE", width: int = 38, limit: in
     lines = T.wrap(shown, width) or [""]
     for i, line in enumerate(lines[:limit]):
         layout.label(text=line if i < limit - 1 or len(lines) <= limit else T.clip(line, width - 3) + "...", icon=icon if i == 0 else "BLANK1", translate=False)
+
+
+def need(cls, *checks) -> bool:
+    """For an operator's poll: each check is (is it all right, why not). The first that fails is said on hover."""
+    for fine, why in checks:
+        if not fine:
+            cls.poll_message_set(why)
+            return False
+    return True
 
 
 def tag_redraw() -> None:
@@ -892,6 +912,8 @@ def register() -> None:
     unregister()
     _draw_handles.append(bpy.types.SpaceView3D.draw_handler_add(_draw_heatmap, (), "WINDOW", "POST_VIEW"))
     _draw_handles.append(bpy.types.SpaceView3D.draw_handler_add(_draw_hud, (), "WINDOW", "POST_PIXEL"))
+    for handlers in PENDING_HANDLERS:
+        handlers.append(_curiomesh_forget_pending)
 
 
 def unregister() -> None:
@@ -900,6 +922,9 @@ def unregister() -> None:
             bpy.types.SpaceView3D.draw_handler_remove(_draw_handles.pop(), "WINDOW")
         except Exception:
             pass
+    for handlers in PENDING_HANDLERS:
+        for fn in [f for f in handlers if getattr(f, "__name__", "") == "_curiomesh_forget_pending"]:
+            handlers.remove(fn)
     for timer in (_watch, _build_pending, _hud_tick):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)

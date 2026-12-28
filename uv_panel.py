@@ -168,7 +168,7 @@ class CURIOMESH_OT_uv_seam_fit(tidylive.LiveTool, bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
     trial = uvtrial.SeamFit
     faces: bpy.props.FloatProperty(name="Extra faces for seams", description="0..1 is 0..100 % extra faces; 1 splits every face on a seam", default=uvkeep.DEFAULT_ALLOWANCE, min=0.0, max=1.0)
-    split: bpy.props.BoolProperty(name="Split faces on seams", default=True)
+    split: bpy.props.BoolProperty(name="Split faces on seams", description="Cuts a face along a seam when nothing else fits it", default=True)
     keep_going: bpy.props.BoolProperty(name="Keep going", description="Passes repeat while fewer faces are left for baking", default=False)
 
     @classmethod
@@ -578,7 +578,7 @@ class CURIOMESH_OT_uv_tool(bpy.types.Operator):
     bl_description = "Shows the UV change on the mesh first. Enter keeps it, Esc cancels, B shows before and after"
     bl_options = {"REGISTER", "UNDO"}
 
-    tool: bpy.props.EnumProperty(name="Tool", items=KINDS, default="new")
+    tool: bpy.props.EnumProperty(name="Tool", description="Which UV change to show on the mesh", items=KINDS, default="new")
     value: bpy.props.FloatProperty(name="Value", description="The dial: Stretch allowed, Gap or faces to include", default=-1.0, min=-1.0, max=1.0)
     keep_going: bpy.props.BoolProperty(name="Keep going", description="Passes repeat while they gain; Esc stops", default=False)
 

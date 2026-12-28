@@ -15,7 +15,7 @@ import numpy as np
 
 from .parts import orient_like  # noqa: F401 (the same vote for these rebuilds)
 from .patch import quad_quality
-from .types import FlatFaces, drain
+from .types import FlatFaces, drain, real_points
 
 SLENDER = 0.2  # a tube's mean radius is at most this share of its length
 TUBES = ((0.5, 0.5), (0.25, 0.25), (0.12, 0.25), (0.12, 0.1), (0.06, 0.1), (0.03, 0.05))  # (section, path) tolerances as shares of the radius, fewest faces first
@@ -33,9 +33,10 @@ BEND = 0.8  # how far a sheet's lines may bend from straight towards the folds n
 BLUR = 2  # fine cells to either side a sheet's row looks at
 SHEETS = (0.03, 0.06, 0.12, 0.25, 0.5)  # shares of a sheet's triangles to try as quads
 COPY_TOLERANCE = 0.002  # copies' vertices agree to about this share of the piece's size
-MOST_TRIES = 48  # placements to try before giving up on two pieces being copies
+MOST_TRIES = 256  # placements to try before giving up on two pieces being copies, the closest fitting corners first
 COPY_EXACT = 0.05  # of the tolerance: a placement this close is the copy, so no other is tried
-COPY_MORE = 8  # placements still tried after one fits, for one that fits closer
+COPY_FACES = 64  # faces of a copy compared with the other's surface: this many of the biggest, and as many spread over the rest
+COPY_FACING = 0.9  # and how well, by area, they must face the same way (1 is exactly)
 
 
 SOLVE_ROUNDS = 64  # conjugate gradient rounds per slice in `_solve_steps`
@@ -161,18 +162,24 @@ def _triangles(polys) -> np.ndarray:
     return np.column_stack([flat.flat[first], flat.flat[first + step], flat.flat[first + step + 1]]).reshape(-1, 3)
 
 
-def _sections(points, tris, stations, largest: bool = False):
-    """Generator: `_section` at each (centre, tangent, u, v), a slice per SECTIONS_PER_SLICE of them."""
-    out = []
+def _sections(points, tris, stations, cut=None):
+    """Generator: `cut` (`_section`, or `_outlines` for every one) at each (centre, tangent, u, v), a slice per SECTIONS_PER_SLICE of them."""
+    out, cut = [], cut or _section
     for c, t, u, v in stations:
-        out.append(_section(points, tris, c, t, u, v, largest))
+        out.append(cut(points, tris, c, t, u, v))
         if len(out) % SECTIONS_PER_SLICE == 0:
             yield
     return out
 
 
-def _section(points: np.ndarray, tris: np.ndarray, centre: np.ndarray, tangent: np.ndarray, u: np.ndarray, v: np.ndarray, largest: bool = False) -> np.ndarray | None:
-    """The outline where a plane across the path cuts the piece, nearest the path (or the `largest`), in (u, v). None if it doesn't close."""
+def _section(points: np.ndarray, tris: np.ndarray, centre: np.ndarray, tangent: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray | None:
+    """The outline where a plane across the path cuts the piece, nearest the path, in (u, v). None if none closes."""
+
+    return min(_outlines(points, tris, centre, tangent, u, v), key=lambda flat: float(np.linalg.norm(flat.mean(axis=0))), default=None)
+
+
+def _outlines(points: np.ndarray, tris: np.ndarray, centre: np.ndarray, tangent: np.ndarray, u: np.ndarray, v: np.ndarray) -> list[np.ndarray]:
+    """Every closed outline where a plane across the path cuts the piece, in (u, v)."""
 
     height = (points - centre) @ tangent
     above = height[tris] > 0.0
@@ -183,7 +190,7 @@ def _section(points: np.ndarray, tris: np.ndarray, centre: np.ndarray, tangent: 
         cut = [(min(a, b), max(a, b)) for a, b in ((tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])) if (height[a] > 0.0) != (height[b] > 0.0)]
         links.setdefault(cut[0], []).append(cut[1])
         links.setdefault(cut[1], []).append(cut[0])
-    best = None
+    found = []
     left = set(links)
     while left:
         start = left.pop()
@@ -204,11 +211,8 @@ def _section(points: np.ndarray, tris: np.ndarray, centre: np.ndarray, tangent: 
         rows = np.asarray(loop)
         t = (height[rows[:, 0]] / (height[rows[:, 0]] - height[rows[:, 1]]))[:, None]
         where = points[rows[:, 0]] + t * (points[rows[:, 1]] - points[rows[:, 0]]) - centre
-        flat = np.column_stack([where @ u, where @ v])
-        near = -float(np.ptp(flat, axis=0).sum()) if largest else float(np.linalg.norm(flat.mean(axis=0)))
-        if best is None or near < best[0]:
-            best = (near, flat)
-    return None if best is None else best[1]
+        found.append(np.column_stack([where @ u, where @ v]))
+    return found
 
 
 def _evened(centres: np.ndarray, closed: bool) -> np.ndarray:
@@ -234,7 +238,7 @@ def _steady(values: np.ndarray, closed: bool) -> np.ndarray:
 def fit_tube_steps(points: np.ndarray, polys):
     """Generator: the path and cross-sections of a slender piece. None if it isn't a tube. A slice per few cross-sections."""
 
-    points = np.asarray(points, dtype=np.float64)
+    points = real_points(points, polys)
     if len(points) < 12:
         return None
     centred = points - points.mean(axis=0)
@@ -265,7 +269,7 @@ def fit_tube_steps(points: np.ndarray, polys):
     centres = np.asarray([samples[k].mean(axis=0) for k in slices])
     length = float(np.linalg.norm(np.diff(np.vstack([centres, centres[:1]]) if closed else centres, axis=0), axis=1).sum())
     rough = float(np.mean([np.linalg.norm(samples[k] - samples[k].mean(axis=0), axis=1).mean() for k in slices]))
-    if length <= 0.0 or rough > SLENDER * length:
+    if not length > 0.0 or not 0.0 < rough <= SLENDER * length:  # also when either is not a number: a piece with no surface
         return None
     slices = np.array_split(order, int(np.clip(length / (0.5 * rough), 8, 128)))
     centres = _evened(np.asarray([samples[k].mean(axis=0) for k in slices]), closed)
@@ -297,7 +301,7 @@ def fit_tube_steps(points: np.ndarray, polys):
 def fit_prism_steps(points: np.ndarray, polys):
     """Generator: the piece as the same outline along a straight line (a stack of fins, a gear, a plate), for each line that may do; a slice per few cross-sections."""
 
-    points = np.asarray(points, dtype=np.float64)
+    points = real_points(points, polys)
     if len(polys) < 24:
         return []
     tris = _triangles(polys)
@@ -328,12 +332,16 @@ def _fit_prism(points: np.ndarray, polys, tris: np.ndarray, axis: np.ndarray, u:
     inset = PRISM_INSET * (high - low)
     levels = np.linspace(low + inset, high - inset, PRISM_STATIONS)
     centres = middle + levels[:, None] * axis
-    outlines = yield from _sections(points, tris, ((c, axis, u, v) for c in centres), True)
+    cuts = yield from _sections(points, tris, ((c, axis, u, v) for c in centres), _outlines)
+    outlines = [max(cut, key=lambda o: float(np.ptp(o, axis=0).sum()), default=None) for cut in cuts]
     good = np.asarray([o is not None for o in outlines])
     if good.mean() < MOST_MISSED:
         return None
-    half = np.asarray([0.5 * np.ptp(o, axis=0) if o is not None else (0.0, 0.0) for o in outlines])
-    mid = np.asarray([0.5 * (o.min(axis=0) + o.max(axis=0)) if o is not None else (0.0, 0.0) for o in outlines])
+    # As wide as all its outlines together: a hole drilled through a bar cuts its outline in pieces, and one alone would pinch the bar there.
+    whole = [np.vstack(cut) if cut else np.zeros((1, 2)) for cut in cuts]
+    half = np.asarray([0.5 * np.ptp(o, axis=0) for o in whole])
+    mid = np.asarray([0.5 * (o.min(axis=0) + o.max(axis=0)) for o in whole])
+    split = np.asarray([o is not None and np.ptp(o, axis=0).sum() < 1.998 * h.sum() for o, h in zip(outlines, half)])  # the section never comes from one of the pieces
     at = np.arange(len(centres))
     wide = np.interp(at, at[good], half[good, 0])
     deep = np.interp(at, at[good], half[good, 1])
@@ -341,12 +349,13 @@ def _fit_prism(points: np.ndarray, polys, tris: np.ndarray, axis: np.ndarray, u:
     # the ends reach the piece's real ends
     centres[0] -= axis * inset
     centres[-1] += axis * inset
-    far = np.abs(wide / max(float(np.median(wide)), 1e-30) - 1.0) + np.abs(deep / max(float(np.median(deep)), 1e-30) - 1.0) + 1e6 * ~good
+    far = np.abs(wide / max(float(np.median(wide)), 1e-30) - 1.0) + np.abs(deep / max(float(np.median(deep)), 1e-30) - 1.0) + 1e6 * ~good + 1e3 * split
     k = int(np.argmin(far))
     section = (outlines[k] - mid[k]) / np.maximum(half[k], 1e-30)
+    own = [None if o is None or s else (o - m) / np.maximum(h, 1e-30) for o, s, m, h in zip(outlines, split.tolist(), mid, half)]
     rim = _rim_vertices(polys)
     ends = (bool(len(rim) and (height[rim] < 0.5 * (low + high)).any()), bool(len(rim) and (height[rim] >= 0.5 * (low + high)).any()))
-    return {"centres": centres, "us": np.tile(u, (len(at), 1)), "vs": np.tile(v, (len(at), 1)), "wide": wide, "deep": deep, "closed": False, "open_ends": ends, "section": section, "size": float(np.median(wide) + np.median(deep)) / 2.0}
+    return {"centres": centres, "us": np.tile(u, (len(at), 1)), "vs": np.tile(v, (len(at), 1)), "wide": wide, "deep": deep, "closed": False, "open_ends": ends, "section": section, "outlines": own, "size": float(np.median(wide) + np.median(deep)) / 2.0}
 
 
 def _rim_vertices(polys) -> np.ndarray:
@@ -380,6 +389,56 @@ def _simplify(path: np.ndarray, tol: float, closed: bool) -> np.ndarray:
             keep.add(a + 1 + k)
             stack += [(a, a + 1 + k), (a + 1 + k, b)]
     return np.asarray(sorted(keep), dtype=np.int64)
+
+
+def _off_outline(points: np.ndarray, outline: np.ndarray) -> float:
+    """The farthest any of these points is from a closed outline."""
+
+    along = np.roll(outline, -1, axis=0) - outline
+    off = points[:, None] - outline
+    share = np.clip((off * along).sum(axis=2) / np.maximum((along * along).sum(axis=1), 1e-300), 0.0, 1.0)
+    return float(np.linalg.norm(off - share[..., None] * along, axis=2).min(axis=1).max())
+
+
+def _own_ring(shape: np.ndarray, outline: np.ndarray) -> np.ndarray | None:
+    """The section's corners where this station's outline has them: as they are while the outline is the section scaled, else on
+    the outline's own corners, in order. None if the outline has another shape.
+
+    An L whose one leg is longer at the foot is not the L stretched: stretching moves its other leg too, through the thin wall."""
+
+    limit = PRISMS[0][0]
+    own = outline[_simplify(outline, 1e-3, True)]  # its real corners, without the points between them
+    if max(_off_outline(shape, own), _off_outline(own, shape)) <= limit:
+        return shape
+    if len(own) < len(shape):  # the section may start on a point that is no corner
+        own = outline
+    n, m = len(shape), len(own)
+    if m < n:
+        return None
+
+    def turn(ring):
+        return float((ring[:, 0] * np.roll(ring[:, 1], -1) - np.roll(ring[:, 0], -1) * ring[:, 1]).sum())
+
+    if turn(shape) * turn(own) < 0.0:
+        own = own[::-1]
+    away = np.linalg.norm(shape[:, None] - own, axis=2)
+    best, picked = np.inf, None
+    for first in range(m):  # the first corner goes to this one, and the rest follow in order for the least distance in all
+        order = np.roll(np.arange(m), -first)
+        cost = np.where(np.arange(m) == 0, away[0, order], np.inf)
+        came = []
+        for i in range(1, n):
+            low = np.minimum.accumulate(cost)
+            came.append(np.concatenate(([0], np.maximum.accumulate(np.where(cost <= low, np.arange(m), 0))[:-1])))
+            cost = away[i, order] + np.concatenate(([np.inf], low[:-1]))
+        at = int(np.argmin(cost))
+        if cost[at] < best:
+            best, rows = float(cost[at]), [at]
+            for row in reversed(came):
+                rows.append(int(row[rows[-1]]))
+            picked = order[rows[::-1]]
+    ring = own[picked]
+    return ring if _off_outline(own, ring) <= limit else None
 
 
 def _cap(ring: list[int], shape: np.ndarray) -> list[tuple[int, ...]]:
@@ -421,6 +480,17 @@ def _clip_ears(shape: np.ndarray) -> list[tuple[int, int, int]]:
         out.append((left[best - 1], left[best], left[(best + 1) % n]))
         left.pop(best)
     out.append((left[0], left[1], left[2]))
+    # Three corners in a line make a triangle of no area, which pairing throws away: a hole. Its middle corner splits
+    # the triangle on the other side of its long side instead.
+    for _ in range(len(shape) ** 2):
+        flat = next((t for t in out if abs(cross(*t)) <= 1e-9 * abs(area)), None)
+        if flat is None:
+            break
+        a, b, c = max((flat, flat[1:] + flat[:1], flat[2:] + flat[:2]), key=lambda t: np.hypot(x[t[2]] - x[t[0]], y[t[2]] - y[t[0]]))
+        far = next((v for t in out for i, v in enumerate(t) if (t[i - 2], t[i - 1]) == (a, c)), None)
+        if far is None:  # its long side is the outline's own
+            break
+        out = [t for t in out if set(t) not in ({a, b, c}, {a, c, far})] + [(a, b, far), (b, c, far)]
     return out
 
 
@@ -436,14 +506,18 @@ def build_tube(fit: dict, section_tol: float, path_tol: float, kind: str = "0") 
     shape = section[_simplify(section, section_tol, True)]
     if len(shape) < 3:
         return None
+    outlines = fit.get("outlines")
+    shapes = [shape if outlines is None or outlines[k] is None else _own_ring(shape, outlines[k]) for k in keep.tolist()]
+    if any(s is None for s in shapes):
+        return None
     if len(shape) % 2:  # an odd ring's end leaves a triangle over after pairing
         k = int(np.argmax(np.linalg.norm(np.roll(shape, -1, axis=0) - shape, axis=1)))
-        shape = np.insert(shape, k + 1, 0.5 * (shape[k] + shape[(k + 1) % len(shape)]), axis=0)
-    sides = len(shape)
+        shapes = [np.insert(s, k + 1, 0.5 * (s[k] + s[(k + 1) % len(s)]), axis=0) for s in shapes]
+    sides = len(shapes[0])
     n = len(keep)
     points = np.zeros((n * sides, 3))
     for i, k in enumerate(keep.tolist()):
-        ring = (wide[k] * shape[:, 0])[:, None] * fit["us"][k] + (deep[k] * shape[:, 1])[:, None] * fit["vs"][k]
+        ring = (wide[k] * shapes[i][:, 0])[:, None] * fit["us"][k] + (deep[k] * shapes[i][:, 1])[:, None] * fit["vs"][k]
         points[i * sides : (i + 1) * sides] = centres[k] + ring
     polys: list[tuple[int, ...]] = []
     for i in range(n if closed else n - 1):
@@ -451,9 +525,9 @@ def build_tube(fit: dict, section_tol: float, path_tol: float, kind: str = "0") 
         polys += [(a + j, a + (j + 1) % sides, b + (j + 1) % sides, b + j) for j in range(sides)]
     if not closed:
         if not fit["open_ends"][0]:
-            polys += [tuple(reversed(f)) for f in _cap(list(range(sides)), shape)]
+            polys += [tuple(reversed(f)) for f in _cap(list(range(sides)), shapes[0])]
         if not fit["open_ends"][1]:
-            polys += _cap(list(range((n - 1) * sides, n * sides)), shape)
+            polys += _cap(list(range((n - 1) * sides, n * sides)), shapes[-1])
     return points, polys, [kind] * len(polys)
 
 
@@ -535,7 +609,7 @@ def _weights(corners: np.ndarray, at: np.ndarray) -> np.ndarray:
 def fit_sheet_steps(points: np.ndarray, polys):
     """Generator: a disc with one rim, spread over a square so rows can follow it. None if it isn't one. In slices."""
 
-    points = np.asarray(points, dtype=np.float64)
+    points = real_points(points, polys)
     if len(polys) < 48 or len(points) - len(_edges(polys)) + len(polys) != 1:
         return None
     yield
@@ -633,10 +707,11 @@ def _nearest(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
-def match_copy(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool] | None:
-    """How piece `a` moves rigidly (or mirrored) onto piece `b`: (rotation, a's centre, b's centre, mirrored). None if it can't.
+def match_copy(a: np.ndarray, b: np.ndarray, faces_a=None, faces_b=None) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool] | None:
+    """How piece `a` moves rigidly (or mirrored) onto piece `b`: (rotation, a's centre, b's centre, whether its faces must be wound the other way). None if it can't.
 
-    Vertex order differs between copies, so two vertices of `a` far from its centre and from each other are looked for in `b`.
+    Vertex order differs between copies, so two vertices of `a` far from its centre and from each other are looked for in `b`. With the
+    faces given, the surfaces must agree too: the corners of a thin tray also land near each other upside down, its big face does not.
     """
 
     centre_a, centre_b = a.mean(axis=0), b.mean(axis=0)
@@ -656,31 +731,109 @@ def match_copy(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray, np
     if frame_a is None:
         return None
     sample = np.linspace(0, len(p) - 1, min(len(p), 48)).astype(int)
-    tried = 0
-    best = None  # (mean distance of the sample, placement): a nearly symmetric part also fits turned the wrong way, within tolerance
     apart = float(np.linalg.norm(p[one] - p[two]))
-    for i in np.flatnonzero(np.abs(radius_b - radius_a[one]) <= 2.0 * tol)[:64].tolist():
-        for j in np.flatnonzero((np.abs(radius_b - radius_a[two]) <= 2.0 * tol) & (np.abs(np.linalg.norm(q - q[i], axis=1) - apart) <= 2.0 * tol))[:64].tolist():
-            frame_b = _frame(q[i], q[j])
-            if frame_b is None:
+    # The pairs of corners that could be those two, the closest fit first: many are alike within tolerance on a nearly
+    # symmetric part, and taken in vertex order the one that fits exactly came too late.
+    pairs = []
+    off_one, off_two = np.abs(radius_b - radius_a[one]), np.abs(radius_b - radius_a[two])
+    for i in np.argsort(off_one, kind="stable")[:64].tolist():
+        if off_one[i] > 2.0 * tol:
+            break
+        off_apart = np.abs(np.linalg.norm(q - q[i], axis=1) - apart)
+        off = np.where((off_two <= 2.0 * tol) & (off_apart <= 2.0 * tol), off_one[i] + off_two + off_apart, np.inf)
+        pairs += [(float(off[j]), i, j) for j in np.argsort(off, kind="stable")[:64].tolist() if np.isfinite(off[j])]
+    pairs.sort(key=lambda pair: round(pair[0] / (1e-3 * tol)))  # steps of a thousandth: rounding must not order equal ones
+    surface = None if faces_a is None else _surface(p, faces_a, q, faces_b)
+    tried = 0
+    best = None  # (faces against each other, mean distance of the sample, placement)
+    for _off, i, j in pairs:
+        frame_b = _frame(q[i], q[j])
+        if frame_b is None:
+            continue
+        for mirror in (False, True):
+            flip = np.diag([1.0, 1.0, -1.0 if mirror else 1.0])
+            turn = frame_b @ flip @ frame_a.T
+            if float(_nearest((p[three] @ turn.T)[None], q)[0]) > 2.0 * tol:
                 continue
-            for mirror in (False, True):
-                flip = np.diag([1.0, 1.0, -1.0 if mirror else 1.0])
-                turn = frame_b @ flip @ frame_a.T
-                if float(_nearest((p[three] @ turn.T)[None], q)[0]) > 2.0 * tol:
+            tried += 1
+            if tried > MOST_TRIES:
+                return None if best is None else best[2]
+            moved_a = p @ turn.T
+            near = _nearest(moved_a[sample], q)
+            if near.max() > 2.0 * tol or (best is not None and not best[0] and near.mean() >= best[1]):
+                continue
+            whole = _nearest(moved_a, q)
+            if whole.max() > 2.0 * tol or _nearest(q[sample], moved_a).max() > 2.0 * tol:
+                continue
+            against = False
+            if surface is not None:
+                facing = _surfaces_agree(surface, turn, tol)
+                if not facing:
                     continue
-                tried += 1
-                if tried > MOST_TRIES or (best is not None and tried > best[2] + COPY_MORE):
-                    return None if best is None else best[1]
-                moved_a = p @ turn.T
-                near = _nearest(moved_a[sample], q)
-                if near.max() > 2.0 * tol or (best is not None and near.mean() >= best[0]):
-                    continue
-                if _nearest(moved_a, q).max() <= 2.0 * tol:
-                    best = (float(near.mean()), (turn, centre_a, centre_b, mirror), tried if best is None else best[2])
-                    if best[0] <= COPY_EXACT * tol:
-                        return best[1]
-    return None if best is None else best[1]
+                against = facing < 0
+            if best is None or (against, float(near.mean())) < best[:2]:
+                best = (against, float(near.mean()), (turn, centre_a, centre_b, mirror != against))
+            if not against and whole.mean() <= COPY_EXACT * tol and whole.max() <= tol:
+                return best[2]
+    return None if best is None else best[2]
+
+
+def _surface(p: np.ndarray, faces_a, q: np.ndarray, faces_b):
+    """Middles, normals and areas of the faces of the first piece to compare, and the second's triangles with their normals."""
+
+    def measured(points, polys):
+        t = points[_triangles(polys)]
+        cross = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        double = np.linalg.norm(cross, axis=1)
+        return t, cross / np.maximum(double, 1e-300)[:, None], double
+
+    t, normal, area = measured(p, faces_a)
+    order = np.argsort(-area, kind="stable")
+    rest = order[COPY_FACES:]
+    take = np.concatenate([order[:COPY_FACES], rest[np.linspace(0, len(rest) - 1, min(len(rest), COPY_FACES)).astype(int)]])
+    other, other_normal, other_area = measured(q, faces_b)
+    real = other_area > 0.0
+    return t[take].mean(axis=1), normal[take], area[take], other[real], other_normal[real]
+
+
+def _surfaces_agree(surface, turn: np.ndarray, tol: float) -> int:
+    """1 if the turned faces lie on the other surface and face its way, -1 if they lie there facing against it, 0 if they don't fit."""
+
+    middle, normal, area, other, other_normal = surface
+    if not len(other):
+        return 0
+    middle, normal = middle @ turn.T, normal @ turn.T
+    ways = np.zeros((2, len(middle)))
+    for at in range(0, len(middle), 8):  # points times triangles: a few at a time, the biggest faces first
+        away = _triangle_distances(middle[at : at + 8], other)
+        least = away.min(axis=1)
+        if least.max() > 2.0 * tol:
+            return 0
+        dots = normal[at : at + 8] @ other_normal.T
+        there = away <= least[:, None] + COPY_EXACT * tol  # faces back to back lie at the same place: either will do
+        ways[0, at : at + 8] = np.where(there, dots, -1.0).max(axis=1)
+        ways[1, at : at + 8] = np.where(there, -dots, -1.0).max(axis=1)
+    same, against = ways @ area / max(float(area.sum()), 1e-300)
+    return 1 if same >= COPY_FACING else -1 if against >= COPY_FACING else 0
+
+
+def _triangle_distances(points: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """How far each point is from each triangle: over its middle straight down, elsewhere to the nearest side."""
+
+    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
+    normal = np.cross(b - a, c - a)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-300)[:, None]
+    from_a = points[:, None] - a
+    high = np.einsum("pti,ti->pt", from_a, normal)
+    inside = np.ones(high.shape, bool)
+    to_side = np.full(high.shape, np.inf)
+    for start, end in ((a, b), (b, c), (c, a)):
+        along = end - start
+        off = points[:, None] - start
+        inside &= np.einsum("pti,ti->pt", off, np.cross(normal, along)) >= 0.0
+        share = np.clip(np.einsum("pti,ti->pt", off, along) / np.maximum((along * along).sum(axis=1), 1e-300), 0.0, 1.0)
+        to_side = np.minimum(to_side, np.linalg.norm(off - share[..., None] * along, axis=2))
+    return np.where(inside, np.abs(high), to_side)
 
 
 def _frame(a: np.ndarray, b: np.ndarray) -> np.ndarray | None:

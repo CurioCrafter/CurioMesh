@@ -20,7 +20,7 @@ from .topology import (
     split_non_manifold_vertex_fans,
     topology_summary_steps,
 )
-from .types import Face, MeshData, check_cancelled, drain
+from .types import Face, MeshData, check_cancelled, drain, real_points
 
 STEP_FACES = 6_000  # triangles (or candidate pairs) handled per slice in the `*_steps` generators
 
@@ -206,6 +206,7 @@ def remesh_mesh_steps(mesh: MeshData, options: RemeshOptions | None = None):
 
 
 def _triangulate(mesh: MeshData) -> _TriMesh:
+    points = real_points(mesh.vertices, mesh.faces)
     faces: list[tuple[int, int, int]] = []
     materials: list[str] = []
     face_uvs: list[tuple[int, int, int]] = []
@@ -226,8 +227,12 @@ def _triangulate(mesh: MeshData) -> _TriMesh:
                 if uv_face is not None:
                     face_uvs.append((uv_face[0], uv_face[i], uv_face[i + 1]))
 
+    sound = [len(set(face)) == 3 for face in faces]
+    if not all(sound):  # a triangle that names a corner twice is a line: no quad can come of it
+        faces, materials = [f for f, ok in zip(faces, sound) if ok], [m for m, ok in zip(materials, sound) if ok]
+        face_uvs = [uv for uv, ok in zip(face_uvs, sound) if ok]
     return _TriMesh(
-        vertices=np.asarray(mesh.vertices, dtype=np.float64),
+        vertices=points,
         faces=faces,
         face_materials=materials,
         face_uvs=face_uvs if has_uv_faces else None,

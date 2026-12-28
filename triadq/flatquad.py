@@ -27,7 +27,7 @@ from .engine import STEP_FACES, RemeshOptions, RemeshReport, remesh_mesh, remesh
 from .quadreduce import collapse_loose_triangle_steps, join_loose_triangle_steps
 from .patch import _half_edges, _inside_polygon, _key, _labels, _orient, _Planar, _polygon_distance, _tri_edges, face_adjacency
 from .topology import parity_path_closure_unpairing_steps, quad_only_closure_steps, topology_summary_steps
-from .types import FlatFaces, MeshData, cancel_steps, check_cancelled, drain
+from .types import FlatFaces, MeshData, cancel_steps, check_cancelled, drain, real_points
 
 
 
@@ -507,6 +507,7 @@ def flatten_region_steps(mesh: MeshData, options: FlatQuadOptions | None = None)
     if not faces:
         report.message = "Input mesh has no faces."
         return mesh, report
+    real_points(vertices, faces)
     used = vertices[sorted({v for face in faces for v in face})]
     tol = float(options.tolerance) * float(np.linalg.norm(np.ptp(used, axis=0)))
     report.tolerance = tol
@@ -659,6 +660,7 @@ def make_closable_steps(mesh: MeshData):
     vertices added).
     """
 
+    real_points(mesh.vertices, mesh.faces)
     vertices = mesh.vertices
     seen: set[tuple[int, ...]] = set()
     faces: list[tuple[int, ...]] = []

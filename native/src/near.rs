@@ -325,7 +325,7 @@ fn to_f64(p: [f32; 3]) -> V3 {
 }
 
 /// The closest point of a triangle to `p` (Ericson, Real-Time Collision Detection).
-fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
+pub(crate) fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));
     if d1 <= 0.0 && d2 <= 0.0 {

@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import time
+import zlib
 from pathlib import Path
 
 import bpy
@@ -31,19 +32,20 @@ from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 from .triadq import tasks
-from .triadq import bakescore, cases, checks, detail, hardsurf, issues, loopscore, parts, patch, patterns, redo, repair, special, views
+from .triadq import bakescore, cases, checks, detail, grain, hardsurf, issues, loopscore, parts, patch, patterns, redo, repair, special, views
 from .triadq.chords import ChordReducer, PictureJudge, kept_turn_steps
 from .triadq.budget import Level, allocate, allocate_to_faces, best_levels, hottest, next_ask, vertex_heat_steps
 from .triadq.fit import fit_vertices, vertex_parts
 from .triadq.flatquad import FlatQuadOptions, _close_piece_steps, _face_frames, flat_quad_remesh_steps, flatten_region_steps, pair_and_close_steps
 from .triadq.flow import faces_that_gain, seek_features, snap_new_vertices, snap_rows, split_face_steps, unfold_steps
 from .triadq.quadreduce import QuadReducer
+from .triadq.rowsfit import fit_row_steps
 from .triadq.refill import LOOSE, MIDDLE, STRICT, polish
 from .triadq.shading import blended_normals, corner_normal_steps, corner_table
 from .triadq.fieldmesh import MOST_TARGET, field_quad_steps, is_clean
 from .triadq.smoothgrid import GridOptions, GridReport, crease_area_steps, grid_area_steps, smooth_area_steps
 from . import guides, hardware, loops, parallel, symmetry
-from .triadq.types import Cancelled, FlatFaces, MeshData, cancel_steps, corners_of
+from .triadq.types import Cancelled, FlatFaces, MeshData, cancel_steps, corners_of, doubled, failure, real_points, without_strays
 from .triadq.uvs import simplify_borders_steps
 from .triadq import uvauto
 
@@ -52,6 +54,7 @@ MAX_PIXELS = 192  # a side of one picture, so one huge piece can't take minutes 
 KEEP_TRIANGLES = 24  # pieces this small stay as they are: there's nothing to gain, and thousands of them to look at
 MEASURE_SHARE = 0.6  # of the progress bar, spent looking at the pieces
 LEVELS = (0.005, 0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64)  # shares of a piece's triangles to try
+SMALLEST = 12.0  # triangles: a size under this is no shape any more
 BAKED_LEVELS = (0.0025, 0.005, 0.01) + LEVELS  # a normal map takes over the bumps, so far smaller sizes have a chance
 BAKED_MOST_FLAT = 0.06  # Judge After Baking is only for scans: at most this share of flat edges, as the Auto button tells a scan
 PIECE_LIMIT = 3.0  # no piece may change by more than this many times the amount asked for
@@ -428,7 +431,7 @@ def wrong_points(reference, other, center: np.ndarray, half: float, pixels: int,
     return np.vstack(found)
 
 
-def parts_changed_too_much(reference, view, pixel: float, labels: np.ndarray, limit: float, rough: bool = False, baked: bool = False) -> np.ndarray:
+def parts_changed_too_much(reference, view, pixel: float, labels: np.ndarray, limit: float, rough: bool = False, baked: bool = False, limits: tuple[float, float] = (views.TURNED_DEG, views.DEPTH_PIXELS)) -> np.ndarray:
     """The labels of connected parts of the viewed mesh where over `limit` of what's shown has changed.
 
     A big flat part can hide a ruined small one in the total. Parts showing too few pixels to judge are left out.
@@ -441,7 +444,7 @@ def parts_changed_too_much(reference, view, pixel: float, labels: np.ndarray, li
         if baked:
             changed = bakescore.surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel) & hit_a & hit_b
         else:
-            changed = views.surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel, rough)
+            changed = views.surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel, rough, limits)
         wrong += np.bincount(labels[face_b[changed]], minlength=count)
     return np.flatnonzero((shown >= PART_PIXELS) & (wrong > limit * shown))
 
@@ -686,10 +689,19 @@ class _SizesOnDisk:
         return loaded[1][at]
 
 
+def smaller_shares(triangles: int, shares: list[float]) -> list[float]:
+    """Halvings below the first of `shares`, smallest first, down to `SMALLEST` triangles."""
+    out, share = [], (shares[0] if shares else 0.0) / 2.0
+    while share * triangles >= SMALLEST:
+        out.append(share)
+        share /= 2.0
+    return out[::-1]
+
+
 class AutoJob:
     """One Auto Segments run. Call `step` from a timer until `busy` is False; `output` holds the latest result to show."""
 
-    def __init__(self, co, faces, materials, detail: float, target_faces: int = 0, cache: dict | None = None, mirror: tuple | None = None, note: str = "", guide_lines: list | None = None, project=None, drop: np.ndarray | None = None, tidy: bool = False, method: str = "AUTO", output: str = "QUADS", methods: dict | None = None, strips=None, outside=None, style: str = "DETAIL", settings=None, checkpoint=None, keep_progress: bool = False, rough: bool = False, drop_hidden: bool = False, baked: bool = False, chords: bool = False, parallel: bool = False, helpers: bool = False, redo_rough: bool = False, tweak: dict | None = None, hard: dict | None = None):
+    def __init__(self, co, faces, materials, detail: float, target_faces: int = 0, cache: dict | None = None, mirror: tuple | None = None, note: str = "", guide_lines: list | None = None, project=None, drop: np.ndarray | None = None, tidy: bool = False, method: str = "AUTO", output: str = "QUADS", methods: dict | None = None, strips=None, outside=None, style: str = "DETAIL", settings=None, checkpoint=None, keep_progress: bool = False, rough: bool = False, drop_hidden: bool = False, baked: bool = False, chords: bool = False, parallel: bool = False, helpers: bool = False, redo_rough: bool = False, tweak: dict | None = None, hard: dict | None = None, no_grain: bool = False):
         self.hard = dict(HARD if hard is None else hard)  # Clean Panels and Even Cylinders: more rebuilt sizes per part
         self.redo_rough = bool(redo_rough)  # Redo Rough Spots: regions round the spots still bad after the repairs are made again, finer
         self.redo_numbers: tuple[int, int] | None = None  # (spots redone, bad faces before); the bad faces after are counted at the end
@@ -709,6 +721,8 @@ class AutoJob:
         self.spot_copies = True  # a helper measures only parts already known to be no copy
         self.chords = bool(chords)  # Redraw Messy Quads: messy parts redrawn as grids, collapses priced by the pixels they change
         self.rough = bool(rough)  # judge rough surface as texture (`views`), and let triangles walk away for fewer faces
+        self.no_grain = bool(no_grain) and not baked  # Leave Out Scan Grain: on a noisy scan, lay out and judge the surface without its noise (triadq/grain.py)
+        self.grain = 0.0  # height of the noise taken off, as a share of the mesh's size; above 0 `co` is the surface without it
         self.drop_hidden = bool(drop_hidden)
         self.dropped: list[np.ndarray] = []
         self.baked = bool(baked)  # judge the result as it will look with a normal map baked from the source
@@ -721,6 +735,7 @@ class AutoJob:
         self.tidy = tidy  # try to tidy the finished quads, kept only if the score rises and the camera allows it
         self.co = np.asarray(co, dtype=np.float64)
         self.faces = faces if isinstance(faces, FlatFaces) else list(faces)
+        self.co = without_strays(self.co, self.faces)  # the camera frames the points: one far away would leave the mesh a few pixels
         self.materials = [str(int(m)) for m in materials]
         self.detail = float(detail)
         self.cache = {} if cache is None else cache  # what was measured on this very mesh before: starting again with another amount skips it
@@ -746,6 +761,8 @@ class AutoJob:
         self.resumed = 0  # parts loaded from the saved progress instead of measured
         self.names: list[str] = []  # where each part is, in words
         self.locked: np.ndarray | None = None  # vertices on a chunk border: never moved, so neighbours join without a gap
+        self._doubled: np.ndarray | None = None  # per source face: does it lie exactly on an earlier one
+        self._at_cut: np.ndarray | None = None  # per source face: does it touch a chunk border
         self.chunks = 0  # how many regions a huge piece was cut into
         self.split = 0  # with helpers: how many regions the big pieces were cut into, so the helpers share them
         self.losses: list[float] = []  # the view change measured after each try
@@ -889,7 +906,7 @@ class AutoJob:
         except StopIteration:
             self.busy = False
         except Exception as exc:  # a timer has nobody above it to report to
-            self.warnings = [f"Auto Segments failed: {exc}"]
+            self.warnings = [f"Auto Segments failed: {failure(exc)}"]
             self.busy = False
         finally:
             self._worked += time.perf_counter() - self._began
@@ -923,21 +940,34 @@ class AutoJob:
         return self._piece_vertex(ids, self.locked)
 
     def _cut(self, ids: np.ndarray) -> bool:
-        """A region of a cut piece, whose border must not move. When a piece was cut for memory, every part counts as one."""
-        return bool(self.chunks) or (self.locked is not None and bool(self._piece_lock(ids).any()))
+        """A region of a cut piece, whose border must not move."""
+        if self.locked is None:
+            return False
+        if self._at_cut is None:  # once for the whole mesh: this is asked for every piece in every round
+            flat = FlatFaces.of(self.faces)
+            self._at_cut = np.logical_or.reduceat(self.locked[flat.flat], flat.indptr[:-1])
+        return bool(self._at_cut[ids].any())
 
     def _piece_vertex(self, ids: np.ndarray, per_vertex):
         if per_vertex is None:
             return None
         return per_vertex[np.unique(corners_of(self.faces, ids))]
 
+    def _single(self, ids: np.ndarray | None = None) -> np.ndarray:
+        """`ids` (or every face) without the faces that lie exactly on an earlier one. Counted twice, such a face makes every
+        edge round it look like a branch, so nothing there could be reduced and the pairing tore it open."""
+        if self._doubled is None:
+            self._doubled = doubled(self.faces)
+        if ids is None:
+            return np.flatnonzero(~self._doubled)
+        kept = ids[~self._doubled[ids]]
+        return kept if len(kept) else ids
+
     def _piece_arrays(self, ids: np.ndarray):
-        chosen = ids.tolist()
-        sizes = np.fromiter((len(self.faces[f]) for f in chosen), dtype=np.int64, count=len(chosen)) if not isinstance(self.faces, FlatFaces) else np.diff(self.faces.indptr)[ids]
-        used, flat = np.unique(corners_of(self.faces, ids), return_inverse=True)
-        ends = np.zeros(len(chosen) + 1, dtype=np.int64)
-        np.cumsum(sizes, out=ends[1:])
-        polys = FlatFaces(ends, flat.reshape(-1))
+        ids = self._single(ids)
+        faces = self.faces.take(ids) if isinstance(self.faces, FlatFaces) else FlatFaces.of([self.faces[f] for f in ids.tolist()])
+        used, flat = np.unique(faces.flat, return_inverse=True)
+        polys = FlatFaces(faces.indptr, flat.reshape(-1))
         return self.co[used], polys, [self.materials[f] for f in ids.tolist()]
 
     def _copy_of(self, index: int, points: np.ndarray, polys, kinds) -> bool:
@@ -969,16 +999,22 @@ class AutoJob:
         for rep, rep_points, rep_polys in reps:
             if len(rep_polys) != len(polys) or len(rep_points) != len(points) or kind_of(rep) != kinds[0]:
                 continue
-            move = special.match_copy(rep_points, points)
+            move = special.match_copy(rep_points, points, rep_polys, polys)
             if move is not None:
-                if parts.facing(special.moved(rep_points, move), special.wound(rep_polys, move), points, polys) < 0:
-                    move = (*move[:3], not move[3])  # a symmetric part also matches mirrored: its own faces say which way it faces
                 return rep, move
         return None
 
-    def _piece_key(self, ids: np.ndarray) -> tuple:
+    def _piece_key(self, ids: np.ndarray, index: int) -> tuple:
+        """What this part's measured sizes depend on: a setting that changes what `_measure_piece` makes belongs here, or
+        starting again (and a resumed run) would reuse sizes made another way. The detail is kept beside the sizes instead."""
+        method, drawn = self._method(index), bool(self.guide_lines or self.strips)
+        builds = None  # what is offered beside the reduced sizes
+        if method in ("AUTO", "FIELD") and self.output_kind != "TRIS" and not drawn and self.drop is None:
+            # Quads turns down rows that Mixed takes. The Field Rows method aims at the detail, so a stricter one is no substitute.
+            builds = (method, self.output_kind, self.detail if method == "FIELD" else bool(self.hard.get("panels")))
+        kinds = zlib.crc32(",".join(self.materials[f] for f in ids.tolist()).encode())  # the sizes carry them, and Keep UV Seams changes them
         # Reduce To needs the small sizes a kept-detail search skips; sizes judged another way are no use
-        return ("piece", ids.tobytes(), (None if self.drop is None else hash(self.drop.tobytes()), bool(self.guide_lines or self.strips), self.rough, self.baked, self.target_faces > 0))
+        return ("piece", ids.tobytes(), (None if self.drop is None else hash(self.drop.tobytes()), drawn, self.rough, self.baked, self.target_faces > 0, bool(self.hard.get("cylinders")), builds, kinds, self.grain))
 
     def _plan_next(self) -> bool:
         """Look at the next part not yet planned: is it a copy, and must it be measured? True if a helper should measure it."""
@@ -987,7 +1023,7 @@ class AutoJob:
         points, polys, kinds = self._piece_arrays(ids)
         if _triangle_count(polys) <= KEEP_TRIANGLES:
             return False
-        if not self._cut(ids) and not self.guide_lines and not self.strips and self.drop is None:
+        if not self.chunks and not self._cut(ids) and not self.guide_lines and not self.strips and self.drop is None:
             found = self._find_copy(self._plan_reps, points, polys, kinds, lambda rep: self._plan_kinds[rep])
             self._copy_plan[index] = found
             if found is not None:
@@ -996,7 +1032,7 @@ class AutoJob:
             self._plan_kinds[index] = kinds[0]
         if _triangle_count(polys) >= KEEP_HERE * self._work:
             return False  # most of the job: measured here, while the helpers make its sizes and measure the rest
-        key = self._piece_key(ids)
+        key = self._piece_key(ids, index)
         if self.checkpoint is not None and hardware.piece_file(self.checkpoint, repr(key[2]).encode() + key[1]).exists():
             return False
         known = self.cache.get(key)
@@ -1017,13 +1053,13 @@ class AutoJob:
             self.ready.append([False])
             self.seen.append(0.0)
             return
-        if self.spot_copies and not cut and not self.guide_lines and not self.strips and self.drop is None:
+        if self.spot_copies and not self.chunks and not cut and not self.guide_lines and not self.strips and self.drop is None:
             found = yield from self._slice(lambda: self._copy_of(len(self.sizes), points, polys, kinds))
             if found:
                 return
             if self._copy_plan is None:
                 self.reps.append((len(self.sizes), points, polys))
-        key = self._piece_key(ids)
+        key = self._piece_key(ids, len(self.sizes))
         file = None
         if self.checkpoint is not None:
             file = hardware.piece_file(self.checkpoint, repr(key[2]).encode() + key[1])
@@ -1131,13 +1167,15 @@ class AutoJob:
             self.notes.append("Rows of quads did not work on a part: Auto was used there")
         if self.baked:
             self._bake_tree = BVHTree.FromPolygons(points.tolist(), [list(p) for p in polys], all_triangles=False, epsilon=0.0)
-        shares = [share for share in (BAKED_LEVELS if self.baked else LEVELS) if share * triangles >= 12.0]
+        shares = [share for share in (BAKED_LEVELS if self.baked else LEVELS) if share * triangles >= SMALLEST]
+        lower = smaller_shares(triangles, shares)  # only looked at while the camera says there is room, so a dense piece has no lowest size
+        shares = lower + shares
         floor = PIECE_LIMIT * self.detail / 100.0
-        first, case = 0, None
+        first, case = len(lower), None
         if self.table is not None:
             case = yield from self._slice(lambda: cases.classify(cases.features(points, polys, float(np.ptp(self.co, axis=0).max()) or 1.0)))
             if not self.target_faces:  # Reduce To may want any small size to land on its count
-                first = cases.first_size(case, shares, floor, self.table)
+                first += cases.first_size(case, shares[first:], floor, self.table)
         area = pixel * pixel
         looked = {}
 
@@ -1156,6 +1194,8 @@ class AutoJob:
         while at > 0 and change <= floor / 2.0:  # room to spare: the table was too careful, so the camera sends the search back down
             at -= 1
             change = yield from look(at)
+            if at < len(lower) and len(looked[at][0][1]) > 0.95 * len(looked[at + 1][0][1]):
+                break  # a held border or outline keeps it at this size
         at, change = first, start_change
         while change > enough and at + 1 < len(shares):
             at += 1
@@ -1164,7 +1204,7 @@ class AutoJob:
         sizes, levels, spots = [looked[k][0] for k in order], [looked[k][1] for k in order], [looked[k][2] for k in order]
         seen = max([seen] + [looked[k][3] for k in order])
         if case is not None:
-            self.part_cases[len(self.sizes)] = (case, order[0], len(order))
+            self.part_cases[len(self.sizes)] = (case, max(order[0] - len(lower), 0), len(order))
         if triangles >= FINER_TRIANGLES and seen > 0.0 and not self.chunks:
             painted = self.drop is not None  # Detail Markers: only the halfway sizes, which keep the weights; the held and stepped ones would lose them
             asked = self.detail / 100.0
@@ -1286,7 +1326,7 @@ class AutoJob:
         if self.checkpoint is not None:  # saved as soon as they are back, so a stopped job keeps them
             for part, result in list(pool.ready.items()):  # helpers keep adding while a part is saved
                 if isinstance(part, int) and not result.get("saved"):
-                    key = self._piece_key(self.pieces[part])
+                    key = self._piece_key(self.pieces[part], part)
                     file = hardware.piece_file(self.checkpoint, repr(key[2]).encode() + key[1])
                     yield from self._slice(lambda: hardware.save_piece(file, self.detail, result["sizes"][:-1], [(lv.faces, lv.loss) for lv in result["levels"]][:-1], result["seen"]))
                     result["saved"] = True
@@ -1654,13 +1694,15 @@ class AutoJob:
         except Cancelled:  # Stop was pressed: the step ends at its next stopping point
             pass
         except Exception as exc:  # shown as the job's warning
-            self.warnings = [f"Auto Segments failed: {exc}"]
+            self.warnings = [f"Auto Segments failed: {failure(exc)}"]
 
     def _turn_poles(self, mesh: MeshData, owner: np.ndarray):
         """Generator: the same corners with edges spun where that leaves fewer poles (Tarini et al. 2010), or `mesh` if none was. Rebuilt parts stay as they are."""
         reducer = yield from ChordReducer.made_in_steps(mesh)
         rebuilt = [i for i, k in enumerate(self.picked) if self.ready[i][k]]
         reducer.freeze(np.flatnonzero(np.isin(owner, rebuilt)).tolist(), renamed=True)
+        if self.twins:  # a face across two pieces belongs to one of them by its first corner: spun, the copies would gain or lose it
+            reducer.freeze([int(f[0]) for f in mesh.faces if len({int(owner[v]) for v in f}) > 1], renamed=True)
         yield
         if not (yield from reducer.turn_pole_steps()):
             return mesh
@@ -1682,7 +1724,7 @@ class AutoJob:
         try:
             self.topology = patterns.score(patterns.measure(points, faces))["score"]
         except Exception as exc:  # the score is only a report: a warning, and the job goes on
-            self.warnings = [f"No tidiness score: {exc}"]
+            self.warnings = [f"No tidiness score: {failure(exc)}"]
 
     def _polish(self, points, faces, materials, level) -> None:
         """Leaves the tidied mesh in `_paired` only if the score says it is tidier and nothing got broken."""
@@ -1693,7 +1735,7 @@ class AutoJob:
             if patterns.score(after)["score"] > patterns.score(before)["score"] and after["non_manifold_edges"] <= before["non_manifold_edges"] and _folded(tidied.vertices, tidied.faces) <= _folded(np.asarray(points), faces):
                 self._paired = tidied
         except Exception as exc:  # shown as the job's warning; the untidied quads stay
-            self.warnings = [f"Tidying failed, kept the quads as they were: {exc}"]
+            self.warnings = [f"Tidying failed, kept the quads as they were: {failure(exc)}"]
 
     def _slice(self, work):
         """Generator: `work()` as a slice of its own, after handing the helpers their next tasks. Returns its result."""
@@ -1701,7 +1743,10 @@ class AutoJob:
 
     def _counts(self, reference, view, pixel: float) -> tuple[int, int]:
         """(pixels that changed, pixels showing), by this job's way of judging."""
-        return bakescore.picture_counts(reference, view, pixel) if self.baked else views.picture_counts(reference, view, pixel, self.rough)
+        return bakescore.picture_counts(reference, view, pixel) if self.baked else views.picture_counts(reference, view, pixel, self.rough or self.grain > 0.0, self._limits())
+
+    def _limits(self) -> tuple[float, float]:
+        return views.CLOSER if self.grain > 0.0 else (views.TURNED_DEG, views.DEPTH_PIXELS)
 
     def _pictures(self, points, polys, center, half, pixels):
         """Generator: `pictures`, a few rows of rays per slice."""
@@ -1767,6 +1812,27 @@ class AutoJob:
                     if where <= kept[twin]:
                         kept[twin] += 1
 
+    def _folds(self, mesh: MeshData):
+        """Generator: the corners of faces lying folded over a neighbour where the source does not fold, as `checks.defects` counts them.
+
+        Not in the part with a big share of the faces: the reducer can only stop a whole loose part, and there it would stop nearly everything.
+        """
+        yield
+        co, pad = np.asarray(mesh.vertices, dtype=np.float64), checks.corner_table(mesh.faces)
+        normal, _area, middle = checks._normals(co, pad)
+        edge = checks._edge_faces(pad)
+        edge = edge[(normal[edge[:, 0]] * normal[edge[:, 1]]).sum(axis=1) < checks.FOLD]
+        if not len(edge):
+            return []
+        tree = (yield from self._source_sample_steps())[4]
+        near = _nearest_faces(tree, middle[edge.ravel()])
+        yield
+        there = checks._normals(self.co, checks.corner_table([self.faces[f] for f in near.tolist()]))[0].reshape(-1, 2, 3)
+        folded = edge[(there[:, 0] * there[:, 1]).sum(axis=1) > checks.FACING].ravel()
+        part = np.unique(patch._labels(len(pad), *patch.face_adjacency(mesh.faces)), return_inverse=True)[1]
+        folded = folded[np.bincount(part)[part[folded]] <= KEEP_SHARE * len(pad)]
+        return sorted({v for f in folded.tolist() for v in mesh.faces[f]})
+
     def _reduce(self, result, owner, loss, reference, center, half, pixel, take: bool = True):
         """Generator: take quads away until the view has changed by the amount asked for. Returns (mesh, its vertices' pieces, loss).
 
@@ -1797,7 +1863,7 @@ class AutoJob:
         def over_limit(mesh, view, share=1.0):
             fa, fb = patch.face_adjacency(mesh.faces)
             labels = np.unique(patch._labels(len(mesh.faces), fa, fb), return_inverse=True)[1]
-            parts = parts_changed_too_much(reference, view, pixel, labels, share * limit, self.baked)
+            parts = parts_changed_too_much(reference, view, pixel, labels, share * limit, self.baked or self.grain > 0.0, limits=self._limits())
             kept = np.isin(labels, parts)
             return np.asarray(sorted({v for k in np.flatnonzero(kept).tolist() for v in mesh.faces[k]}), dtype=np.int64)
 
@@ -1806,6 +1872,7 @@ class AutoJob:
         limited = yield from self._slice(lambda: over_limit(full, view))
         reducer.freeze(sorted(set(back[limited].tolist())))  # whatever is at its limit stays as it is
         already = set(reducer.original_ids(sorted(set(back[limited].tolist()))))  # numbered as the reducer started: parts over before are not to blame
+        folds_before = set(reducer.original_ids((yield from self._folds(result))))
 
         def look(saved):
             """Generator: (mesh, its vertices' pieces, change, corners of parts past their limit) as the reducer stands.
@@ -1832,6 +1899,9 @@ class AutoJob:
                 ruined = yield from self._slice(lambda: over_limit(full, view, NEARLY))
             found = sorted(set(back[ruined].tolist()))
             ruined = [v for v, name in zip(found, reducer.original_ids(found)) if name not in already]  # parts over before, and frozen, are not to blame
+            # A removal turns no face far, but several in a row fold one over its neighbour: those corners stop here too.
+            folds = yield from self._folds(attempt)
+            ruined += [v for v, name in zip(folds, reducer.original_ids(folds)) if name not in folds_before]
             return attempt, attempt_owner, 100.0 * wrong / max(shown, 1), ruined
         saved = yield from self._slice(reducer.save)
         if chords:
@@ -1896,32 +1966,42 @@ class AutoJob:
         return self.methods.get(piece, self.method)
 
     def _vote(self, points, faces) -> np.ndarray:
-        """The source piece of each result face: by the nearest source vertices of each connected part of the result."""
+        """The source piece of each result face: of the pieces nearest to each connected part of the result, the closest to it as a
+        whole (`checks.closest_part`). The repairs put corners back on that piece: with the wrong one they press a bolt flat."""
         if len(self.pieces) == 1:
             return np.zeros(len(faces), dtype=np.int64)
         if self._kd is None:
-            owner = np.full(len(self.co), -1, dtype=np.int64)
+            # Faces, not corners: a flat panel has few corners, and a strut full of them beside it would claim the panel.
+            owner = np.full(len(self.faces), -1, dtype=np.int64)
             for index, ids in enumerate(self.pieces):
-                owner[list(chain.from_iterable(self.faces[f] for f in ids.tolist()))] = index
-            used = np.flatnonzero(owner >= 0)
-            kd = KDTree(len(used))
-            coordinates = self.co[used].tolist()
-            # In random order: a welded source's vertices come sorted, and Blender's balance took minutes on them, holding up everything.
-            for slot in np.random.default_rng(0).permutation(len(used)).tolist():
-                kd.insert(coordinates[slot], slot)
-            del coordinates
-            kd.balance()
-            self._kd, self._kd_owner = kd, owner[used]
+                owner[ids] = index
+            used = np.flatnonzero(owner >= 0)  # a hidden part left out has no piece
+            whole = len(used) == len(owner)
+            if whole and self._samples is not None:
+                tree = self._samples[4]
+            else:
+                tree = _face_tree(self.co, self.faces if whole else [self.faces[f] for f in used.tolist()])
+            self._kd, self._kd_owner = tree, owner[used]
         fa, fb = patch.face_adjacency(faces)
         labels = patch._labels(len(faces), fa, fb)
         order = np.argsort(labels, kind="stable")
         starts = np.concatenate(([0], np.flatnonzero(labels[order][1:] != labels[order][:-1]) + 1, [len(order)]))
         piece = np.zeros(len(faces), dtype=np.int64)
         samples = [order[a:b][np.linspace(0, b - a - 1, min(b - a, 24)).astype(np.int64)] for a, b in zip(starts[:-1], starts[1:])]
-        corners = points[[faces[f][0] for f in np.concatenate(samples).tolist()]]
-        votes = np.split(self._kd_owner[_nearest_points(self._kd, corners)], np.cumsum([len(s) for s in samples])[:-1])
+        middles = np.asarray([points[list(faces[f])].mean(axis=0) for f in np.concatenate(samples).tolist()])  # corners are often buried in the part next to it
+        votes = np.split(self._kd_owner[_nearest_faces(self._kd, middles)], np.cumsum([len(s) for s in samples])[:-1])
+        trees: dict[int, object] = {}
+
+        def tree_of(p):
+            if p not in trees:
+                trees[p] = _face_tree(*self._piece_arrays(self.pieces[p])[:2])
+            return trees[p]
+
+        first = 0
         for a, b, vote in zip(starts[:-1], starts[1:], votes):
-            piece[order[a:b]] = np.bincount(vote).argmax()
+            where = middles[first : first + len(vote)]
+            first += len(vote)
+            piece[order[a:b]] = checks.closest_part(vote, lambda p: _face_distances(tree_of(p), where))
         return piece
 
     @staticmethod
@@ -1954,8 +2034,9 @@ class AutoJob:
         for p in bad:
             self.tuned.pop(p, None)
             sizes = self.sizes[p]
-            if not to_source and self.picked[p] < len(sizes) - 1:
-                self.picked[p] += 1
+            up = None if to_source else self._size_up(p)
+            if up is not None:
+                self.picked[p] = up
                 co, polys, kinds = sizes[self.picked[p]]
                 if self.ready[p][self.picked[p]]:  # a rebuilt part is already quads
                     made = (co, list(polys), list(kinds))
@@ -1970,6 +2051,46 @@ class AutoJob:
                 made = triangulate(co, polys, kinds) if self.output_kind == "TRIS" else (co, list(polys), list(kinds))
             builds[p] = made
         return (yield from self._slice(lambda: self._splice(points, faces, mats, piece, builds)))
+
+    def _back_inside(self, points, faces, mats, piece, view):
+        """Generator: the view still changed by more than asked for once the sizes are picked, so give the parts that changed most
+        their next size, or a copy its own faces, for as long as that helps. If it is still over at the end, the notes say so.
+
+        The size search can't do this: it scales every part alike, and where one is wrong at every size it only keeps the least bad try.
+        """
+        center, half, reference, _shaded, pixel = self._view
+        stuck: set[int] = set()
+        tries = 0
+        while view[0] > 1.1 * self.detail and not self._stopped:
+            seen = yield from self._timed("pictures", self._pictures(points, faces, center, half, self.max_pixels))
+            over = yield from self._slice(lambda: parts_changed_too_much(reference, seen, pixel, piece, self.detail / 100.0, self.rough, self.baked))
+            picked, tuned = list(self.picked), dict(self.tuned)
+            bad = []
+            for p in over.tolist():
+                if p in stuck or self._cut(self.pieces[p]):
+                    continue
+                if p in self.twins:  # what is wrong with a copy may be where it was put, the same at every size but its own faces
+                    self.picked[p] = max(self.picked[p], len(self.sizes[p]) - 2)
+                if self._size_up(p) is None:
+                    self.picked[p] = picked[p]
+                else:
+                    bad.append(p)
+            if not bad:
+                break
+            tries += 1
+            self.stage = f"Repairing {len(bad)} part{'s' if len(bad) != 1 else ''}, try {tries}"
+            yield
+            tried = yield from self._remake(bad, points, faces, mats, piece, False)
+            now = yield from self._look(tried[0], tried[1], *self._view)
+            if now[0] >= view[0]:
+                self.picked, self.tuned = picked, tuned
+                stuck |= set(bad)
+                continue
+            points, faces, mats, piece = tried
+            view = now
+        if view[0] > 1.1 * self.detail:
+            self.notes.append(f"The view changed by {view[0]:.1f}%, more than the {self.detail:.1f}% you allowed: some parts could not be made any closer")
+        return points, faces, mats, piece, view
 
     def _inspected(self, points, faces, piece):
         """Generator: all the numbers for one mesh, the crossing test and the other checks in slices."""
@@ -1986,7 +2107,7 @@ class AutoJob:
 
     def _near_source(self, part: int, where: np.ndarray):
         """(closest points, normals) on one piece of the source. Each piece's tree is made once, when it is needed."""
-        part = -1 if self.locked is not None else part  # a cut piece came back as one surface
+        part = -1 if self._cut(self.pieces[part]) else part  # a cut piece came back as one surface
         tree = self._piece_trees.get(part)
         if tree is None:
             points, polys, _kinds = (self.co, self.faces, None) if part < 0 else self._piece_arrays(self.pieces[part])
@@ -2066,13 +2187,19 @@ class AutoJob:
         self._defects = (points, faces, found)
         return found.inward | found.folded_over | found.crossing
 
+    def _size_up(self, p: int) -> int | None:
+        """The next size of a part with more faces and no more change. Sizes go by faces, and a rebuilt one between two reduced ones may look far worse."""
+        levels, now = self.levels[p], self.levels[p][self.picked[p]]
+        return next((k for k in range(self.picked[p] + 1, len(levels)) if levels[k].faces > now.faces and levels[k].loss <= now.loss), None)
+
     def _affordable(self, bad: list[int], start_faces: int) -> list[int]:
         """As many of these parts as can go one size up inside REPAIR_GROWTH, so one big part does not stop the small ones."""
         room = (REPAIR_GROWTH - 1.0) * start_faces
         out = []
         for p in sorted(bad, key=lambda p: len(self.sizes[p][self.picked[p]][1])):
-            if self.picked[p] + 1 < len(self.sizes[p]):
-                room -= max(0, len(self.sizes[p][self.picked[p] + 1][1]) - len(self.sizes[p][self.picked[p]][1]))
+            up = self._size_up(p)
+            if up is not None:
+                room -= max(0, len(self.sizes[p][up][1]) - len(self.sizes[p][self.picked[p]][1]))
             if room < 0:
                 break
             out.append(p)
@@ -2093,8 +2220,10 @@ class AutoJob:
             source_piece = np.zeros(len(self.faces), dtype=np.int64)
             for index, ids in enumerate(self.pieces):
                 source_piece[ids] = index
-            self._src_check = yield from self._inspected(self.co, self.faces, source_piece)
-            self._known = repair.Known(self.co, self.faces, source_piece, self._src_check.pairs)
+            single = self._single()  # a face stored twice also hides the rim beside it from the count of holes
+            source, source_piece = (self.faces, source_piece) if len(single) == len(self.faces) else ([self.faces[f] for f in single.tolist()], source_piece[single])
+            self._src_check = yield from self._inspected(self.co, source, source_piece)
+            self._known = repair.Known(self.co, source, source_piece, self._src_check.pairs)
         before = self._src_check
         after = yield from self._inspected(points, faces, piece)
         keys = ("nm_edges", "nm_verts", "flipped", "dups", "holes", "selfx", "folded")
@@ -2107,7 +2236,7 @@ class AutoJob:
         # knight's crossings took 30 s of fills and stayed, one size up cleared them. Parts still turned inward or
         # folded over after untangling go too: their size is too coarse for how thin they are.
         fixed, stuck, serious = 0, set(), None
-        for attempt in range(0 if self.chunks else FIX_TRIES):  # a cut piece's parts are one surface: they can't be remade alone
+        for attempt in range(FIX_TRIES):  # not the regions of a cut piece: they are one surface, and can't be remade alone
             spots = checks.new_spots(before, after)
             bent = set(np.unique(piece[after.bent]).tolist()) if len(after.bent) == len(piece) else set()
             spots = sorted(spots, key=lambda p: p not in bent)  # folded quads first: small thin parts, cheap to remake a size up
@@ -2433,6 +2562,7 @@ class AutoJob:
             self.warnings = [ROWS_NEEDS_HELPERS]
             return
 
+        self._check_input()
         fa, fb = patch.face_adjacency(self.faces)
         shell = np.unique(patch._labels(len(self.faces), fa, fb), return_inverse=True)[1]
         order = np.argsort(shell, kind="stable")
@@ -2504,6 +2634,7 @@ class AutoJob:
                     self.notes.append(f"{closed[4]} part(s) only closed by the last-resort split: up to 3-4x the faces and poor quads there, so check them")
         elif self.output_kind == "TRIS":
             points, out_faces, kinds = triangulate(points, out_faces, kinds)
+        points = yield from self._fit_rows(points, out_faces)
         loss, shading, soft = yield from self._look(points, out_faces, *self._view)
         self.face_piece, self.flag = self._vote(points, out_faces), np.zeros(len(out_faces), dtype=bool)
         if any(len(face) == 4 for face in out_faces):
@@ -2516,6 +2647,25 @@ class AutoJob:
         whole = self.mirror[3] if self.mirror is not None else len(self.faces)
         quads = sum(1 for face in shown if len(face) == 4)
         self.report = {"before": whole, "faces": len(shown), "quads": quads, "tris": sum(1 for face in shown if len(face) == 3), "pieces": len(self.pieces), "looks": self.looks, "loss": loss, "shading": shading, "shading_soft": soft, "topology": self.topology, "asked": self.target_faces * (2 if self.mirror is not None else 1), "seconds": time.perf_counter() - self.started, "timings": {k: round(v, 1) for k, v in self.timings.items()}, "guides": None, "bend": None, "check": None, "notes": list(dict.fromkeys(self.notes))}
+
+    def _fit_rows(self, points, faces):
+        """Generator: the rows fitted to the source (rowsfit.py), or as they were, with a note, if that folds faces or makes the outline or the view worse."""
+        # Fitted once, after the size is settled. Fitting inside the rounds would let the Detail setting land on fewer faces.
+        self.stage = "Fitting the rows to the shape..."
+        tris = np.asarray([(f[0], f[k], f[k + 1]) for f in self.faces for k in range(1, len(f) - 1)], dtype=np.int64)
+        done = yield from self._steps(fit_row_steps(points, faces, self.co, tris))
+        if done is None or done[1]:
+            self.notes.append("The rows stay as they were laid: moving them closer to the shape did not make them look better")
+            return points
+        center, half, reference, _shaded, pixel = self._view
+        old = yield from self._pictures(points, faces, center, half, self.max_pixels)
+        new = yield from self._pictures(done[0], faces, center, half, self.max_pixels)
+        outline = [sum(int((a[0] ^ b[0]).sum()) for a, b in zip(reference, view)) for view in (old, new)]
+        changed = [self._counts(reference, view, pixel)[0] for view in (old, new)]
+        if outline[1] > outline[0] or changed[1] > changed[0]:
+            self.notes.append("The rows stay as they were laid: moving them closer to the shape did not make them look better")
+            return points
+        return done[0]
 
     def _step(self, work):
         """Generator: plain NumPy work as a slice of its own. Returns its result, or None if it failed."""
@@ -2533,7 +2683,7 @@ class AutoJob:
         except Cancelled:
             return None
         except Exception as exc:
-            self.warnings = [f"Even Rows: {exc}"]
+            self.warnings = [f"Even Rows: {failure(exc)}"]
             return None
 
     def _drop_hidden_pieces(self):
@@ -2579,8 +2729,15 @@ class AutoJob:
             self.notes.append(f"Judge After Baking was not used: {100.0 * flat:.0f}% of the edges are flat, so this isn't a scan, and it damages hard surfaces")
         return suits
 
+    def _check_input(self) -> None:
+        """Words instead of an error from deep inside, for a mesh nothing can be made of."""
+        if not len(self.faces):
+            raise ValueError("there are no faces to work on")
+        real_points(self.co, self.faces)
+
     def _split_pieces(self) -> np.ndarray:
         """Find the loose pieces and how big a picture each gets. Returns each piece's share of the work done before it."""
+        self._check_input()
         fa, fb = patch.face_adjacency(self.faces)
         shell = np.unique(patch._labels(len(self.faces), fa, fb), return_inverse=True)[1]
         self._shell = shell
@@ -2618,7 +2775,35 @@ class AutoJob:
         weights = np.asarray([int(sizes_f[ids].sum()) - 2 * len(ids) for ids in self.pieces], dtype=np.float64)
         return np.concatenate(([0.0], np.cumsum(weights))) / max(float(weights.sum()), 1.0)
 
+    def _take_grain_off(self):
+        """Generator. Leave Out Scan Grain: `co` becomes the scan without its noise, vertex for vertex. A clean mesh stays the very same arrays."""
+        key = ("grain", len(self.faces), hash(self.co.tobytes()))
+        if key not in self.cache:
+            began = time.perf_counter()
+            flat, starts, sizes = corner_table(self.faces)
+            first = np.repeat(starts, sizes - 2)
+            step = np.arange(len(first)) - np.repeat(np.cumsum(sizes - 2) - (sizes - 2), sizes - 2)
+            found = yield from self._steps(grain.shape_steps(self.co, np.stack((flat[first], flat[first + step + 1], flat[first + step + 2]), axis=1)))
+            if self._stopped:
+                return
+            self.cache[key] = found
+            self.timings["grain"] = time.perf_counter() - began
+        found = self.cache[key]
+        if found is None:
+            return
+        self.co, height = found
+        if self.project is not None and (self.guide_lines or self.strips or self.chords):  # a stroke's new points go on the surface without the grain too
+            tree = BVHTree.FromPolygons(self.co.tolist(), [list(f) for f in self.faces], all_triangles=False, epsilon=0.0)
+            self.project = lambda p: tree.find_nearest(p)[0]
+        self.grain = float(np.median(height)) / (float(np.ptp(self.co, axis=0).max()) or 1.0)
+        self.notes.append("Scan grain left out of the faces: only the form was judged. Bake a Normal Map on Apply to keep the grain in the shading")
+
     def _run(self):
+        if self.no_grain:
+            self.stage = "Telling the scan's grain from its shape"
+            yield from self._take_grain_off()
+            if self._stopped:
+                return
         done_share = yield from self._slice(self._split_pieces)
         if self.drop_hidden:
             yield from self._drop_hidden_pieces()
@@ -2697,7 +2882,7 @@ class AutoJob:
             before_pairing = len(faces) + len(rfaces) + copied
             result = (np.zeros((0, 3)), [], [])
             if faces:
-                result = yield from self._make_all(co, faces, kinds)
+                result = yield from self._make_all(co, faces, kinds, from_part)
                 if result is None:
                     return
             points, out_faces, out_kinds = result
@@ -2747,6 +2932,8 @@ class AutoJob:
                     break
                 allowed *= min(max(self.detail / max(loss, 0.01), 0.3), 4.0)
         _rank, points, out_faces, materials, loss, shading, soft, self.picked, self.tuned, (worked, owner) = best
+        if not len(out_faces):  # every face was flat to nothing
+            raise ValueError("there are no faces to work on")
         if loss is None:  # Reduce To looks at the one it keeps, so the view change can still be judged
             self.stage = "Checking the view"
             self.fraction = 0.95
@@ -2805,6 +2992,8 @@ class AutoJob:
                 points, out_faces, materials, loss, shading, soft = tidied_points, tidied_faces, list(tidied.face_materials), tidied_loss, tidied_shading, tidied_soft
                 break
         piece = yield from self._slice(lambda: self._vote(points, out_faces))
+        if not reducing and loss > 1.1 * self.detail:
+            points, out_faces, materials, piece, (loss, shading, soft) = yield from self._back_inside(points, out_faces, materials, piece, (loss, shading, soft))
         points, out_faces, materials, (loss, shading, soft), check = yield from self._check(points, out_faces, materials, piece, (loss, shading, soft))
         points, (loss, shading, soft) = yield from uvauto.fix(self, points, out_faces, (loss, shading, soft))
         if out_faces is not plain_faces:  # tidied or repaired: copies are no longer alike
@@ -2828,8 +3017,11 @@ class AutoJob:
             follows = {"strokes": len(self.guide_lines), "mean": mean / size, "worst": worst / size}
         whole = self.mirror[3] if self.mirror is not None else len(self.faces)
         quads = sum(1 for face in shown if len(face) == 4)
+        had, has = (sum(len(face) - 2 for face in polys) for polys in (self.faces, shown))
+        if has > had and self.mirror is None and not self.target_faces:
+            self.notes.append(f"Your mesh was already light: it had {had:,} triangles, and these faces are {has:,}. To get fewer faces, set a number in Reduce To")
         bend = guides.bend_stats([group for _tag, group in self.bend_groups], self.output["co"], shown, self.gap) if self.bend_groups else None
-        self.report = {"before": whole, "faces": len(shown), "quads": quads, "tris": sum(1 for face in shown if len(face) == 3), "pieces": len(self.pieces), "looks": self.looks, "loss": loss, "shading": shading, "shading_soft": soft, "topology": self.topology, "asked": self.target_faces * (2 if self.mirror is not None else 1), "seconds": time.perf_counter() - self.started, "timings": {k: round(v, 1) for k, v in self.timings.items()}, "bend": bend, "dropped": len(self.dropped), "dropped_faces": sum(len(ids) for ids in self.dropped), "baked": self.baked, "copies": len(self.twins), "instanced": self.instances is not None, "check": check, "notes": list(dict.fromkeys(self.notes)), "chunks": self.chunks, "split": self.split, "resumed": self.resumed, "memory_mb": dict(self.mem), "guides": follows}
+        self.report = {"before": whole, "faces": len(shown), "quads": quads, "tris": sum(1 for face in shown if len(face) == 3), "pieces": len(self.pieces), "looks": self.looks, "loss": loss, "shading": shading, "shading_soft": soft, "topology": self.topology, "asked": self.target_faces * (2 if self.mirror is not None else 1), "seconds": time.perf_counter() - self.started, "timings": {k: round(v, 1) for k, v in self.timings.items()}, "bend": bend, "dropped": len(self.dropped), "dropped_faces": sum(len(ids) for ids in self.dropped), "baked": self.baked, "grain": self.grain, "copies": len(self.twins), "instanced": self.instances is not None, "check": check, "notes": list(dict.fromkeys(self.notes)), "chunks": self.chunks, "split": self.split, "resumed": self.resumed, "memory_mb": dict(self.mem), "guides": follows}
         if self.checkpoint is not None and not self.keep_progress:
             shutil.rmtree(self.checkpoint, ignore_errors=True)  # finished: nothing left to resume
         self._drop_tmp()
@@ -2848,9 +3040,8 @@ class AutoJob:
         self.output["issue_spots"] = spots
         self.timings["issues"] = time.perf_counter() - began
 
-    def _make_all(self, co, faces, kinds):
-        """Generator: the faces for the whole object. Pieces on the usual method go in one call; others one by one."""
-        parts = (yield from self._slice(lambda: self._combined(False, firsts=True)))[3]
+    def _make_all(self, co, faces, kinds, parts):
+        """Generator: the faces for the whole object. Pieces on the usual method go in one call; others one by one. `parts`: the piece of each face."""
         special = {i for i, m in self.methods.items() if m != self.method} | ({i for i in range(len(self.pieces))} if self.method in BLENDER_OPERATOR_METHODS else set())
         if not special or self.guide_lines or self.strips:  # with strokes the faces have changed: one call
             return (yield from self._build(co, faces, kinds, self.method))

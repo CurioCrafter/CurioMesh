@@ -43,6 +43,7 @@ ATTACH_FACES = 16  # charts this small are hinged onto a neighbour when that ove
 ATTACH_TOL = 0.05  # border layouts that agree within this share of an edge are glued along the whole shared border
 PY_PACK_SECONDS_PER_BOX = 3e-5  # the Python packer's time for one box in one pack (turns Time per pass into a number of packs)
 PY_MIN_PACKS = 8  # the Python packer always runs at least this many packs
+MIN_FILL = 0.4  # share of the page the charts must cover before the full gap is kept; below it the gap is halved
 
 
 def mip_level(texture_px: float, clean_px: float = CLEAN_DOWN_TO_PX) -> int:
@@ -696,15 +697,32 @@ class NewUVs:
             else:
                 res.messages.append("Pixel density does not fit the page: the largest density that fits was used.")
         if fill is None:
-            for gap_k in (k, -1):
+            # Thousands of small charts: the full gap would eat the page (a 50k-face mesh filled 1.6 % of it). Halve the gap
+            # until the charts cover MIN_FILL of the page, keeping the layout that covers the most; no gap only when nothing fits.
+            area_units = float((a2 * (fit * factor) ** 2).sum())
+            best = None
+            levels = list(range(k, -1, -1)) + [-1]
+            for gap_k in levels:
                 # stops after a number of packs worked out from Time per pass: the same layout every time
                 packs = max(PY_MIN_PACKS, int(float(s.time_per_pass) / (max(nchart, 1) * PY_PACK_SECONDS_PER_BOX)))
                 stage = uvpack.FillPage(width.tolist(), height.tolist(), [True] * nchart, weight.tolist(), page, gap_k, max_packs=packs)
                 yield from self._poll(stage)
-                fill = stage.result
-                if fill is not None:
+                got = stage.result
+                if got is None:
+                    if gap_k == -1 or best is not None:
+                        break
+                    continue
+                cover = area_units * float(got["scale"]) ** 2 / (page[0] * page[1])
+                if best is None or cover > best[0]:
+                    best = (cover, got, gap_k)
+                if cover >= MIN_FILL:
                     break
-                res.messages.append("Too many small islands for the gap at this texture size: the gap was dropped.")
+            if best is not None:
+                fill, chosen = best[1], best[2]
+                if chosen < k:
+                    res.messages.append("Too many small islands for the full gap at this texture size: the gap was made "
+                                        + (f"{2 * uvpack.block(chosen)} texels" if chosen >= 0 else "none") + " so they fill the page.")
+                k = chosen
             if fill is not None and fill.get("budget_hit"):
                 res.messages.append(f"Stopped after {s.time_per_pass:g} s with the layout still improving. Keep going continues, or raise Time per pass.")
         if fill is None:

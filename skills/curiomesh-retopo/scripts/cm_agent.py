@@ -217,14 +217,16 @@ def load_mesh(path: str, name: str):
             obj.data = obj.data.copy()
         obj.data.transform(world)
         obj.matrix_world.identity()
+    others = [o.name for o in new if o.type != "MESH"]  # names now: the join removes the other meshes, and reading a removed object fails
     for obj in bpy.context.scene.objects:
         obj.select_set(obj in meshes)
     bpy.context.view_layer.objects.active = meshes[0]
     if len(meshes) > 1:
         bpy.ops.object.join()
     obj = bpy.context.view_layer.objects.active
-    for other in [o for o in new if o is not obj and o.name in bpy.data.objects]:
-        bpy.data.objects.remove(other, do_unlink=True)  # empties and cameras that came with the file
+    for other in others:
+        if other in bpy.data.objects:
+            bpy.data.objects.remove(bpy.data.objects[other], do_unlink=True)  # empties and cameras that came with the file
     obj.name = name
     obj.data.name = name
     return obj

@@ -207,6 +207,7 @@ def _facer(src_co, src_faces):
             held["find"] = lambda q: np.asarray([tuple(bvh.find_nearest(x)[1] or (0.0, 0.0, 1.0)) for x in q.tolist()], dtype=np.float64).reshape(-1, 3)
         return held["find"](points)
 
+    facing.source = (src_co, src_faces)  # Fix Folds: checks.defects against your original, which knows its own crossings
     return facing
 
 
