@@ -19,6 +19,10 @@ core links. QuadWild, QuadriFlow and Instant Meshes source is not included.
 | `triadq/fieldmesh.py`, `native/src/field.rs` (Field Rows) | Quads in rows from a direction field and a lattice | Published idea: Jakob, Tarini, Panozzo, Sorkine-Hornung 2015 (Instant Field-Aligned Meshes) | Own NumPy implementation; extraction, conformal cell sizes, plane fitting and row sliding are our own |
 | `triadq/rowfill.py`, `flowstroke.rows` (Redraw in Rows) | Lays a marked area out again as straight rows at the same quad size, tied to the faces round it | Published pieces: curvature tensor from edge bending (Cohen-Steiner and Morvan 2003), four-fold direction averaging in the power form (Knoppel, Crane, Pinkall and Schroder 2013), Tutte / Floater flat maps evened by stretch (Yoshizawa, Belyaev and Seidel 2004) | The constant field on a graded flat map, the tie row chosen by dynamic programming over the corners each vertex lacks, and the border easing are our own |
 | `triadq/quadreduce.py`, `native/src/qem.rs` | Fewer quads / fewer triangles with least shape change | Published: Garland and Heckbert 1997 quadrics | `qem.rs` uses the thresholds of Blender's Decimate on purpose and names them in comments |
+| `triadq/grain.py` (Leave Out Scan Grain) | Tells a scan's noise from its shape and takes the noise off before the search | Published pieces: choosing how much to smooth by comparing levels (Lepski 1990), smoothing twice to undo shrinking (Tukey 1977, "twicing") | The noise estimate (neighbouring bumps of noise point opposite ways, those of shape the same way) and the crease guard are our own |
+| `native/src/gaps.rs`, `native/src/cutfix.rs` (Close Small Gaps) | Lets the triangle reducer close tiny gaps and tunnels where that costs least shape, and cuts the result into clean surfaces for quads | Published: Garland and Heckbert 1997 (quadrics whose merges may join surfaces), Popovic and Hoppe 1997 "Progressive Simplicial Complexes" (collapses on a mesh that is not a clean surface), Gueziec, Taubin, Lazarus and Horn "Cutting and Stitching" (cut at crowded edges, then stitch), Ericson 2005 (nearest point on a triangle) | The prices for a gap, a thin wall and a whole loose piece in one heap, the fold planes that hold a wall's edge, starting from the ordinary run a little above its floor, choosing per size whichever mesh is nearer to the source, and stitching by the angle that is inside are our own |
+| `triadq/seen.py` | How far a smaller size is from the original, both ways, and the distance at which that is under one headset pixel | Published: Cignoni, Rocchini and Scopigno 1998 "Metro: measuring error on simplified surfaces" (points spread over both surfaces, larger of the two ways); the pixel sum is plain trigonometry | Reporting the worst 1% beside the mean, and the wording, are our own |
+| `gamelod.py`, `SeamReducer` in `native/src/lib.rs` | Triangle LODs that keep UVs, colours, normals and vertex groups: one reducer run for every size, big meshes first reduced in pieces, values read back from each corner's own UV island | Published: Garland and Heckbert 1997 (quadrics, via the existing `qem.rs`), Hoppe 1996 "Progressive Meshes" (every size a prefix of one run; half-edge collapses on kept edges), Shiloach and Vishkin 1982 (connected groups by hooking roots); the rest is our design | The island-apart nearest-face lookup, the per-corner side test, laying smeared triangles out again and the piecewise pre-pass with held shared points are our own. Blender's Decimate is called, not included, for meshes on cards |
 | `triadq/tidy.py` | Edge turns, collapses, doublets on a finished quad mesh | Published: Tarini et al. 2010 | Cited |
 | `triadq/chords.py`, `native/src/chords.rs` (Redraw Messy Quads) | Redraws a messy patch as a plain grid via a closed walk on squared paper, judged by the camera | Our design | Daniels et al. 2008 cited as the approach not taken |
 | `triadq/refill.py` | Replaces a pole-heavy patch with one grid | Published idea: Takayama et al. 2014, Marcias et al. 2015 | Cited |
@@ -51,8 +55,14 @@ core links. QuadWild, QuadriFlow and Instant Meshes source is not included.
 | `triadq/segment.py`, `native/src/segment.rs` | Splits a mesh into named parts | Published: minima rule (Hoffman and Singh), Shamir 2008 survey, shape diameter (Shapira), watershed (Mangan and Whitaker) | Merge tree and settling are our own |
 | `triadq/special.py`, `triadq/parts.py` | Wires, fins, cloth, turned parts, repeated pieces | Our design | |
 | `triadq/repair.py`, `triadq/checks.py`, `native/src/near.rs` | Finds and clears faces that cross | Our design; `triangles_cross` ported from Blender | Port credited in the file and in THIRD_PARTY_NOTICES |
+| `triadq/repair.py` (`fix_folds`), `triadq/foldfix.py` | Fix Folds: moves the corners of folded, crossing and inward faces back onto the source, spot by spot, and puts back a spot that does not get better | Published: local untangling by moving one corner at a time (Freitag and Plassmann 2000, "Local optimization-based simplicial mesh untangling and improvement"); mesh inversion as in Garland and Heckbert 1997 | Our own code; the places each corner tries and the spot-by-spot keep-or-put-back rule are ours |
 | `symmetry.py` | Finds a mirror plane, solves one half, mirrors it | Our design | |
 | `flowstroke.py`, `flowedit.py`, `guides.py`, `loops.py` | Drawn strokes, rings and edge loops the quads follow | Our design | |
+| `triadq/ringfamily.py` (ring family, layout stage 1) | Nested closed rings with one spoke count round a seed point, curve or open border, or a ring stack along a tube, laid on the source | Published: the heat method for distance on surfaces (Crane, Weischedel and Wardetzky 2013), cotan Laplacian, marching triangles (Lorensen and Cline 1987, in 2D), tangential smoothing (Botsch and Kobbelt 2004), parallel transport of a frame along the tube, dynamic programming for the order-keeping spoke match | Carrying spokes ring to ring by nearest point with forward-only, partly evened steps, the tube share dA / (dA + dB), the growth spacing, ring levels on creases (bend across the rings), the unfold slide and the stop rules are our own; no curve-network patch filling |
+| `triadq/faceskeleton.py`, `triadq/face_skeleton.json`, `triadq/patchfill.py` (face layout, stage 2, not wired into the panel) | A stored face layout (ring families and plain four-sided patches, counts as named numbers) placed on a model by a few landmarks, then filled with quads | Published pieces: least-squares conformal maps (Levy, Petitjean, Ray and Maillot 2002), Tutte / Floater barycentric maps (Tutte 1963, Floater 1997), cotangent weights (Pinkall and Polthier 1993), thin-plate splines (Bookstein 1989), centripetal Catmull-Rom curves (Catmull and Rom 1974), transfinite patches (Coons 1967, Gordon and Hall 1973), Dijkstra 1959 | The layout itself comes from our own measurements of the CC0 Blender Studio heads and from artists' published layouts described in our own words (docs/PATTERN_SOURCES.md); the patch graph, the count names and their shared-side relations, the budget-to-counts search, the aligned ring segments and the chart-side untangling are our own. No other tool's face guide, landmark UI or names were looked at |
+| `triadq/headlayout.py` (rest of a bust round the stored face, layout stage A, bench only) | Scalp, ears, neck, chest and a turned pedestal as plain grids and ring stacks with shared counts: a two-row three-into-one band round the face, the head as a box laid on the inner shell seen from the head's centre, ear ring families with a coarse cap, one ring stack on half-plane profiles round a vertical axis with rings on creases, fit by sliding | Published pieces: transfinite patches (Coons 1967, Gordon and Hall 1973), ray and triangle test (Moller and Trumbore 1997), umbrella smoothing (Taubin 1995), closest point on a triangle (Ericson 2004, region test); the three-into-one transition is common artist practice, drawn from our own reading of `bench/topology_research/` | The box and branch arrangement, the inner-shell placement, the band's unit spacing, the half-plane ring stack with keys on creases and rows by turning, the crease snap along spokes and the sag fit are our own. No other tool's code, UI or names were looked at; no curve-network patch filling |
+| `triadq/facejoin.py`, `triadq/recipes.py`, `faceflow.py` (Face Flow: recipes on a region, joined into the result) | New quads for one region (face layout, ring stack, rings round a point) put into a result: the patch border traced as a wall of result faces, the faces it closes in taken out with notches filled, the gap closed by one strip of quads; marks placed and dragged on a Look First preview | Published: joining two outlines by a cheapest path through a table (Fuchs, Kedem and Uselton 1977), here with quads of two steps; transfinite patches (Coons 1967) for the middle of a ring family | The wall-and-flood region, the notch filling, the quad-step costs (quality, three-corner quads, folds), the retry with sides matched to the cut, and the marks kept as points for Again are our own. No other tool's code, UI or names were looked at |
+| `triadq/facejoin.py` (`_pairable`, `_pair_collar`: the collar's triangles made to pair) | Before the join pairs the collar's triangles into quads, turns their inner edges and evens their free points so that more neighbouring pairs make a good quad, pairs them, rounds straight corners and splits any quad that still fails the add-on's quad check | Published: edge turns towards Delaunay (Lawson 1977, "Software for C1 surface interpolation"), tangential smoothing (Botsch and Kobbelt 2004, "A remeshing approach to multiresolution modeling"), pairing by a maximum matching (Blossom-Quad, Remacle et al. 2012; Edmonds 1965) | Rounds until the count of valid pairs stops rising, the "roundable" pair rule (straight corners only on points that may move) and the re-check that splits failing quads back are our own |
 | `triadq/rings.py`, `faceloops.py` (Ring Round This) | Rebuilds the faces round an eye, a mouth or a hole as a filled rim, closed rings and one joining band | Published pieces: Coons 1967 patch for the rim's fill; the band's pairing is a cheapest path through a table, as in Fuchs, Kedem and Uselton 1977 (joining two outlines) | Rim reading (bulge over a fitted bowl), ring counts and corner-quad placement are our own |
 | `triadq/strips.py`, `faceloops.py` (Face Loops, Fix Every Strip) | Finds the strips of quads of a result and slides, straightens, evens, adds or removes one, or straightens them all within the camera check | Published: Taubin 1995 (umbrella smoothing of the strip's middle line) | Moving a strip only along the rung lines its quads already run on, the reach-weighted spread to its neighbours and the split / merge refusals are our own |
 | `triadq/texsets.py` | Groups faces into texture sets or engine-sized pieces | Our design | Plain longest-axis cut |
@@ -63,10 +73,48 @@ core links. QuadWild, QuadriFlow and Instant Meshes source is not included.
 | `skills/curiomesh-agent/scripts/curiomesh_mcp.py` | Offers the commands to an agent over the Model Context Protocol (JSON-RPC 2.0 on stdio) | Public protocol specs (JSON-RPC 2.0, Model Context Protocol) | Standard library only; talks to the mailbox folder |
 | `icons/` | Panel icons | Drawn by our own script, CC0 | See `icons/LICENSE.txt` |
 
+## Patents for a qualified person to look at
+
+Found while reading around a method we use. Listed only so that someone qualified can check them; nothing here says
+whether they apply or are still in force.
+
+- US 5,966,140 (progressive simplicial complexes): beside `native/src/gaps.rs`.
+- US 6,016,153 (turning a mesh that is not a clean surface into one that is): beside `native/src/cutfix.rs`.
+
 Names in the panel are plain descriptions of what each control does. A few are standard Blender or modelling terms
 (Mark Sharp, Crease, Holding Edges, Multires, LOD), used in their ordinary meaning.
 
 When a new algorithm is added, add a row here and cite its paper in the module.
+## Links for the Face Flow rows
+
+The papers named in the `ringfamily`, `faceskeleton`, `headlayout` and `facejoin` rows above, with where to read them.
+
+- Crane, Weischedel and Wardetzky 2013, Geodesics in Heat: <https://doi.org/10.1145/2516971.2516977>
+- Lorensen and Cline 1987, Marching Cubes (the 2D form is used): <https://doi.org/10.1145/37402.37422>
+- Botsch and Kobbelt 2004, A remeshing approach to multiresolution modeling: <https://doi.org/10.1145/1057432.1057457>
+- Lawson 1977, Software for C1 Surface Interpolation (edge turns towards Delaunay): <https://doi.org/10.1016/B978-0-12-587260-7.50011-X>
+- Levy, Petitjean, Ray and Maillot 2002, Least squares conformal maps: <https://doi.org/10.1145/566570.566590>
+- Tutte 1963, How to Draw a Graph: <https://doi.org/10.1112/plms/s3-13.1.743>
+- Floater 1997, Parametrization and smooth approximation of surface triangulations: <https://doi.org/10.1016/S0167-8396(96)00031-3>
+- Pinkall and Polthier 1993, Computing Discrete Minimal Surfaces and Their Conjugates (cotangent weights): <https://doi.org/10.1080/10586458.1993.10504266>
+- Bookstein 1989, Principal warps: thin-plate splines: <https://doi.org/10.1109/34.24792>
+- Catmull and Rom 1974, A class of local interpolating splines: <https://doi.org/10.1016/B978-0-12-079050-0.50020-5>
+- Gordon and Hall 1973, Transfinite element methods: <https://doi.org/10.1007/BF01436298>
+- Dijkstra 1959, A note on two problems in connexion with graphs: <https://doi.org/10.1007/BF01386390>
+- Moller and Trumbore 1997, Fast, Minimum Storage Ray-Triangle Intersection: <https://doi.org/10.1080/10867651.1997.10487468>
+- Taubin 1995, A signal processing approach to fair surface design: <https://doi.org/10.1145/218380.218473>
+- Fuchs, Kedem and Uselton 1977, Optimal surface reconstruction from planar contours: <https://doi.org/10.1145/359842.359846>
+- Edmonds 1965, Paths, Trees, and Flowers: <https://doi.org/10.4153/CJM-1965-045-4>
+- Coons 1967, Surfaces for computer-aided design of space forms (MIT report): no stable open link found, not linked.
+- Ericson 2004, Real-Time Collision Detection (book, closest point on a triangle): <https://www.routledge.com/Real-Time-Collision-Detection/Ericson/p/book/9781558607323>
+
+### Even Rows fit (1.1)
+
+Fitting a finished layout of rows to the source (`triadq/rowsfit.py`). No third-party code or UI was read.
+- A coarse surface fitted to many samples of a fine one: Lee, Moreton, Hoppe 2000, "Displaced subdivision surfaces".
+  Point-to-plane distances: Chen, Medioni 1992. Neighbour-average smoothness term: Desbrun, Meyer, Schroeder, Barr 1999.
+- Putting right only the faces the fit folded, first by evening out, then by putting back a widening ring: ours.
+
 <!-- main-only: uv begin -->
 
 ## UV system (GitHub build only)

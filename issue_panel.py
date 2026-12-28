@@ -278,7 +278,7 @@ class CURIOMESH_OT_issue_put_back(tidytools.PartSwap, bpy.types.Operator):
 
 def _record(context) -> dict:
     res = _g().state["res"]
-    rec = dict(res["issues"])
+    rec = dict(res.get("issues") or {})
     rec["meta"] = dict(rec.get("meta", {}), source=_g().state["source"], blend=os.path.basename(bpy.data.filepath))
     return rec
 
@@ -421,7 +421,7 @@ def draw_overlay(guided, preview, res, flat, batch_for_shader) -> None:
     if not found and not marked:
         return
     matrix = tuple(round(x, 5) for row in preview.matrix_world for x in row)
-    key = (id(res), matrix, ui["cur"], marked)
+    key = (id(res), id(res.get("issue_spots")), matrix, ui["cur"], marked)
     if ui["batch_key"] != key:
         ui["batch"] = []
         tris = guided._fan(res["faces"]).reshape(-1, 3)
@@ -529,7 +529,7 @@ def marked_card(layout) -> None:
     if not marked:
         sub = box.row()
         sub.active = False
-        sub.label(text="Click parts in the view to mark them", icon="INFO")
+        overlay.wrap_label(sub.column(align=True), "Click parts in the view to mark them", icon="INFO", width=32, limit=3)
         return
     bad = bad_faces(marked)
     box.label(text=tr(f"{len(marked)} marked" + (f", {bad:,} bad faces" if bad else "")), icon="CHECKBOX_HLT")

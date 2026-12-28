@@ -2,7 +2,6 @@
 # Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
 # main-only: agent tools (not in the extensions.blender.org build)
 """parts.export and parts.report in background Blender: Auto on a subdivided monkey, mark the two worst parts, export them.
-Registers parts_export by hand (the __init__ hook is not in yet).
 
     blender -b --factory-startup --python tests/blender_parts_export.py -- --addon <folder of the add-on, a valid module name>
 
@@ -24,7 +23,6 @@ sys.path.insert(0, os.path.dirname(ADDON))
 pkg = importlib.import_module(os.path.basename(ADDON))
 pkg.register()
 PE = importlib.import_module(pkg.__name__ + ".parts_export")
-PE.register()
 guided, H, segments = pkg.guided, pkg.history, pkg.segments
 FAILS = []
 

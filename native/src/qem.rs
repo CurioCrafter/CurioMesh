@@ -10,6 +10,13 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+#[allow(dead_code)] // the standalone reads this file too and doesn't call these yet
+#[path = "gaps.rs"]
+pub mod gaps;
+#[allow(dead_code)]
+#[path = "cutfix.rs"]
+pub mod cutfix;
+
 const BORDER_WEIGHT: f64 = 100.0; // Decimate's BOUNDARY_PRESERVE_WEIGHT, per unit of edge length squared here
 const FLAT_COST: f64 = 1e-12; // where every error is about zero, the shortest edge goes first (Decimate's TOPOLOGY_FALLBACK_EPS)
 const SINGULAR: f64 = 1e-8; // Decimate's OPTIMIZE_EPS
@@ -207,6 +214,7 @@ pub struct Run {
     collapses: Vec<Collapse>,
     faces: u32,
     seams: Option<crate::uvqem::Seams>,
+    gone: Vec<u32>, // from `gaps`: after how many collapses each triangle is away without being squashed (empty: none is)
 }
 
 struct State {
@@ -553,10 +561,13 @@ impl State {
 /// Vertices with a surface facing the other way within THIN_REACH of the piece's size: thin rods, rings, flanges and
 /// plates, and parts close to each other. Elsewhere a collapse can't reach through the piece, so the crossing test is
 /// skipped there; on a big smooth scan that is nearly everywhere. Each cell keeps a few directions its triangles face.
-fn thin_vertices(p: &[[f64; 3]], tris: &[[u32; 3]]) -> Vec<bool> {
+fn thin_vertices(p: &[[f64; 3]], tris: &[[u32; 3]], watch: &crate::near::Watch) -> Vec<bool> {
     let mut cells: std::collections::HashMap<[i64; 3], Vec<[f64; 3]>, std::hash::BuildHasherDefault<Mix>> = Default::default();
     let mut placed: Vec<Option<([i64; 3], [f64; 3])>> = Vec::with_capacity(tris.len());
-    for t in tris {
+    for (i, t) in tris.iter().enumerate() {
+        if i % 4096 == 0 && watch.stopped() {
+            break;
+        }
         let (a, b, c) = (p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]);
         let n = cross(sub(b, a), sub(c, a));
         let l = dot(n, n).sqrt();
@@ -573,7 +584,10 @@ fn thin_vertices(p: &[[f64; 3]], tris: &[[u32; 3]]) -> Vec<bool> {
         placed.push(Some((key, n)));
     }
     let mut thin = vec![false; p.len()];
-    for (t, at) in tris.iter().zip(&placed) {
+    for (i, (t, at)) in tris.iter().zip(&placed).enumerate() {
+        if i % 4096 == 0 && watch.stopped() {
+            break;
+        }
         let Some((key, n)) = at else { continue };
         let mut found = false;
         'look: for x in -1..=1 {
@@ -638,7 +652,8 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
         let flat: Vec<f64> = p.iter().flatten().copied().collect();
         let indptr: Vec<i64> = (0..=nf as i64).map(|f| 3 * f).collect();
         let corners: Vec<i64> = tris.iter().map(|&v| v as i64).collect();
-        crate::near::FaceTree::new(&flat, &indptr, &corners)
+        // stopped meanwhile, nothing is collapsed and nothing asks the tree
+        crate::near::FaceTree::until(&flat, &indptr, &corners, &|| watch.stopped()).unwrap_or_else(|| crate::near::FaceTree::new(&[], &[0], &[]))
     };
     let mut s = State {
         p,
@@ -664,11 +679,15 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
     // Cells about as big as the piece's triangles are at the start.
     let edge: f64 = s.tris.iter().map(|t| dot(sub(s.p[t[1] as usize], s.p[t[0] as usize]), sub(s.p[t[1] as usize], s.p[t[0] as usize])).sqrt()).sum::<f64>() / nf.max(1) as f64;
     s.grid.base = edge.max(1e-9);
+    // Stopped while still setting up, each step is cut short and nothing is collapsed: a run at full size.
     for t in 0..nf as u32 {
+        if t % 4096 == 0 && watch.stopped() {
+            break;
+        }
         let (low, high) = State::bounds(&s.corners(t));
         s.grid.insert(t, low, high);
     }
-    s.thin = thin_vertices(&s.p, &s.tris);
+    s.thin = thin_vertices(&s.p, &s.tris, &watch);
     s.facing = s
         .tris
         .iter()
@@ -680,6 +699,9 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
         .collect();
     let mut edges: Vec<(u32, u32, u32)> = Vec::with_capacity(tris.len());
     for (t, tri) in s.tris.iter().enumerate() {
+        if t % 4096 == 0 && watch.stopped() {
+            break;
+        }
         let (pa, pb, pc) = (s.p[tri[0] as usize], s.p[tri[1] as usize], s.p[tri[2] as usize]);
         let n = cross(sub(pb, pa), sub(pc, pa));
         let twice = dot(n, n).sqrt();
@@ -728,6 +750,9 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
     let mut start = Vec::with_capacity(edges.len() / 2);
     let mut i = 0;
     while i < edges.len() {
+        if start.len() % 4096 == 0 && watch.stopped() {
+            break;
+        }
         let mut j = i + 1;
         while j < edges.len() && edges[j].0 == edges[i].0 && edges[j].1 == edges[i].1 {
             j += 1;
@@ -742,7 +767,7 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
     let mut collapses = Vec::with_capacity(nf / 2);
     let mut alive = nf as u32;
     while alive > least {
-        if collapses.len() % 4096 == 4095 && watch.stopped() {
+        if collapses.len() % 4096 == 0 && watch.stopped() {
             break; // the job was stopped: what is reduced so far is all there is
         }
         let Some(entry) = s.heap.pop() else {
@@ -784,6 +809,7 @@ pub fn run_seams(points: &[f64], tris: &[u32], locked: &[bool], seam_pairs: &[u3
         collapses,
         faces: nf as u32,
         seams: s.seams,
+        gone: Vec::new(),
     }
     .with_span(low, span)
 }
@@ -811,7 +837,9 @@ impl Run {
         let nv = self.points.len() / 3;
         let mut parent: Vec<u32> = (0..nv as u32).collect();
         let mut points = self.points.clone();
+        let mut done = 0;
         for c in &self.collapses {
+            done += 1;
             parent[c.drop as usize] = c.keep;
             if !c.at[0].is_nan() {
                 let at = c.keep as usize * 3;
@@ -833,6 +861,9 @@ impl Run {
         let mut flat = Vec::with_capacity(wanted as usize * 3 + 3);
         let mut owner = Vec::with_capacity(wanted as usize + 1);
         for (t, tri) in self.tris.chunks_exact(3).enumerate() {
+            if self.gone.get(t).is_some_and(|&n| n <= done) {
+                continue;
+            }
             let (x, y, z) = (root(&mut parent, tri[0]), root(&mut parent, tri[1]), root(&mut parent, tri[2]));
             if x != y && y != z && x != z {
                 flat.extend_from_slice(&[x as i64, y as i64, z as i64]);

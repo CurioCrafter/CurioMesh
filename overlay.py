@@ -18,7 +18,7 @@ except ImportError:  # loaded on its own by the unit tests
 PREVIEW_NAME = "CurioMesh_Preview"  # the name a new Live preview gets; it is found by its mark, never by its name
 REGION_PREVIEW_NAME = "CurioMesh_RegionPreview"
 PREVIEW_TAG = "curiomesh_preview"  # on objects and spare meshes the add-on made itself: found and removed by this mark, never by name
-LIVE, REGION, GUIDED = "LIVE", "REGION", "GUIDED"
+LIVE, REGION, GUIDED, GAME = "LIVE", "REGION", "GUIDED", "GAME"
 _previews: dict[str, str] = {}  # tool -> the name Blender gave the preview object it made this session
 
 
@@ -43,10 +43,10 @@ def is_preview(obj, kind: str | None = None) -> bool:
 
 def remove_saved_previews() -> None:
     """After a file loads: previews saved in it can't be applied any more, so the ones the add-on made go (a source
-    the Region preview hid is shown again). Objects without the add-on's mark are never touched."""
+    the Region or Reduce for Games preview hid is shown again). Objects without the add-on's mark are never touched."""
     _previews.clear()
     for obj in [o for o in bpy.data.objects if o.get(PREVIEW_TAG) is not None]:
-        source = bpy.data.objects.get(str(obj.get("curiomesh_hid", ""))) if obj.get(PREVIEW_TAG) == REGION else None
+        source = bpy.data.objects.get(str(obj.get("curiomesh_hid", ""))) if obj.get(PREVIEW_TAG) in (REGION, GAME) else None
         mesh = obj.data
         bpy.data.objects.remove(obj, do_unlink=True)
         if isinstance(mesh, bpy.types.Mesh) and mesh.users == 0:
@@ -282,6 +282,15 @@ def wrap_label(layout, text: str, icon: str = "NONE", width: int = 38, limit: in
     lines = T.wrap(shown, width) or [""]
     for i, line in enumerate(lines[:limit]):
         layout.label(text=line if i < limit - 1 or len(lines) <= limit else T.clip(line, width - 3) + "...", icon=icon if i == 0 else "BLANK1", translate=False)
+
+
+def need(cls, *checks) -> bool:
+    """For an operator's poll: each check is (is it all right, why not). The first that fails is said on hover."""
+    for fine, why in checks:
+        if not fine:
+            cls.poll_message_set(why)
+            return False
+    return True
 
 
 def apply_hud_default(scene=None) -> None:

@@ -7,9 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from tests.test_organize import ball, onto_ball, skew  # noqa: E402
+from test_organize import ball, onto_ball, skew  # noqa: E402
 from triadq import relax as R  # noqa: E402
 from triadq import trial as T  # noqa: E402
 

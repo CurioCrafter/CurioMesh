@@ -43,27 +43,36 @@ pub fn available() -> Option<(u64, u64)> {
     None
 }
 
+/// Is the computer short of memory now?
+pub fn short() -> bool {
+    available().is_some_and(|(free, total)| free < floor(total))
+}
+
 /// Memory is short when less than this is left: 8% of the RAM, and at least 2 GB.
 fn floor(total: u64) -> u64 {
     (total / 100 * 8).max(2 << 30)
 }
 
-/// Run `job`, which watches `stop`. While it runs, memory is looked at 20 times a second; when it gets short, `stop`
-/// is set, so the job ends early, and the answer is Err with words for the user. The job's own answer otherwise.
-pub fn guarded<T>(stop: &AtomicBool, what: &str, job: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let (done, short) = (AtomicBool::new(false), AtomicBool::new(false));
+/// Run `job` with a flag to watch. While it runs, `stop` and memory are looked at 20 times a second; when `stop` is set
+/// or memory gets short the flag is set, so the job ends early. Short of memory the answer is Err with words for the
+/// user; the job's own answer otherwise. `stop` itself is only read: it may belong to more than this job.
+pub fn guarded<T>(stop: &AtomicBool, what: &str, job: impl FnOnce(&AtomicBool) -> Result<T, String>) -> Result<T, String> {
+    let (done, short, end) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(stop.load(Ordering::Relaxed)));
     let out = std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
-                if available().is_some_and(|(free, total)| free < floor(total)) {
+                if self::short() {
                     short.store(true, Ordering::Relaxed);
-                    stop.store(true, Ordering::Relaxed);
+                    end.store(true, Ordering::Relaxed);
                     return;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    end.store(true, Ordering::Relaxed);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         });
-        let out = job();
+        let out = job(&end);
         done.store(true, Ordering::Relaxed);
         out
     });
@@ -80,7 +89,7 @@ mod tests {
     #[test]
     fn a_job_with_room_runs_to_its_end() {
         let stop = AtomicBool::new(false);
-        assert_eq!(guarded(&stop, "Test", || Ok(7)), Ok(7));
+        assert_eq!(guarded(&stop, "Test", |_| Ok(7)), Ok(7));
         assert!(!stop.load(Ordering::Relaxed));
         if let Some((free, total)) = available() {
             assert!(free <= total + (64 << 30) && total > 0, "{free} of {total}");

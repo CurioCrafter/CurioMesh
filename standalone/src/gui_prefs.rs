@@ -105,6 +105,7 @@ pub struct Prefs {
     pub choices: Choices,
     pub recent: Vec<PathBuf>,
     pub tour_done: bool,
+    pub history: usize, // steps the History list keeps; 0: as many as memory holds
 }
 
 fn file() -> Option<PathBuf> {
@@ -160,6 +161,7 @@ impl Prefs {
         c.bake_color = v["bake_color"].as_bool().unwrap_or(false);
         c.bake_size = v["bake_size"].as_u64().map_or(2048, |n| (n as usize).clamp(256, 8192));
         p.recent = v["recent"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(PathBuf::from)).take(MOST_RECENT).collect()).unwrap_or_default();
+        p.history = v["history_steps"].as_u64().unwrap_or(0) as usize;
         p.tour_done = v["tour_done"].as_bool().unwrap_or(false);
         p
     }
@@ -168,14 +170,14 @@ impl Prefs {
         let c = &self.choices;
         json!({
             "preset": c.preset, "triangulate": c.triangulate, "mirror": c.mirror.word(), "engine": c.engine, "custom_detail": c.custom_detail, "aim_for_count": c.aim_for_count, "count": c.count,
-            "rows": c.rows, "baked": c.baked, "tidy": c.tidy, "gpu": c.gpu, "pixels": c.pixels, "tour_done": self.tour_done,
+            "rows": c.rows, "baked": c.baked, "tidy": c.tidy, "gpu": c.gpu, "pixels": c.pixels, "tour_done": self.tour_done, "history_steps": self.history,
             "keep_uvs": c.keep_uvs, "keep_uv_seams": c.keep_seams, "new_uvs": c.new_uvs, "uv_stretch": c.uv.stretch_allowed, "uv_texture": c.uv.texture_px, "uv_hidden_parts": c.uv.hidden_pct, "uv_all_sides": c.uv.all_sides, "uv_keep_going": c.uv_keep_going, "uv_time": c.uv_time, "bake_normal": c.bake_normal, "bake_color": c.bake_color, "bake_size": c.bake_size,
             "recent": self.recent.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         })
     }
 
     pub fn save(&self) {
-        if let Some(f) = file() {
+        if let Some(f) = file().filter(|_| !cfg!(test)) { // the tests must not write over the user's own file
             if let Some(dir) = f.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -202,10 +204,11 @@ mod tests {
         p.choices.pixels = 256;
         (p.choices.keep_uvs, p.choices.bake_normal, p.choices.bake_size) = (true, true, 1024);
         p.remember(std::path::Path::new("a.obj"));
-        p.tour_done = true;
+        (p.tour_done, p.history) = (true, 30);
         let back = Prefs::from_json(&p.to_json());
         assert_eq!(back.choices, p.choices);
         assert_eq!(back.recent, p.recent);
+        assert_eq!(back.history, 30);
         assert!(back.tour_done && !back.choices.rows && back.choices.detail() == 10.0 && back.choices.settings(true).export.triangulate);
         assert_eq!(Prefs::from_json(&Value::Null).choices, Choices::default()); // a missing or broken file gives the defaults
     }

@@ -108,9 +108,7 @@ for _ in range(60):
 segments.ensure()
 ok(segments.ready() and len(segments.seg["parts"]) >= 1, f"{len(segments.seg['parts'])} parts")
 
-# the card is a panel class the panel module registers: it registers next to its parent
-bpy.utils.register_class(SG.CURIOMESH_PT_seg_card)
-ok(hasattr(bpy.types, "CURIOMESH_PT_seg_card"), "CURIOMESH_PT_seg_card registers under CURIOMESH_PT_guided")
+ok(hasattr(bpy.types, "CURIOMESH_PT_seg_card"), "the add-on registers CURIOMESH_PT_seg_card")
 
 # a bad spot on part 0, so there is something to walk and mark
 res = guided.state["res"]

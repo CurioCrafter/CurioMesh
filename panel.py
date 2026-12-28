@@ -3,10 +3,10 @@
 
 """The CurioMesh sidebar: every panel and popover of the main tab and the Pro tab (bench/uidesign/DESIGN.md).
 
-Main tab, top to bottom: CurioMesh (pick, What is it for?, Start, verdict), Adjust, Fix, Finish. Each sub-panel shows
-only when it can do something. Everything else is one click away in a popover, or in the CurioMesh Pro tab.
+Main tab, top to bottom: CurioMesh (the guided path, one step at a time: flow.py), then the sub-panels of that step: Adjust,
+Tools and Fix in step 5, Finish in step 6. Everything else is one click away in a popover, or in the CurioMesh Pro tab.
 
-Adding a control: find the section function of its area (draw_setup, draw_options, draw_shape_flow, draw_adjust,
+Adding a control: find the section function of its area (flow.py for a step, draw_options, draw_shape_flow, draw_adjust,
 draw_fix, draw_finish, or a Pro panel) and add it there; nothing else needs to change. The Flow Editor plugs into
 draw_shape_flow through FLOW_EDITOR_OP."""
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import bpy
 
 from . import guided as G
-from . import autofix_live, faceloops, flowedit, hard_surface, hardware, icons, issue_panel, ladder, organize, overlay, profiles, segment_goals, segments, symmetry, tidylive, tidytools
+from . import autofix_live, faceflow, faceloops, flow, flowedit, folder_batch, game_ready, game_reduce, hard_surface, hardware, icons, issue_panel, ladder, organize, overlay, profiles, segment_goals, segments, symmetry, tidylive, tidytools
 from . import verdict as V
 from . import uv_panel  # main-only: uv
 from . import help as helpmod, promptgen  # main-only
@@ -40,7 +40,6 @@ HELP = {  # one line under a section title, hidden by Compact Panels (DESIGN.md 
     "empty": "Click a mesh in the 3D view. CurioMesh makes a clean, lighter copy; yours is not changed until you press Apply.",
     "adjust": "Move a slider to see another version right away. Nothing is lost until you Apply.",
     "fix": "Go through the spots that need a look, one at a time, and fix each one here.",
-    "finish": "Write the result into your scene, then bake or export it if you need to.",
     "pro": "Every setting and the classic tools. You never need these for a good result.",
 }
 
@@ -77,7 +76,7 @@ def _pro_toggle(layout, text: str = "Pro") -> None:
 
 
 def result_ready() -> bool:
-    return G.state["auto_base"] is not None and G.state["res"] is not None
+    return G.state["game_ready"] is None and G.state["auto_base"] is not None and G.state["res"] is not None  # 1.1: not while Make Game-Ready Asset runs
 
 
 def _auto_tab(context) -> bool:
@@ -121,52 +120,61 @@ class CURIOMESH_OT_pick_use(bpy.types.Operator):
             gs.auto_profile = self.use
         else:
             return {"CANCELLED"}
+        gs.asset_kind = "NONE"  # a Use picked by hand is no longer a "What is it?" tile
         overlay.tag_redraw()
         return {"FINISHED"}
+
+
+# main-only: presets (1.1) -- the "What is it?" row
+class CURIOMESH_OT_pick_asset(bpy.types.Operator):
+    bl_idname = "curiomesh.pick_asset"
+    bl_label = "What Is It"
+    bl_description = "Pick what the model is. Sets the Use and the Bake for you; both stay editable"
+    bl_options = {"INTERNAL", "UNDO"}
+
+    kind: bpy.props.StringProperty(name="Kind", default="PROP", options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        entry = profiles.ASSET_KINDS.get(properties.kind)
+        return tip(entry[1]) if entry else cls.bl_description
+
+    def execute(self, context):
+        gs = context.scene.curiomesh_guided
+        if self.kind not in profiles.ASSET_KINDS:
+            return {"CANCELLED"}
+        gs.asset_kind = "NONE"  # the same tile again must still set its values
+        gs.asset_kind = self.kind
+        overlay.tag_redraw()
+        return {"FINISHED"}
+
+
+def draw_asset_tiles(layout, gs) -> None:
+    """What is it? Four tiles, the picked one pressed in, then Not sure? Pick for me (Start with Auto)."""
+    head = layout.row()
+    head.label(text=tr("What is it?"))
+    helpmod.help_button(head, "asset")
+    grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, align=True)  # two by two: the sidebar is too narrow for four labels
+    for key, entry in profiles.ASSET_KINDS.items():
+        grid.operator("curiomesh.pick_asset", text=tr(entry[0]), depress=gs.asset_kind == key).kind = key
+    layout.operator("curiomesh.pick_use", text=tr("Not sure? Pick for me"), icon="SHADERFX", depress=gs.use_auto).use = "AUTO"
+    entry = profiles.ASSET_KINDS.get(gs.asset_kind)
+    if entry is not None:
+        words = entry[1]
+    elif gs.use_auto:
+        words = gs.auto_why or "Auto looks at your mesh when you press Start and picks the Use for it, then says why."
+    else:
+        words = f"Use: {USE_NAMES.get(gs.auto_profile, gs.auto_profile)} (set in Options)"
+    if not _compact():
+        col = layout.column(align=True)
+        col.active = False
+        overlay.wrap_label(col, words, width=WIDTH - 4, limit=3)
 
 
 # --------------------------------------------------------------------------- main panel sections
 
 
-# --------------------------------------------------------------------------- dashboard button and step strip
-
-STEPS = ("Use", "Auto", "Review", "Fix", "Finish")
-STEP_HINTS = (
-    "Click a mesh in the 3D view",
-    "Step 1 of 5: pick what it is for, then press Start",
-    "Step 2 of 5: press Start",
-    "Step 3 of 5: check the result, then fix spots or Apply",
-    "Step 4 of 5: fix the bad spots, then Apply",
-    "Step 5 of 5: applied. Export it or pick another mesh",
-)
-
-
-def current_step(context) -> int:
-    """0 = no mesh, 1 Use, 2 Auto (picked or working), 3 Review, 4 Fix (bad spots), 5 Finish (applied)."""
-    gs = context.scene.curiomesh_guided
-    if G.state["applied"] and not result_ready():
-        return 5
-    if G._source_mesh(context) is None:
-        return 0
-    if G.progress_info("AUTO"):
-        return 2
-    if result_ready():
-        return 4 if serious_spots(G.state["res"]) else 3
-    return 1 if gs.use_auto else 2
-
-
-def draw_steps(layout, context) -> None:
-    """One line: where you are in the five steps, then what to press next."""
-    step = current_step(context)
-    row = layout.row(align=True)
-    for i, name in enumerate(STEPS, 1):
-        cell = row.row(align=True)
-        cell.active = i == step
-        cell.label(text=tr(name), icon="CHECKMARK" if i < step else ("RADIOBUT_ON" if i == step else "BLANK1"))
-    if not _compact():
-        sub = layout.row()
-        sub.active = False
-        sub.label(text=tr(STEP_HINTS[step]))
+# --------------------------------------------------------------------------- dashboard button
 
 
 def draw_dashboard_button(layout, context) -> None:
@@ -202,21 +210,29 @@ def draw_review_button(layout, scale: float = 1.5, count: int | None = None) -> 
     row.operator("curiomesh.seg_review", text=tr(text), icon="VIEWZOOM", depress=reviewing).mode = "SPOTS"
 
 
+def draw_parts_button(layout) -> None:
+    """Review Parts: pick any part and edit it (Redo, quad size, Try Every Method). Always available: Fix Bad Spots is
+    greyed out when there are no bad spots, and a part can still be worth another go."""
+    reviewing = bool(segments.seg.get("reviewing")) and segments.seg.get("review_mode") == "PARTS"
+    row = layout.row()
+    row.operator("curiomesh.seg_review", text=tr("Stop (Esc)" if reviewing else "Review Parts"), icon="OBJECT_DATA", depress=reviewing).mode = "PARTS"
+
+
 def draw_empty(layout, context) -> None:
     box = layout.box()
     active = context.object
+    if active is not None and active.type == "MESH" and not overlay.is_preview(active):  # _source_mesh skips a mesh without faces
+        overlay.wrap_label(box, f"{active.name} has no faces to work on", icon="ERROR", width=32, limit=3)
+        overlay.wrap_label(box, "Pick a mesh with faces, or add some in Edit Mode.", icon="BLANK1", width=32, limit=3)
+        return
     if active is not None and active.type != "MESH":
-        box.label(text=tr(f"{active.name} is a {active.type.title()}, not a mesh"), icon="ERROR")
+        overlay.wrap_label(box, f"{active.name} is a {active.type.title()}, not a mesh", icon="ERROR", width=32, limit=3)
         overlay.wrap_label(box, "Convert it first: Object menu, Convert, Mesh.", icon="BLANK1", width=WIDTH, limit=2)
         return
     row = box.row()
     row.label(text="Pick a mesh to start", **icons.kw("step_pick", "RESTRICT_SELECT_OFF"))
     helpmod.help_button(row, "empty")
     _help(box, "empty")
-    row = box.row(align=True)
-    row.active = False
-    for name, text, stock in (("step_pick", "Pick", "RESTRICT_SELECT_OFF"), ("step_start", "Start", "PLAY"), ("step_adjust", "Adjust", "OPTIONS"), ("step_finish", "Finish", "CHECKMARK")):
-        row.label(text=tr(text), **icons.kw(name, stock))
 
 
 def draw_mesh_line(layout, obj) -> None:
@@ -228,7 +244,7 @@ def draw_mesh_line(layout, obj) -> None:
 def draw_use_tiles(layout, gs) -> None:
     """What is it for? Eight picture tiles, the picked one pressed in, then one line about it."""
     row = layout.row()
-    row.label(text=tr("" if _compact() else "What is it for?"))
+    row.label(text=tr("Use (by hand)"))
     helpmod.help_button(row, "use")
     grid = layout.grid_flow(row_major=True, columns=4, even_columns=True, even_rows=True, align=True)
     for key, text, name, stock in TILES:
@@ -289,34 +305,24 @@ def draw_start(layout, gs, faces: int, again: bool) -> None:
     row.operator("curiomesh.guided_auto_all" if gs.use_auto else "curiomesh.guided_auto_start", text=tr("Start again" if again else "Start"), **icons.kw("step_start", "PLAY"))
     helpmod.help_button(outer, "start")
     if not again and not _compact():
-        sub = layout.row()
+        sub = layout.column(align=True)
         sub.active = False
-        sub.label(text="Nothing changes until you press Apply", icon="LOCKED")
-
-
-def draw_setup(layout, context, gs, obj, again: bool = False) -> None:
-    """Pick, Detail, Mirror, the two popovers and Start: everything before a search."""
-    faces = len(obj.data.polygons)
-    draw_use_tiles(layout, gs)
-    draw_detail(layout, gs, faces)
-    row = layout.row(align=True)
-    row.popover(panel="CURIOMESH_PT_pop_flow", text="Shape the flow...", **icons.kw("tool_pen", "GREASEPENCIL"))
-    helpmod.help_button(row, "shape_flow")
-    row.popover(panel="CURIOMESH_PT_pop_options", text="Options...", icon="PREFERENCES")
-    helpmod.help_button(row, "options")
-    draw_start(layout, gs, faces, again)
+        overlay.wrap_label(sub, "Nothing changes until you press Apply", icon="LOCKED", width=32, limit=2)
 
 
 def draw_working(layout, gs, searching) -> None:
-    sub = layout.row()
+    sub = layout.column(align=True)
     sub.active = False
-    sub.label(text=tr(setup_words(gs)), icon="BLANK1")
+    overlay.wrap_label(sub, setup_words(gs), width=WIDTH, limit=2)
     box = layout.box()
     row = box.row()
-    row.label(text="Working: you can keep using Blender", **icons.kw("status_working", "TIME"))
+    row.label(text="You can keep using Blender", **icons.kw("status_working", "TIME"))
     helpmod.help_button(row, "working")
     G.draw_progress(box, *searching)
     box.operator("curiomesh.guided_stop_work", icon="CANCEL")
+
+
+CHECKING = "Checking for bad spots..."
 
 
 def serious_spots(res) -> list:
@@ -325,32 +331,40 @@ def serious_spots(res) -> list:
 
 def draw_verdict(layout, gs) -> None:
     """Good / check / bad in plain words, the numbers under it in grey, then the one next action."""
+    from . import translations as T
+
     base, res = G.state["auto_base"], G.state["res"]
     report, after = base["report"], len(res["faces"])
     asked = gs.auto_detail if gs.auto_aim == "KEEP" and gs.auto_profile not in profiles.BLOCKOUT_USES and not gs.multires_on else None
     bad = serious_spots(res)
     use = USE_NAMES.get(gs.auto_profile, "")
     level, title = V.verdict(use if gs.auto_profile != "CUSTOM" else "", after, report["loss"], asked, V.serious_count((res.get("issues") or {}).get("totals")), len(bad), report.get("before"))
+    if res.get("issues_stale"):  # a Tidy Tool or Auto Fix just changed the mesh: the old verdict described the one before
+        level, title = "CHECK", CHECKING
     box = layout.box()
     head = box.row()
     head.alert = level == "BAD"
-    head.label(text=tr(title), **icons.kw(*STATUS_ICONS[level]))
+    words = head.column(align=True)
+    lines = T.wrap(tr(title), 28)[:4]
+    lines += [""] * (2 - len(lines))  # two rows at least, so a longer verdict does not move the buttons
+    for i, line in enumerate(lines):
+        words.label(text=line, translate=False, **(icons.kw(*STATUS_ICONS[level]) if i == 0 else {"icon": "BLANK1"}))
     helpmod.help_button(head, "verdict")
     col = box.column(align=True)
     col.active = False
     fewer = 100.0 * (1.0 - after / max(report["before"], 1))
     later = " (before fixes)" if gs.bool_on and len(gs.bool_shapes) else ""
-    stats = [(f"{after:,} faces ({fewer:.0f}% fewer), looks {max(0.0, 100.0 - report['loss']):.0f}% the same{later}", "NONE")]
+    stats = [(f"{after:,} faces ({fewer:.0f}% fewer){later}", "NONE"), (f"Looks {max(0.0, 100.0 - report['loss']):.0f}% the same", "NONE")]
     if report.get("topology") is not None:
         stats.append((f"Tidiness {report['topology']:.0f}: {V.tidiness_words(report['topology'])}", "NONE"))
     if report.get("shading") is not None and not _compact():
         stats.append((f"Shading {max(0.0, 100.0 - report['shading']):.0f}% the same", "NONE"))
+    if report.get("grain") and gs.bake_detail == "OFF":
+        stats.append(("Scan grain left out: turn on Bake, Normal Map to keep it as shading", "TEXTURE"))
     if report.get("asked") and asked is None:
         stats.append((f"You asked for about {report['asked']:,}", "NONE"))
         short = G.short_of_target(report["asked"], after)
         if short:
-            from . import translations as T
-
             stats += [(line, "ERROR" if i == 0 else "BLANK1") for i, line in enumerate(T.wrap(tr(short), WIDTH)[:3])]
     follows = report.get("guides")
     if follows:
@@ -358,20 +372,23 @@ def draw_verdict(layout, gs) -> None:
     bend = report.get("bend")
     if bend:
         stats.append((f"Joint lines: {bend['found']} of {bend['loops']} loops found, gap {100.0 * bend['gap']:.0f}% of asked", "NONE"))
-    for text, icon in stats + [("", "NONE")] * (3 - len(stats)):  # at least three rows, so the spots box below stays put
-        col.label(text=tr(text), icon=icon)
+    stats = [(line, icon) for text, icon in stats for line in (T.wrap(tr(text), 34) or [""])]
+    for text, icon in stats + [("", "NONE")] * (4 - len(stats)):  # at least four rows, so the spots box below stays put
+        col.label(text=text, icon=icon, translate=False)
     box2 = layout.box()  # always drawn: the same rows with or without bad spots
     line = box2.row()
-    if bad:
+    if res.get("issues_stale"):
+        line.active = False
+        line.label(text=tr(CHECKING), icon="TIME")
+    elif bad:
         line.alert = level == "BAD"
         line.label(text=tr(f"{len(bad)} spot{'s' if len(bad) != 1 else ''} with bad faces"), **icons.kw("view_bad", "ERROR"))
     else:
         line.active = False
         line.label(text="No bad spots", **icons.kw("status_good", "CHECKMARK"))
     draw_review_button(box2, 1.5, len(bad))
-    sub = box2.row()
-    sub.active = False
-    sub.label(text=tr("Mark parts to fix, or try the sliders below" if bad else "Next: try the sliders below, then Apply"), icon="FORWARD")
+    draw_parts_button(box2)
+    flow.draw_check_next(layout, len(bad), bool(res.get("issues_stale")))
 
 
 def draw_status(layout, gs, searching, done) -> None:
@@ -428,30 +445,34 @@ class CURIOMESH_PT_guided(bpy.types.Panel):
         if gs.scope != "AUTO":
             draw_classic_notice(layout, gs)
             return
-        draw_steps(layout, context)
+        if G.state["game_ready"] is not None and G.progress_info() is not None:  # 1.1: Make Game-Ready Asset shows its own progress here
+            game_ready.draw_working(layout, WIDTH)
+            return
+        flow.draw_strip(layout, context)
         obj = G._source_mesh(context)
         if obj is None:
             draw_empty(layout, context)
             return
-        draw_mesh_line(layout, obj)
-        if not len(obj.data.polygons):
-            box = layout.box()
-            box.label(text="This mesh has no faces to reduce", icon="ERROR")
-            overlay.wrap_label(box, "Pick a mesh with faces, or add some in Edit Mode.", icon="BLANK1", width=WIDTH, limit=2)
-            return
         searching = G.progress_info("AUTO")
         done = result_ready()
+        at = flow.step(context)
+        if done and at >= flow.CHECK:  # the result on screen belongs to the mesh it was made from, whatever is picked now
+            obj = G.state_source() or obj
+        draw_mesh_line(layout, obj)
         if searching:
             draw_working(layout, gs, searching)
-        elif done:
+        elif at == flow.CHECK and flow.draw_sliced(layout):
+            pass  # Apply is writing: its bar, and Esc
+        elif at == flow.CHECK:
             draw_verdict(layout, gs)
             autofix_live.draw_readout(layout, context)
-            body = G.fold(layout, gs, "ui_setup_open", tr(f"Settings: {setup_words(gs)}"))
-            if body is not None:
-                draw_setup(body, context, gs, obj, again=True)
+            flow.draw_sections(layout, context, at)
         else:
-            draw_setup(layout, context, gs, obj)
+            flow.draw(layout, context, obj)
         draw_status(layout, gs, searching, done)
+        if not searching and (at in (flow.ASSET, flow.FINISH) or G.state["game_ready_done"] is not None or folder_batch.running()):  # the one-click ways: at the start and at the end, and while they have something to say
+            game_ready.draw_button(layout, WIDTH)  # 1.1: Game-Ready Asset
+            folder_batch.draw(layout, WIDTH)  # main-only: batch
 
 
 # --------------------------------------------------------------------------- popovers of the main panel
@@ -561,7 +582,7 @@ def draw_options(layout, context, gs) -> None:
         if gs.multires_on and not _compact():
             cage = len(G.state["res"]["faces"]) if result_ready() else gs.auto_reduce_count
             overlay.wrap_label(col, profiles.multires_words(cage, gs.multires_levels), icon="INFO", width=WIDTH, limit=4)
-            col.label(text="Slow: also builds the levels on Apply. Bake in Finish", icon="TIME")
+            overlay.wrap_label(col.column(align=True), "Slow: also builds the levels on Apply. Bake in Finish", icon="TIME", width=32, limit=3)
     if obj is not None and obj.data.uv_layers and gs.bake_detail != "NORMAL_COLOR":
         col.prop(gs, "keep_uvs", toggle=True, icon="UV")
     col.separator()
@@ -579,7 +600,10 @@ class CURIOMESH_PT_pop_options(_Popover, bpy.types.Panel):
     bl_idname = "CURIOMESH_PT_pop_options"
 
     def draw(self, context):
-        draw_options(self.layout, context, context.scene.curiomesh_guided)
+        gs = context.scene.curiomesh_guided
+        draw_use_tiles(self.layout, gs)  # the Use by hand: "What is it?" sets it for you, this changes it
+        self.layout.separator()
+        draw_options(self.layout, context, gs)
         draw_language(self.layout)
 
 
@@ -624,7 +648,7 @@ class CURIOMESH_PT_pop_uses(_Popover, bpy.types.Panel):
         col.operator("curiomesh.pick_use", text="Hard Surface", depress=not gs.use_auto and gs.auto_profile == "HARD", icon="MOD_BEVEL").use = "HARD"
         col.operator("curiomesh.pick_use", text="Hulls", depress=not gs.use_auto and gs.auto_profile == "HULL", **icons.kw("use_hull", "MESH_ICOSPHERE")).use = "HULL"
         if gs.auto_profile == "CUSTOM":
-            col.label(text="Custom: your own settings from the Pro tab", icon="INFO")
+            overlay.wrap_label(col.column(align=True), "Custom: your own settings from the Pro tab", icon="INFO", width=32, limit=3)
 
 
 # --------------------------------------------------------------------------- Adjust
@@ -694,6 +718,7 @@ def draw_adjust(layout, gs) -> None:
         _slot(sub, organize.meter_text(gs), 3)
         _slot(layout, organize.status(), 2, "TIME")
     faceloops.draw(layout, gs)
+    faceflow.draw(layout, gs)
     draw_view_strip(layout, gs)
     layout.popover(panel="CURIOMESH_PT_pop_finetune", text="Fine-tune...", icon="PREFERENCES")
 
@@ -705,9 +730,9 @@ def draw_view_strip(layout, gs) -> None:
         row.prop(gs, prop, text="", toggle=True, **icons.kw(name, stock))
     row.prop(gs, "seg_compare", text="")
     if gs.seg_heat and not _compact():
-        sub = layout.row()
+        sub = layout.column(align=True)
         sub.active = False
-        sub.label(text="Purple: not changed, yellow: changed most")
+        overlay.wrap_label(sub, "Purple: not changed, yellow: changed most", width=WIDTH, limit=2)
 
 
 class CURIOMESH_PT_guided_adjust(_Sub, bpy.types.Panel):
@@ -717,7 +742,7 @@ class CURIOMESH_PT_guided_adjust(_Sub, bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return _auto_tab(context) and result_ready() and G.progress_info("AUTO") is None
+        return _auto_tab(context) and result_ready() and flow.step(context) == flow.CHECK
 
     def draw_header(self, context):
         self.layout.label(text="", **icons.kw("step_adjust", "OPTIONS"))
@@ -763,7 +788,9 @@ def draw_spots_line(layout) -> None:
     """How many bad spots there are, and the way back for parts that show your own faces."""
     found = issue_panel.spots()
     row = layout.row()
-    if found:
+    if G.state["res"] is not None and G.state["res"].get("issues_stale"):
+        row.label(text=tr(CHECKING), icon="TIME")
+    elif found:
         row.alert = any(any(k in V.SERIOUS for k in s.get("kinds", {})) for s in found)
         row.label(text=tr(f"{len(found)} spot{'s' if len(found) != 1 else ''} with bad faces"), **icons.kw("status_bad", "ERROR"))
     else:
@@ -781,7 +808,7 @@ def draw_part_card(layout, gs) -> None:
     if not selected:
         sub = layout.row()
         sub.active = False
-        sub.label(text="Click a part in the list or in the viewport", icon="INFO")
+        overlay.wrap_label(sub.column(align=True), "Click a part in the list or in the viewport", icon="INFO", width=32, limit=2)
         return
     box = layout.box()
     if len(selected) == 1:
@@ -793,18 +820,19 @@ def draw_part_card(layout, gs) -> None:
     row.operator("curiomesh.parts_export", text="Send to Agent", icon="EXPORT")  # main-only
     row.operator("curiomesh.parts_import", text="Bring Back", icon="IMPORT")  # main-only
     row.operator("curiomesh.parts_report", text="", icon="FILE_TEXT")  # main-only
-    sub = box.row()
+    sub = box.column(align=True)
     sub.active = False
-    sub.label(text="Redo, quad size and tries are in Review Parts below", icon="INFO")
+    overlay.wrap_label(sub, "Redo, quad size and tries are in Review Parts below", icon="INFO", width=30, limit=3)
 
 
 def draw_fix(layout, context, gs) -> None:
     segments.ensure()
     if not segments.ready():
-        layout.label(text="Parts appear when the search is done", icon="INFO")
+        overlay.wrap_label(layout.column(align=True), "Parts appear when the search is done", icon="INFO", width=32, limit=3)
         return
     _help(layout, "fix")
     draw_review_button(layout, 1.5, len(issue_panel.spots()))
+    draw_parts_button(layout)
     draw_spots_line(layout)
     layout.label(text="Parts", **icons.kw("view_parts", "MOD_EXPLODE"))
     row = layout.row()
@@ -825,7 +853,7 @@ class CURIOMESH_PT_guided_parts(_Sub, bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return _auto_tab(context) and result_ready()
+        return _auto_tab(context) and result_ready() and flow.step(context) == flow.CHECK
 
     def draw_header(self, context):
         self.layout.label(text="", **icons.kw("step_fix", "TOOL_SETTINGS"))
@@ -860,19 +888,13 @@ class CURIOMESH_PT_pop_finder(_Popover, bpy.types.Panel):
 
 
 def draw_finish(layout, context, gs) -> None:
+    """The options of Apply. The Apply button itself is in step 6 of the main panel (flow.py)."""
     done = result_ready()
     busy = G.progress_info() is not None
     if not done and G.state["applied"]:
-        overlay.wrap_label(layout, f"Applied: {G.state['applied']}", icon="CHECKMARK", width=30, limit=4)
-        layout.operator("curiomesh.export_game", text="Export for game...", **icons.kw("export", "EXPORT"))
         uv_panel.draw_row(layout, context)  # main-only: uv
         G._draw_thanks(layout)
         return
-    _help(layout, "finish")
-    row = layout.row()
-    row.scale_y = 2.0
-    row.enabled = done and not busy
-    row.operator("curiomesh.guided_apply", text="Apply", **icons.kw("step_finish", "CHECKMARK"))
     layout.row(align=True).prop(gs, "apply_mode", expand=True)
     row = layout.row(align=True)
     row.prop(gs, "bake_detail", text="Bake", **icons.kw("bake", "IMAGE_DATA"))
@@ -893,7 +915,7 @@ class CURIOMESH_PT_guided_apply(_Sub, bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return _auto_tab(context) and (G._source_mesh(context) is not None or bool(G.state["applied"]))
+        return _auto_tab(context) and flow.step(context) == flow.FINISH
 
     def draw_header(self, context):
         self.layout.label(text="", **icons.kw("step_finish", "CHECKMARK"))
@@ -916,11 +938,11 @@ class CURIOMESH_PT_better(_Sub, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         col = layout.column(align=True)
-        col.label(text="Share spots CurioMesh gets wrong, or your fix.")
+        overlay.wrap_label(col, "Share spots CurioMesh gets wrong, or your fix.", width=WIDTH, limit=2)
         if segments.ready():
             draw_review_button(layout, 1.0)
             n = len(segments.seg["sel"])
-            layout.label(text=tr(f"{n} part(s) marked" if n else "Click bad spots in the 3D view to mark them"), icon="RESTRICT_SELECT_OFF")
+            overlay.wrap_label(layout, f"{n} part(s) marked" if n else "Click bad spots in the 3D view to mark them", icon="RESTRICT_SELECT_OFF", width=32, limit=2)
             row = layout.row(align=True)
             row.operator("curiomesh.send_problem", text="Send as a Problem", icon="ERROR").kind = "PROBLEM"
             row.operator("curiomesh.send_problem", text="Share a Fix", icon="CHECKMARK").kind = "FIX"
@@ -961,12 +983,21 @@ class CURIOMESH_PT_pop_lod(_Popover, bpy.types.Panel):
         col.prop(gs, "lod1_percent")
         col.prop(gs, "lod2_percent")
         col.operator("curiomesh.guided_make_lods", icon="MOD_DECIM")
+        row = col.row()  # 1.1: Game-Ready Asset
+        row.scale_y = 1.5
+        row.operator("curiomesh.game_ready", icon="EXPORT")
+        col.prop(gs, "game_faces")
         obj = G._source_mesh(context)
         if G.state["machine"] is not None and obj is not None:
             _, _, _, seconds, bake_s = G.job_cost(gs, len(obj.data.polygons), G.state["src"]["sig"] if G.state["src"] is not None else None, profiles.LOD_LEVELS)
             G._tag(col, hardware.cost_tag(seconds + bake_s))
         col.label(text="Searches once, then makes 3 sizes", icon="INFO")
+        sizes = G.state["lod_sizes"] if G.state["lod_report"] else []
+        game_reduce.draw_lod_set(col, context.scene, sizes)
+        said = tuple(f"{size['name']}: " for size in sizes[1:])  # drawn above, with their notes
         for line in G.state["lod_report"].split(" | ") if G.state["lod_report"] else ():
+            if line.startswith(said):
+                continue
             overlay.wrap_label(col, line, icon="CHECKMARK", width=WIDTH, limit=2)
 
 
@@ -1025,6 +1056,7 @@ class CURIOMESH_PT_pro_engine(_Pro, bpy.types.Panel):
         col.prop(gs, "keep_uvs", toggle=True, icon="UV")
         col.prop(gs, "auto_instances", toggle=True, icon="LINKED")
         col.prop(gs, "auto_drop_hidden", toggle=True, icon="HIDE_ON")
+        col.prop(gs, "auto_no_grain", toggle=True, icon="MOD_SMOOTH")
         col.prop(gs, "auto_rough", toggle=True, icon="TEXTURE")
         if gs.auto_profile == "LOW_POLY":
             col.prop(gs, "auto_baked", toggle=True, icon="EXPERIMENTAL")
@@ -1110,7 +1142,7 @@ class CURIOMESH_PT_guided_shapes(_Pro, bpy.types.Panel):
         if not done:
             col.label(text="Needs a finished result", icon="INFO")
             return
-        col.label(text="Put a shape over a part to redo it live:")
+        overlay.wrap_label(col.column(align=True), "Put a shape over a part to redo it live:", width=32, limit=3)
         row = col.row(align=True)
         row.operator("curiomesh.guided_add_shape", text="Box", icon="CUBE").kind = "BOX"
         row.operator("curiomesh.guided_add_shape", text="Sphere", icon="MESH_UVSPHERE").kind = "SPHERE"
@@ -1145,7 +1177,7 @@ def draw_teach(layout, obj) -> None:
     if G.state["fixes_in_memory"]:
         overlay.wrap_label(col, "Blender's config folder can't be written, so these last only until you close Blender. Export them to keep them.", icon="ERROR", width=WIDTH, limit=4)
     if G.state["found"]:
-        col.label(text="You've fixed something like this before:", icon="INFO")
+        overlay.wrap_label(col.column(align=True), "You've fixed something like this before:", icon="INFO", width=32, limit=3)
         col.operator("curiomesh.teach_apply", text=tr(f"Apply ({len(G.state['found'])} places)"), icon="CHECKMARK")
     else:
         col.operator("curiomesh.teach_find", icon="VIEWZOOM")
@@ -1316,7 +1348,7 @@ class CURIOMESH_PT_guided_advanced(_Pro, bpy.types.Panel):
 
 tidytools.CURIOMESH_PT_guided_history.draw_header_preset = lambda self, context: helpmod.help_button(self.layout, "history")  # History has no "?" of its own
 
-MAIN_PANELS = (CURIOMESH_PT_guided, CURIOMESH_PT_guided_adjust, *tidytools.PANELS, CURIOMESH_PT_guided_parts, *segment_goals.PANELS, CURIOMESH_PT_guided_apply, CURIOMESH_PT_better)
+MAIN_PANELS = (CURIOMESH_PT_guided, CURIOMESH_PT_guided_adjust, *tidytools.PANELS, CURIOMESH_PT_guided_parts, *segment_goals.PANELS, CURIOMESH_PT_guided_apply, game_reduce.CURIOMESH_PT_game_reduce, CURIOMESH_PT_better)
 PRO_PANELS = (
     CURIOMESH_PT_pro_engine,
     CURIOMESH_PT_pro_computer,
@@ -1338,11 +1370,12 @@ POPOVERS = (
     CURIOMESH_PT_pop_bake,
     CURIOMESH_PT_pop_lod,
 )
-CLASSES = (CURIOMESH_OT_pick_use, *POPOVERS, *MAIN_PANELS, *PRO_PANELS)
+CLASSES = (CURIOMESH_OT_pick_use, CURIOMESH_OT_pick_asset, *POPOVERS, *MAIN_PANELS, *PRO_PANELS)
 
 
 def register() -> None:
     icons.load()
+    flow.register()
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     autofix_live.register()
@@ -1355,4 +1388,5 @@ def unregister() -> None:
             bpy.utils.unregister_class(cls)
         except RuntimeError:
             pass
+    flow.unregister()
     icons.free()

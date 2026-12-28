@@ -21,6 +21,7 @@ import bpy
 import numpy as np
 from bpy_extras.io_utils import ExportHelper
 
+from . import overlay
 from .triadq import texsets
 from .translations import tr
 
@@ -131,6 +132,70 @@ def _pieces(context, objects, limit: int):
     return out, made
 
 
+def export_objects(context, chosen, filepath: str, engine: Engine) -> tuple[str, str]:
+    """Write `chosen` (mesh objects) and their textures for `engine` next to `filepath` (its folder and name, not its
+    extension). Returns (the file written, a line saying what was written). Your objects, materials and selection are
+    as they were afterwards. This is what the Export for Game Engine dialog and Make Game-Ready Asset both run."""
+    active = context.view_layer.objects.active
+    stem = os.path.splitext(filepath)[0]
+    folder, base = os.path.dirname(stem), os.path.basename(stem)
+    objects, made = _pieces(context, chosen, engine.tris) if engine.tris else (chosen, [])
+    swapped, loaded, written = [], [], []
+    try:
+        # Write each map once, as the engine wants it, and point the materials at the written files while exporting.
+        files = {}
+        for material, node in list(_nodes(objects)):
+            image = node.image
+            if image.name not in files:
+                name = f"{base}_{bpy.path.clean_name(image.name)}.png"
+                path = os.path.join(folder, name)
+                write_png(image, path, flip=engine.directx and is_normal_map(material, image), largest=engine.texture)
+                new = bpy.data.images.load(path)
+                new.colorspace_settings.name = image.colorspace_settings.name
+                files[image.name] = new
+                loaded.append(new)
+                written.append(name)
+            swapped.append((node, image))
+            node.image = files[image.name]
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in objects:
+            o.select_set(True)
+        context.view_layer.objects.active = objects[0]
+        path = stem + "." + engine.form.lower()
+        if engine.form == "GLB":
+            bpy.ops.export_scene.gltf(filepath=path, use_selection=True, export_format="GLB", export_tangents=True, export_apply=True)
+            for name in written:  # inside the .glb already
+                os.remove(os.path.join(folder, name))
+            written = []
+        elif engine.form == "OBJ":
+            bpy.ops.wm.obj_export(filepath=path, export_selected_objects=True, apply_modifiers=True, export_triangulated_mesh=True, path_mode="STRIP")
+        else:
+            turn = {"axis_forward": "-Z", "axis_up": "Y", "bake_space_transform": True} if engine.unity_axes else {}
+            bpy.ops.export_scene.fbx(
+                filepath=path, use_selection=True, use_mesh_modifiers=True, mesh_smooth_type="FACE", use_tspace=True,
+                apply_scale_options=engine.scale, path_mode="STRIP", **turn,
+            )
+    finally:
+        for node, image in swapped:
+            node.image = image
+        for image in loaded:
+            bpy.data.images.remove(image)
+        for o in made:
+            data = o.data
+            bpy.data.objects.remove(o)
+            bpy.data.meshes.remove(data)
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in chosen:
+            o.select_set(True)
+        context.view_layer.objects.active = active
+    pieces = f" as {len(objects)} pieces under {engine.tris:,} triangles" if made else ""
+    maps = f" and {len(written)} textures" if written else ""
+    flipped = " (normal map flipped for DirectX)" if engine.directx and written else ""
+    return path, tr(f"Wrote {os.path.basename(path)}{pieces}{maps}{flipped}")
+
+
 class CURIOMESH_OT_export_game(bpy.types.Operator, ExportHelper):
     bl_idname = "curiomesh.export_game"
     bl_label = "Export for Game Engine"
@@ -147,7 +212,7 @@ class CURIOMESH_OT_export_game(bpy.types.Operator, ExportHelper):
 
     @classmethod
     def poll(cls, context):
-        return any(o.type == "MESH" for o in context.selected_objects)
+        return overlay.need(cls, (any(o.type == "MESH" for o in context.selected_objects), "Select the meshes to export first"))
 
     def draw(self, context):
         layout = self.layout
@@ -171,66 +236,9 @@ class CURIOMESH_OT_export_game(bpy.types.Operator, ExportHelper):
     def execute(self, context):
         if context.object is not None and context.object.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
-        engine = self._setup()
         chosen = [o for o in context.selected_objects if o.type == "MESH"]
-        active = context.view_layer.objects.active
-        stem = os.path.splitext(self.filepath)[0]
-        folder, base = os.path.dirname(stem), os.path.basename(stem)
-        objects, made = _pieces(context, chosen, engine.tris) if engine.tris else (chosen, [])
-        swapped, loaded, written = [], [], []
-        try:
-            # Write each map once, as the engine wants it, and point the materials at the written files while exporting.
-            files = {}
-            for material, node in list(_nodes(objects)):
-                image = node.image
-                if image.name not in files:
-                    name = f"{base}_{bpy.path.clean_name(image.name)}.png"
-                    path = os.path.join(folder, name)
-                    write_png(image, path, flip=engine.directx and is_normal_map(material, image), largest=engine.texture)
-                    new = bpy.data.images.load(path)
-                    new.colorspace_settings.name = image.colorspace_settings.name
-                    files[image.name] = new
-                    loaded.append(new)
-                    written.append(name)
-                swapped.append((node, image))
-                node.image = files[image.name]
-            for o in context.selected_objects:
-                o.select_set(False)
-            for o in objects:
-                o.select_set(True)
-            context.view_layer.objects.active = objects[0]
-            path = stem + "." + engine.form.lower()
-            if engine.form == "GLB":
-                bpy.ops.export_scene.gltf(filepath=path, use_selection=True, export_format="GLB", export_tangents=True, export_apply=True)
-                for name in written:  # inside the .glb already
-                    os.remove(os.path.join(folder, name))
-                written = []
-            elif engine.form == "OBJ":
-                bpy.ops.wm.obj_export(filepath=path, export_selected_objects=True, apply_modifiers=True, export_triangulated_mesh=True, path_mode="STRIP")
-            else:
-                turn = {"axis_forward": "-Z", "axis_up": "Y", "bake_space_transform": True} if engine.unity_axes else {}
-                bpy.ops.export_scene.fbx(
-                    filepath=path, use_selection=True, use_mesh_modifiers=True, mesh_smooth_type="FACE", use_tspace=True,
-                    apply_scale_options=engine.scale, path_mode="STRIP", **turn,
-                )
-        finally:
-            for node, image in swapped:
-                node.image = image
-            for image in loaded:
-                bpy.data.images.remove(image)
-            for o in made:
-                data = o.data
-                bpy.data.objects.remove(o)
-                bpy.data.meshes.remove(data)
-            for o in context.selected_objects:
-                o.select_set(False)
-            for o in chosen:
-                o.select_set(True)
-            context.view_layer.objects.active = active
-        pieces = f" as {len(objects)} pieces under {engine.tris:,} triangles" if made else ""
-        maps = f" and {len(written)} textures" if written else ""
-        flipped = " (normal map flipped for DirectX)" if engine.directx and written else ""
-        self.report({"INFO"}, tr(f"Wrote {os.path.basename(path)}{pieces}{maps}{flipped}"))
+        _path, text = export_objects(context, chosen, self.filepath, self._setup())
+        self.report({"INFO"}, text)
         return {"FINISHED"}
 
 

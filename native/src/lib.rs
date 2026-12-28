@@ -622,38 +622,63 @@ impl QuadReducer {
     }
 }
 
-/// One piece taken all the way down: every size of it is then a quick `level(faces)`.
+/// One piece taken all the way down: every size of it is then a quick `level(faces)`. `close` is the widest gap that may
+/// close, in the points' unit: 0 closes none, infinity leaves it to what each gap costs in shape (see `gaps`).
 #[pyclass(frozen)]
-struct Reducer(qem::Run);
+struct Reducer {
+    run: qem::gaps::Reduction,
+    closing: bool,
+}
 
 #[pymethods]
 impl Reducer {
     #[new]
-    fn new(py: Python<'_>, points: PyReadonlyArray1<'_, f64>, tris: PyReadonlyArray1<'_, i64>, locked: PyReadonlyArray1<'_, bool>, least: u32) -> PyResult<Self> {
+    #[pyo3(signature = (points, tris, locked, least, close = 0.0))]
+    fn new(py: Python<'_>, points: PyReadonlyArray1<'_, f64>, tris: PyReadonlyArray1<'_, i64>, locked: PyReadonlyArray1<'_, bool>, least: u32, close: f64) -> PyResult<Self> {
         let (points, tris, locked) = (slice(&points, "points")?, slice(&tris, "tris")?, slice(&locked, "locked")?);
         if tris.len() % 3 != 0 || points.len() % 3 != 0 || !vertex_ids_ok(tris, points.len()) {
             return Err(PyValueError::new_err("reducer arrays are inconsistent"));
         }
-        Ok(Reducer(py.detach(|| {
+        if !(close >= 0.0) {
+            return Err(PyValueError::new_err("the widest gap to close must be 0 or more"));
+        }
+        if close > 0.0 && points.iter().any(|x| !(x.abs() < 1e100)) {
+            return Err(PyValueError::new_err("a point is at an impossible position (not a number, or endlessly far away)"));
+        }
+        let run = py.detach(|| {
             let tris: Vec<u32> = tris.iter().map(|&v| v as u32).collect();
-            qem::run(points, &tris, locked, least)
-        })))
+            qem::gaps::run(points, &tris, locked, least, close)
+        });
+        Ok(Reducer { run, closing: close > 0.0 })
     }
 
-    /// (points, triangles) of the piece at `wanted` triangles, or as near as the run could get.
+    /// (points, triangles) of the piece at `wanted` triangles, or as near as the run could get. This is the one for quad
+    /// pairing: where gaps may close, the mesh comes cut into clean surfaces (see `cutfix`), points repeated at the cuts.
     fn level<'py>(&self, py: Python<'py>, wanted: u32) -> (F64Array<'py>, I64Array<'py>) {
-        let (points, tris, _) = py.detach(|| self.0.level(wanted));
+        let (points, tris) = py.detach(|| {
+            let level = self.run.level(wanted);
+            if self.closing { qem::cutfix::sheets(&level.points, &level.tris) } else { (level.points, level.tris) }
+        });
         (points.into_pyarray(py), tris.into_pyarray(py))
     }
 
-    /// `level`, and the input triangle each output triangle is.
+    /// The mesh as it is, uncut, and the input triangle each output triangle is.
     fn level_owned<'py>(&self, py: Python<'py>, wanted: u32) -> (F64Array<'py>, I64Array<'py>, I64Array<'py>) {
-        let (points, tris, owner) = py.detach(|| self.0.level(wanted));
-        (points.into_pyarray(py), tris.into_pyarray(py), owner.into_pyarray(py))
+        let level = py.detach(|| self.run.level(wanted));
+        (level.points.into_pyarray(py), level.tris.into_pyarray(py), level.owner.into_pyarray(py))
+    }
+
+    /// `level_owned`, the middle of each gap closed on the way there, and how wide each was.
+    #[allow(clippy::type_complexity)]
+    fn level_closed<'py>(&self, py: Python<'py>, wanted: u32) -> (F64Array<'py>, I64Array<'py>, I64Array<'py>, F64Array<'py>, F64Array<'py>) {
+        let level = py.detach(|| self.run.level(wanted));
+        let at: Vec<f64> = level.gaps.iter().flat_map(|g| g.0).collect();
+        let width: Vec<f64> = level.gaps.iter().map(|g| g.1).collect();
+        (level.points.into_pyarray(py), level.tris.into_pyarray(py), level.owner.into_pyarray(py), at.into_pyarray(py), width.into_pyarray(py))
     }
 
     fn smallest(&self) -> u32 {
-        self.0.smallest()
+        self.run.smallest()
     }
 }
 
@@ -1405,8 +1430,40 @@ fn uvqem_probe() -> usize {
     uvqem::probe()
 }
 
+/// `Reducer` that keeps the given edges as edges (UV seams, hard edges, material borders): `qem::run_seams`, for
+/// `gamelod`. A kept vertex on such an edge stays exactly where it was, so its UVs and normals are the source's.
+#[pyclass(frozen)]
+struct SeamReducer(qem::Run);
+
+#[pymethods]
+impl SeamReducer {
+    #[new]
+    fn new(py: Python<'_>, points: PyReadonlyArray1<'_, f64>, tris: PyReadonlyArray1<'_, i64>, locked: PyReadonlyArray1<'_, bool>, seam_pairs: PyReadonlyArray1<'_, i64>, least: u32) -> PyResult<Self> {
+        let (points, tris, locked, pairs) = (slice(&points, "points")?, slice(&tris, "tris")?, slice(&locked, "locked")?, slice(&seam_pairs, "seam_pairs")?);
+        if tris.len() % 3 != 0 || points.len() % 3 != 0 || pairs.len() % 2 != 0 || !vertex_ids_ok(tris, points.len()) || !vertex_ids_ok(pairs, points.len()) {
+            return Err(PyValueError::new_err("reducer arrays are inconsistent"));
+        }
+        Ok(SeamReducer(py.detach(|| {
+            let tris: Vec<u32> = tris.iter().map(|&v| v as u32).collect();
+            let pairs: Vec<u32> = pairs.iter().map(|&v| v as u32).collect();
+            qem::run_seams(points, &tris, locked, &pairs, None, uvqem::SEAM_PX, least)
+        })))
+    }
+
+    /// (points, triangles, the input triangle each output triangle is) at `wanted` triangles, or as near as the run could get.
+    fn level_owned<'py>(&self, py: Python<'py>, wanted: u32) -> (F64Array<'py>, I64Array<'py>, I64Array<'py>) {
+        let (points, tris, owner) = py.detach(|| self.0.level(wanted));
+        (points.into_pyarray(py), tris.into_pyarray(py), owner.into_pyarray(py))
+    }
+
+    fn smallest(&self) -> u32 {
+        self.0.smallest()
+    }
+}
+
 fn register_uvqem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(uvqem_probe, m)?)?;
+    m.add_class::<SeamReducer>()?;
     Ok(())
 }
 

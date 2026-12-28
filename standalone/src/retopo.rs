@@ -6,7 +6,9 @@
 
 use crate::io::Mesh;
 use crate::{close, geom, gpu, near, pairing, qem, topo};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 pub const TURNED_DEG: f64 = 20.0; // a pixel whose surface turned more than this counts as changed
@@ -44,6 +46,15 @@ pub struct Outcome {
     pub tidy: Option<String>, // what Tidy Up did, for the line under the result
     pub follow: Option<(f64, f64)>, // with strokes: mean and worst distance from them to the result's edges, shares of the size
     pub stroke_notes: Vec<String>,  // strokes left out, and why
+    pub stopped: bool, // the job was stopped: this is the best it had by then
+}
+
+/// The error of a job stopped before it had any result.
+pub const STOPPED: &str = close::STOPPED;
+
+/// Err once the job this thread runs is stopped (`near::stoppable`).
+pub fn go_on() -> Result<(), String> {
+    if near::halted() { Err(STOPPED.into()) } else { Ok(()) }
 }
 
 // ------------------------------------------------------------------------------------------------------ the camera
@@ -202,6 +213,7 @@ pub(crate) fn candidates(points: &[f64], tris: &[i64], material: &[i64], guide: 
     let (mut fa, mut fb, mut quads, mut scores) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut edges: Vec<_> = uses.into_iter().filter(|(_, u)| u.len() == 2).map(|(_, u)| (u[0], u[1])).collect();
     edges.sort_unstable(); // HashMap order is random: keep the result the same run to run
+    let mut same: HashMap<[i64; 4], Vec<(usize, usize)>> = HashMap::new();
     for ((a, ca), (b, cb)) in edges {
         let x = tris[a * 3 + ca];
         let y = tris[a * 3 + (ca + 1) % 3];
@@ -239,6 +251,12 @@ pub(crate) fn candidates(points: &[f64], tris: &[i64], material: &[i64], guide: 
         let score = dot(normals[a], normals[b]).clamp(-1.0, 1.0) * w_normal + field * w_field + min_scaled_jacobian(&q) * 3.0 + w_material
             - aspect.max(1.0).ln() * w_aspect
             - diagonal * w_diagonal;
+        // The two halves of a tetrahedron are the same quad seen from both sides: only one of them may become one.
+        let twins = same.entry(sorted).or_default();
+        if twins.iter().any(|&(c, d)| ![a, b].contains(&c) && ![a, b].contains(&d)) {
+            continue;
+        }
+        twins.push((a, b));
         fa.push(a as i64);
         fb.push(b as i64);
         quads.extend_from_slice(&quad);
@@ -294,7 +312,7 @@ fn close_guided(points: &[f64], indptr: &[i64], flat: &[i64], material: &[i64], 
         let (fa, fb, quads, scores) = candidates(&fixed.vertices, &tris, &tri_tag, guide);
         let graph = pairing::allowed(tri_tag.len(), &fa, &fb, &scores, None);
         // One order is enough: the augmenting search pairs as many as can be, so other orders leave as many triangles.
-        let paired = pairing::pair(&graph, &quads, 0, &near::Watch::now()).ok_or("pairing was stopped")?;
+        let paired = pairing::pair(&graph, &quads, 0, &near::Watch::now()).ok_or(STOPPED)?;
         for q in paired.quads.chunks_exact(4) {
             out_flat.extend_from_slice(q);
             out_indptr.push(out_flat.len() as i64);
@@ -320,7 +338,7 @@ fn close_guided(points: &[f64], indptr: &[i64], flat: &[i64], material: &[i64], 
 
 pub fn retopo(source: &Mesh, settings: &Settings, mut log: impl FnMut(&str)) -> Result<Outcome, String> {
     let started = Instant::now();
-    let prepared = Prepared::new(source, settings.pixels, settings.gpu, settings.baked, settings.seams, &mut log);
+    let prepared = Prepared::new(source, settings.pixels, settings.gpu, settings.baked, settings.seams, &mut log)?;
     let mut out = prepared.solve(settings, log)?;
     out.seconds = started.elapsed().as_secs_f64();
     Ok(out)
@@ -329,7 +347,7 @@ pub fn retopo(source: &Mesh, settings: &Settings, mut log: impl FnMut(&str)) -> 
 /// What every search on one source shares: its camera pictures and its one reduction order. Made once, it answers
 /// any number of Detail or face-count searches (the Quad Size ladder, `ladder.rs`).
 pub struct Prepared<'a> {
-    source: &'a Mesh,
+    source: Cow<'a, Mesh>, // cleaned where it needed that (`parted`)
     tris: Vec<i64>,
     tri_piece: Vec<i64>,
     tags: Vec<i64>,
@@ -340,30 +358,135 @@ pub struct Prepared<'a> {
     baked: bool,
     source_normals: Vec<[f64; 3]>, // per source face, for what a bake paints
     seams: bool,                   // the reduction kept the source's UV seams
+    thickness: std::cell::OnceCell<HashMap<i64, (f64, usize)>>, // of the source's closed parts
 }
 
+/// A closed part this much thinner than it was, or more, has reduced to a film.
+const FILM: f64 = 0.1;
+
+/// Volume over area of every closed part, and its triangles.
+fn thickness(points: &[f64], tris: &[i64], part: impl Fn(usize) -> i64) -> HashMap<i64, (f64, usize)> {
+    let at = |v: i64| [0, 1, 2].map(|k| points[3 * v as usize + k]);
+    let mut edges: HashMap<(i64, i64), i32> = HashMap::with_capacity(tris.len());
+    let mut parts: HashMap<i64, (V3, f64, f64, usize, bool)> = HashMap::new(); // (a point of it, volume, area, triangles, closed)
+    for (i, t) in tris.chunks_exact(3).enumerate() {
+        let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+        let entry = parts.entry(part(i)).or_insert((a, 0.0, 0.0, 0, true));
+        let n = cross(sub(b, a), sub(c, a));
+        entry.1 += dot(sub(a, entry.0), n);
+        entry.2 += norm(n);
+        entry.3 += 1;
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+        }
+    }
+    for (i, t) in tris.chunks_exact(3).enumerate() {
+        if [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].iter().any(|&(a, b)| edges[&(a.min(b), a.max(b))] != 0) {
+            parts.get_mut(&part(i)).unwrap().4 = false;
+        }
+    }
+    parts.into_iter().filter(|(_, p)| p.4).map(|(id, p)| (id, (p.1.abs() / p.2.max(1e-300), p.3))).collect()
+}
+
+/// One level of the reduction: points, triangles, the source triangle each is, UV seam edges left.
+type Level = (Vec<f64>, Vec<i64>, Vec<i64>, Vec<i64>);
+
 impl<'a> Prepared<'a> {
-    pub fn new(source: &'a Mesh, pixels: usize, gpu: bool, baked: bool, seams: bool, log: &mut dyn FnMut(&str)) -> Prepared<'a> {
-        let (tris, owner) = triangles(source);
+    /// Err only when the job is stopped meanwhile.
+    pub fn new(source: &'a Mesh, pixels: usize, gpu: bool, baked: bool, seams: bool, log: &mut dyn FnMut(&str)) -> Result<Prepared<'a>, String> {
+        go_on()?;
+        let source = parted(source);
+        let size = crate::strokes::size_of(&source.points);
+        let flat = (0..source.faces()).all(|f| crate::lighter::area(&source, f) <= 1e-14 * size * size);
+        if flat {
+            return Err("none of its faces has any area, so there is no surface to work on".into());
+        }
+        let (tris, owner) = triangles(&source);
         let tri_material: Vec<i64> = owner.iter().map(|&f| source.material[f as usize]).collect();
         let tri_piece = pieces(&tris, source.points.len() / 3);
         // Faces carry (material, part) packed in one tag through pairing and closing; parts never touch, so pairing,
         // which won't join faces with different tags, is unchanged.
         let tags: Vec<i64> = tri_material.iter().zip(&tri_piece).map(|(&m, &p)| pack(m, p)).collect();
+        go_on()?;
         let view = view_of(&source.points, pixels, gpu);
         let reference = pictures(&source.points, &tris, &view);
+        go_on()?;
         log(&format!("Reducing {} triangles", tris.len() / 3));
         let tris_u32: Vec<u32> = tris.iter().map(|&v| v as u32).collect();
         // Seam Fit Exact: the reducer keeps every UV seam as a chain of edges (`uvqem`); with none it runs as ever.
-        let seam_pairs = if seams { uv_seam_edges(source) } else { Vec::new() };
+        let seam_pairs = if seams { uv_seam_edges(&source) } else { Vec::new() };
         if seams {
             log(&format!("  Keeping {} UV seam edges as borders", seam_pairs.len() / 2));
         }
         let seams = !seam_pairs.is_empty();
         let run = qem::run_seams(&source.points, &tris_u32, &[], &seam_pairs, None, crate::uvqem::SEAM_PX, 4);
-        let source_tree = near::FaceTree::new(&source.points, &source.indptr, &source.flat);
-        let source_normals = face_normals_of(source);
-        Prepared { source, tris, tri_piece, tags, view, reference, run, source_tree, baked, source_normals, seams }
+        go_on()?; // a reduction cut short is of no use
+        let stop = near::stop_flag();
+        let source_tree = near::FaceTree::until(&source.points, &source.indptr, &source.flat, &|| stop.load(Ordering::Relaxed)).ok_or(STOPPED)?;
+        let source_normals = face_normals_of(&source);
+        Ok(Prepared { source, tris, tri_piece, tags, view, reference, run, source_tree, baked, source_normals, seams, thickness: Default::default() })
+    }
+
+    /// A small closed part, such as a bolt head, can reduce to a film: every triangle has another one on its back, and no
+    /// thickness (or next to none) is left between them. Such a part is taken from the coarsest level that still gives it some instead.
+    /// `kept` holds the ones found, for the search's next looks.
+    fn thicken(&self, level: &mut Level, wanted: usize, kept: &mut HashMap<i64, Option<Level>>) {
+        let total = self.tris.len() / 3;
+        let mut films = self.films(level);
+        let mut finer = wanted;
+        while films.iter().any(|p| !kept.contains_key(p)) && !near::halted() {
+            finer = finer.saturating_mul(2).min(total);
+            let from = self.run.level_seams(finer as u32);
+            let still = self.films(&from);
+            for &p in films.iter().filter(|p| !still.contains(p)) {
+                kept.entry(p).or_insert_with(|| Some(self.part(&from, |q| q == p)));
+            }
+            if finer == total {
+                films.iter().for_each(|&p| { kept.entry(p).or_insert(None); }); // it has no thickness in the source either
+            }
+        }
+        films.retain(|p| kept.get(p).is_some_and(|k| k.is_some()));
+        if films.is_empty() {
+            return;
+        }
+        *level = self.part(level, |p| !films.contains(&p));
+        let mut parts: Vec<i64> = films.into_iter().collect();
+        parts.sort_unstable();
+        for (points, tris, from, seams) in parts.iter().filter_map(|p| kept[p].as_ref()) {
+            let base = level.0.len() as i64 / 3;
+            level.0.extend(points);
+            level.1.extend(tris.iter().map(|v| v + base));
+            level.2.extend(from);
+            level.3.extend(seams.iter().map(|v| v + base));
+        }
+    }
+
+    /// The closed parts of a level that have next to nothing left of the thickness they have in the source, or that are
+    /// down to a tetrahedron, which makes no quads: its two halves would be the same quad from both sides.
+    fn films(&self, (points, tris, from, _): &Level) -> HashSet<i64> {
+        let now = thickness(points, tris, |t| self.tri_piece[from[t] as usize]);
+        let was = self.thickness.get_or_init(|| thickness(&self.source.points, &self.tris, |t| self.tri_piece[t]));
+        now.into_iter().filter(|(p, (thick, n))| was.get(p).is_some_and(|(w, m)| *thick <= FILM * w || (*n <= 4 && n < m))).map(|(p, _)| p).collect()
+    }
+
+    /// The parts of a level that `wanted` says, with the points they use.
+    fn part(&self, (points, tris, from, seams): &Level, wanted: impl Fn(i64) -> bool) -> Level {
+        let mut number = vec![-1i64; points.len() / 3];
+        let mut out: Level = Default::default();
+        for (t, &f) in tris.chunks_exact(3).zip(from) {
+            if wanted(self.tri_piece[f as usize]) {
+                for &v in t {
+                    if number[v as usize] < 0 {
+                        number[v as usize] = out.0.len() as i64 / 3;
+                        out.0.extend_from_slice(&points[3 * v as usize..3 * v as usize + 3]);
+                    }
+                    out.1.push(number[v as usize]);
+                }
+                out.2.push(f);
+            }
+        }
+        out.3 = seams.chunks_exact(2).map(|e| [number[e[0] as usize], number[e[1] as usize]]).filter(|e| e.iter().all(|&v| v >= 0)).flatten().collect();
+        out
     }
 
     /// The view change of `mesh` against the source, in percent: as it is, or as it will look once baked.
@@ -376,10 +499,11 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    /// One search. `settings.pixels` and `settings.gpu` were fixed by `new`; the rest is used.
+    /// One search. `settings.pixels` and `settings.gpu` were fixed by `new`; the rest is used. Stopped, it hands back the
+    /// best result it has: the fewest faces within the limit, else the look nearest to it. Err when there is none yet.
     pub fn solve(&self, settings: &Settings, mut log: impl FnMut(&str)) -> Result<Outcome, String> {
         let started = Instant::now();
-        let (source, tris, tri_piece, tags, run) = (self.source, &self.tris, &self.tri_piece, &self.tags, &self.run);
+        let (source, tris, tri_piece, tags, run) = (&*self.source, &self.tris, &self.tri_piece, &self.tags, &self.run);
         let total = tris.len() / 3;
         let smallest = (run.smallest() as usize).max(12);
         let mut looks = 0;
@@ -387,8 +511,13 @@ impl<'a> Prepared<'a> {
         let size = crate::strokes::size_of(&source.points);
         let (lines, mut stroke_notes) = crate::strokes::lay(&settings.strokes, &self.source_tree, size);
         let mut missed = 0;
+        let mut thick = HashMap::new();
         let mut make = |wanted: usize| -> Result<(Mesh, f64), String> {
-            let (points, level_tris, from, seam_left) = run.level_seams(wanted as u32);
+            go_on()?;
+            let mut level = run.level_seams(wanted as u32);
+            go_on()?;
+            self.thicken(&mut level, wanted, &mut thick);
+            let (points, level_tris, from, seam_left) = level;
             let material: Vec<i64> = from.iter().map(|&t| tags[t as usize]).collect();
             // no quad is paired across a UV seam that is left
             let seam_guide: HashSet<(i64, i64)> = seam_left.chunks_exact(2).map(|e| (e[0].min(e[1]), e[0].max(e[1]))).collect();
@@ -408,7 +537,10 @@ impl<'a> Prepared<'a> {
             let mut wanted = ((goal as f64 / PAIRED_SHARE) as usize).clamp(smallest, total);
             let mut best: Option<(f64, Mesh, f64)> = None;
             for _ in 0..ROUNDS {
-                let (out, change) = make(wanted)?;
+                let (out, change) = match make(wanted) {
+                    Err(_) if near::halted() && best.is_some() => break,
+                    made => made?,
+                };
                 let miss = (out.faces() as f64 - goal as f64).abs() / goal.max(1) as f64;
                 log(&format!("  {} triangles kept -> {} faces, {:.2}% of the view changed", wanted, out.faces(), change));
                 let share = out.faces() as f64 / wanted.max(1) as f64;
@@ -426,12 +558,16 @@ impl<'a> Prepared<'a> {
             // The fewest triangles kept whose closed quads change no more than `detail` of the view, halving in log space.
             let (mut low, mut high) = (smallest as f64, total as f64);
             let mut best: Option<(Mesh, f64)> = None;
+            let mut nearest: Option<(Mesh, f64)> = None; // over the limit, but the least of those: all a stop may have
             for _ in 0..MOST_LOOKS {
                 if high / low < FINEST_STEP {
                     break;
                 }
                 let middle = (low * high).sqrt() as usize;
-                let (out, change) = make(middle)?;
+                let (out, change) = match make(middle) {
+                    Err(_) if near::halted() => break,
+                    made => made?,
+                };
                 log(&format!("  {} triangles kept -> {} faces, {:.2}% of the view changed", middle, out.faces(), change));
                 if change <= settings.detail {
                     high = middle as f64;
@@ -442,11 +578,15 @@ impl<'a> Prepared<'a> {
                     }
                 } else {
                     low = middle as f64;
+                    if nearest.as_ref().is_none_or(|n| change < n.1) {
+                        nearest = Some((out, change));
+                    }
                 }
             }
-            match best {
-                Some(found) => found,
-                None => make(high as usize)?,
+            match (best, nearest) {
+                (Some(found), _) => found,
+                (None, Some(found)) if near::halted() => found,
+                _ => make(high as usize)?,
             }
         };
         let (mut mesh, mut change) = (mesh, change);
@@ -477,7 +617,7 @@ impl<'a> Prepared<'a> {
             log("  Rows, evening out and Tidy Up left out: they would move the UV seams kept");
         } else if settings.rows && !lines.is_empty() {
             log("  Rows of quads left out: they would not keep the drawn loops");
-        } else if settings.rows {
+        } else if settings.rows && !near::halted() {
             let mut look = |m: &Mesh| {
                 looks += 1;
                 self.look(m)
@@ -490,12 +630,15 @@ impl<'a> Prepared<'a> {
         // Even the quads out.
         let steps: [(&str, &dyn Fn(&mut Mesh) -> usize); 2] = [("Spinning edges at poles", &|m| crate::layout::spin_edges(m)), ("Relaxing the quads on the source", &|m| crate::layout::relax(m, &self.source_tree))];
         for (name, step) in steps {
-            if self.seams {
+            if self.seams || near::halted() {
                 break;
             }
             let mut tried = mesh.clone();
             if step(&mut tried) == 0 {
                 continue;
+            }
+            if near::halted() {
+                break; // the step may be half done
             }
             let after = self.look(&tried);
             looks += 1;
@@ -507,10 +650,13 @@ impl<'a> Prepared<'a> {
         }
         // Tidy Up: patches round poles redrawn as plain grids, then edges spun again (the add-on's Organize, `clean_poles`).
         let mut tidied = None;
-        if settings.tidy > 0.0 && !self.seams {
+        if settings.tidy > 0.0 && !self.seams && !near::halted() {
             let rounds = if settings.tidy >= 1.0 { 2 } else { 1 };
             let mut tried = mesh.clone();
-            if crate::tidy::redraw_poles(&mut tried, &self.source_tree, rounds) == 0 {
+            let redrawn = crate::tidy::redraw_poles(&mut tried, &self.source_tree, rounds);
+            if near::halted() {
+                tidied = Some("Tidy Up: left out, the job was stopped".to_string());
+            } else if redrawn == 0 {
                 tidied = Some("Tidy Up: no patch round a pole could be redrawn tidier".to_string());
             } else {
                 if rounds > 1 {
@@ -537,8 +683,63 @@ impl<'a> Prepared<'a> {
         if let Some(f) = followed {
             log(&format!("  {}", crate::strokes::follow_text(f)));
         }
-        Ok(Outcome { mesh: crate::io::compact(&mesh), loss: change, looks, seconds: started.elapsed().as_secs_f64(), tidy: tidied, follow: followed, stroke_notes })
+        Ok(Outcome { mesh: crate::io::compact(&mesh), loss: change, looks, seconds: started.elapsed().as_secs_f64(), tidy: tidied, follow: followed, stroke_notes, stopped: near::halted() })
     }
+}
+
+/// The source with every face there once and no edge on three or more faces: what the pairing after the reduction needs.
+/// Solids that share an edge or a point come apart whole there (`cutfix::sheets`), so each is reduced and closed by
+/// itself instead of being cut open at the shared edge. A source without such edges comes back as it is.
+fn parted(source: &Mesh) -> Cow<'_, Mesh> {
+    let (tris, _) = triangles(source);
+    let mut uses: HashMap<(i64, i64), u32> = HashMap::with_capacity(tris.len());
+    for t in tris.chunks_exact(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    if uses.values().all(|&n| n < 3) {
+        return Cow::Borrowed(source);
+    }
+    let mesh = crate::export::triangulate(source);
+    let mut seen = HashSet::new();
+    let kept: Vec<usize> = (0..mesh.faces()).filter(|&f| {
+        let mut key = [0, 1, 2].map(|k| mesh.flat[3 * f + k]);
+        key.sort_unstable();
+        seen.insert(key)
+    }).collect();
+    let corners: Vec<i64> = kept.iter().flat_map(|&f| [0, 1, 2].map(|k| mesh.flat[3 * f + k])).collect();
+    let (points, flat) = qem::cutfix::sheets(&mesh.points, &corners);
+    // Which triangle each one is, or is a part of: they come in order, and a part has only its corners and edge middles.
+    let at = |points: &[f64], v: i64| [0, 1, 2].map(|k| points[3 * v as usize + k]);
+    let mut from = 0;
+    let mut owner = Vec::with_capacity(flat.len() / 3);
+    let mut uv = Vec::new();
+    for t in flat.chunks_exact(3) {
+        let place = loop {
+            let c = [0, 1, 2].map(|k| at(&points, corners[3 * from + k]));
+            let spots = [c[0], c[1], c[2], mix(c[0], c[1]), mix(c[1], c[2]), mix(c[2], c[0])];
+            let found = [0, 1, 2].map(|k| spots.iter().position(|&s| s == at(&points, t[k])));
+            match found {
+                [Some(a), Some(b), Some(c)] => break [a, b, c],
+                _ => from += 1,
+            }
+        };
+        owner.push(kept[from]);
+        if !mesh.uv.is_empty() {
+            let c = [0, 1, 2].map(|k| mesh.uv[3 * kept[from] + k]);
+            let half = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            uv.extend(place.map(|p| if p < 3 { c[p] } else { half(c[p - 3], c[(p - 2) % 3]) }));
+        }
+        if flat.len() == corners.len() {
+            from += 1; // nothing was split: one for one
+        }
+    }
+    Cow::Owned(Mesh { points, indptr: (0..=owner.len() as i64).map(|f| 3 * f).collect(), material: owner.iter().map(|&f| mesh.material[f]).collect(), flat, uv, normals: vec![], ..mesh })
+}
+
+fn mix(a: V3, b: V3) -> V3 {
+    [0, 1, 2].map(|k| (a[k] + b[k]) * 0.5)
 }
 
 /// The source's UV seams as vertex pairs (2 ids per edge): the edges two faces share whose UVs differ across them.
@@ -629,6 +830,7 @@ fn rows_where_they_hold(mesh: &mut Mesh, change: &mut f64, limit: f64, source: &
     }
     let mut order: Vec<usize> = (0..parts).filter(|&p| source_tris[p].len() >= ROWS_SMALLEST && faces_of[p].len() >= ROWS_FEWEST).collect();
     order.sort_by_key(|&p| std::cmp::Reverse(source_tris[p].len()));
+    let stop = near::stop_flag(); // for the threads below
     // Every part's rows are built side by side (the add-on does them one at a time on a clock, to keep Blender
     // responsive). Parts never share faces, so each is judged against the part as it is now.
     let made: Vec<Option<(usize, Mesh, usize, usize)>> = order.par_iter().map(|&p| {
@@ -652,10 +854,10 @@ fn rows_where_they_hold(mesh: &mut Mesh, change: &mut f64, limit: f64, source: &
         // the try nearer the part's count is kept, and rows far off it are refused, so the face count stays honest.
         let miss = |made: &Option<(Vec<f64>, Vec<i64>, Vec<i64>)>| made.as_ref().map_or(f64::INFINITY, |m| ((m.1.len() - 1) as f64 / mine.len() as f64 - 1.0).abs());
         let cell = (area / mine.len() as f64).sqrt();
-        let mut made = crate::rows::field_quads(&points, &part_tris, cell, p as u64);
+        let mut made = crate::rows::field_quads(&points, &part_tris, cell, p as u64, &stop);
         if (CLOSE_ENOUGH..f64::INFINITY).contains(&miss(&made)) {
             let faces = (made.as_ref().unwrap().1.len() - 1) as f64;
-            let again = crate::rows::field_quads(&points, &part_tris, cell * (faces / mine.len() as f64).sqrt(), p as u64);
+            let again = crate::rows::field_quads(&points, &part_tris, cell * (faces / mine.len() as f64).sqrt(), p as u64, &stop);
             if miss(&again) < miss(&made) {
                 made = again;
             }
@@ -674,6 +876,9 @@ fn rows_where_they_hold(mesh: &mut Mesh, change: &mut f64, limit: f64, source: &
     // Then each one is looked at in the whole view, biggest part first, and kept while the view holds.
     let mut swapped = 0;
     for (p, quads, bad_now, bad_rows) in made.into_iter().flatten() {
+        if near::halted() {
+            break;
+        }
         if bad_rows > bad_now {
             log(&format!("  Rows on part {p}: {bad_rows} bad faces where it has {bad_now}, not kept"));
             continue;
@@ -887,6 +1092,61 @@ mod tests {
             }
         }
         mesh
+    }
+
+    /// Bad faces when points at one place are one point, as when a saved file is read back.
+    fn bad(mesh: &Mesh) -> usize {
+        crate::issues::check(&crate::io::weld(mesh)).bad
+    }
+
+    #[test]
+    fn solids_that_share_an_edge_come_apart_and_stay_whole() {
+        let mut source = cube();
+        let one = source.clone();
+        let base = source.points.len() as i64 / 3;
+        source.points.extend(one.points.chunks_exact(3).flat_map(|p| [p[0] + 2.0, p[1] + 2.0, p[2]]));
+        source.flat.extend(one.flat.iter().map(|v| v + base));
+        source.indptr = (0..=source.flat.len() as i64 / 3).map(|f| 3 * f).collect();
+        source.material.extend(&one.material);
+        let source = crate::io::weld(&source);
+        let clean = parted(&source);
+        assert_eq!((clean.faces(), clean.points.len()), (source.faces(), 2 * one.points.len()));
+        assert_eq!(crate::issues::check(&clean).bad, 0);
+        assert!(matches!(parted(&one), Cow::Borrowed(_)));
+        // the same face twice goes, and what each triangle was stays known
+        let mut twice = source.clone();
+        twice.flat.extend_from_within(..3);
+        twice.material.push(0);
+        twice.indptr.push(twice.flat.len() as i64);
+        twice.uv = twice.flat.iter().map(|&v| [twice.points[3 * v as usize], twice.points[3 * v as usize + 1]]).collect();
+        let clean = parted(&twice);
+        assert_eq!(clean.faces(), source.faces());
+        assert!(clean.flat.iter().zip(&clean.uv).all(|(&v, uv)| clean.points[3 * v as usize..][..2] == uv[..]));
+    }
+
+    #[test]
+    fn a_tetrahedron_never_becomes_one_quad_from_both_sides() {
+        let points = [0.0, 0.0, 0.0, 1.0, 0.0, 0.1, 1.0, 1.0, 0.0, 0.0, 1.0, 0.1];
+        let out = pair_and_close(&points, &[0, 2, 1, 0, 3, 2, 0, 1, 3, 1, 2, 3], &[0; 4], &[]).unwrap();
+        assert!(out.faces() > 2 && (0..out.faces()).all(|f| out.face(f).len() == 4));
+        assert_eq!(crate::issues::check(&crate::io::weld(&out)).duplicate_faces, 0);
+    }
+
+    #[test]
+    fn small_parts_keep_some_thickness() {
+        // a big ball with a small flat stud beside it: reduced hard, the stud must not become a film
+        let mut source = ball(24, 32);
+        let stud = ball(4, 8);
+        let base = source.points.len() as i64 / 3;
+        source.points.extend(stud.points.chunks_exact(3).flat_map(|p| [0.03 * p[0] + 1.2, 0.03 * p[1], 0.01 * p[2]]));
+        source.flat.extend(stud.flat.iter().map(|v| v + base));
+        source.indptr = (0..=source.flat.len() as i64 / 3).map(|f| 3 * f).collect();
+        source.material.extend(&stud.material);
+        let settings = Settings { detail: 12.0, reduce_to: Some(40), pixels: 64, gpu: false, rows: false, baked: false, tidy: 0.0, strokes: vec![], seams: false };
+        let out = retopo(&source, &settings, |_| {}).unwrap();
+        assert_eq!(bad(&out.mesh), 0);
+        let part = |m: &Mesh| { let (t, _) = triangles(m); let p = pieces(&t, m.points.len() / 3); thickness(&m.points, &t, |f| p[f]).values().map(|x| x.0).fold(f64::INFINITY, f64::min) };
+        assert!(part(&out.mesh) > FILM * part(&source), "{} {}", part(&out.mesh), part(&source));
     }
 
     #[test]

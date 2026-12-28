@@ -30,7 +30,7 @@ from .translations import tr
 LOW_GB = 1.5  # free memory under this: the oldest half of the steps is let go, and the panel says so
 ORG_KEYS = ("base", "origin", "report", "levels", "shown", "seg_piece", "passes", "note")
 LAD_KEYS = ("key", "base", "rungs", "plan", "job", "doing", "shown", "failed", "want", "settings")
-SEG_KEYS = ("base", "piece", "parts", "sel", "ref", "whole", "src", "tree", "tree_job", "res_src", "history")
+SEG_KEYS = ("base", "piece", "parts", "sel", "ref", "whole", "src", "tree", "tree_job", "res_src", "history", "found", "settings", "lost")
 SLIDERS = ("quad_size", "quad_order", "organize")
 BAKE_KEY = "curio_uv_step"  # triadq.uvbake.HISTORY_KEY: its image states follow this scene counter
 
@@ -67,11 +67,14 @@ def snapshot(context=None) -> dict:
     guided = _g()
     base = guided.state["auto_base"]
     gs = getattr((context or bpy.context).scene, "curiomesh_guided", None)
+    st = getattr(guided.state_source(), "curiomesh_seg", None)
+    finder = None if st is None else {k: getattr(st, k) for k in ("detail", "largest", "smallest", "least", "creases", "smooth", "size_paint")}
     return {
         "base": base,
         "out": None if base is None else base.get("out"),
         "id": None if base is None else base.get("id"),  # the parts table is keyed by it: an undone part redo keeps its table
         "report": None if base is None else base.get("report"),
+        "finder": finder,
         "res": guided.state["res"],
         "org": {k: list(organize.org[k]) if k == "passes" else organize.org[k] for k in ORG_KEYS},
         "lad": {k: ladder.lad.get(k) for k in LAD_KEYS},
@@ -80,6 +83,7 @@ def snapshot(context=None) -> dict:
         "curve_sig": guided.state.get("curve_sig"),  # the search's inputs for this result: an undone Tweak does not restart it
         "strip_sel": faceloops.fl["sel"],  # (result, element): only shown while that result is on screen
         "bake_step": int((context or bpy.context).scene.get(BAKE_KEY, 0)),  # which pixels baked images had (triadq.uvbake)
+        "recipe_marks": getattr(settings((context or bpy.context).scene), "recipe_marks", None),  # what Auto Fix places again
     }
 
 
@@ -115,17 +119,30 @@ def restore(context, snap: dict, sliders: bool = False) -> bool:
     if "curve_sig" in snap:
         guided.state["curve_sig"] = snap["curve_sig"]
     faceloops.fl.update(sel=snap.get("strip_sel"), live=None, hover=None)
-    segments.seg.update(batch_key=None, bad_key=None, tris=None, hover=None, lines_key=None, outline_key=None, high_key=None)
+    segments.seg.update(batch_key=None, bad_key=None, tris=None, hover=None, drag=None, lines_key=None, outline_key=None, high_key=None)
+    if base is not None and base.get("job") is not None and segments.seg["src"] is not None:
+        base["job"]._face_piece = segments.seg["src"]  # what the mouse finds on your mesh
     if new_parts:
         segments.refresh_list()
     gs = getattr(context.scene, "curiomesh_guided", None)
     if sliders and gs is not None and snap["sliders"]:
         for k, v in snap["sliders"].items():
             gs[k] = v  # no update: the snapshot already holds what they show
+    ts = settings(context.scene)
+    if sliders and ts is not None and isinstance(snap.get("recipe_marks"), str):  # a jump back before a recipe's Apply forgets its marks
+        ts.recipe_marks = snap["recipe_marks"]
     changed = snap["res"] is not shown
     source = guided.state_source()
     if changed and snap["res"] is not None and source is not None:
         guided._build_preview(context, source, snap["res"], uvs=False, mesh=ladder._make_mesh(guided.PREVIEW_NAME + "_Mesh", snap["res"], source))
+    if changed and snap["res"] is not None and snap["res"].get("issues_stale"):  # left before its bad spots were counted
+        from . import tidylive
+
+        tidylive.refresh_issues(snap["res"])
+    if sliders and source is not None and snap.get("finder") and segments.seg["src"] is not None:  # a jump: Blender has not put these back
+        for k, v in snap["finder"].items():
+            source.curiomesh_seg[k] = v  # no update: these parts were found with it
+        segments.segment_goals.save()
     guided.state["draw_key"] = None
     overlay.tag_redraw()
     return changed
@@ -165,6 +182,10 @@ def _push(name: str) -> bool:
 def _mind_memory() -> None:
     if profiles.free_memory_gb() < LOW_GB and len(steps.entries) > 1:
         steps.let_go_oldest(steps.size() // 2)
+        from . import segments
+
+        edits = segments.seg.get("history") or []
+        del edits[:len(edits) // 2]  # Undo Edit holds the same arrays
 
 
 def before(context) -> None:
@@ -286,12 +307,20 @@ def keep_uvs(context, obj) -> None:
     entry.size += H.size_of(uvs, steps._seen)
 
 
-def _uvs_at(index: int) -> dict:
-    """The UVs each tracked mesh had at entry `index`: the newest kept at or before it, else the oldest kept after it
-    (what the mesh had before a UV tool first changed it)."""
+def keep_shown(context, shown: dict[str, bool]) -> None:
+    """A tool made new objects and hid the ones they came from: the step on screen keeps which of them show, so a
+    History jump shows and hides them again (nothing is deleted). Call it before the change, and again after `record`."""
+    entry = steps.at(current(context.scene))
+    if entry is not None and isinstance(entry.state, dict):
+        entry.state = dict(entry.state, objects={**(entry.state.get("objects") or {}), **shown})
+
+
+def _kept_at(index: int, what: str = "uvs") -> dict:
+    """What each tracked mesh had (its UVs) or did (`objects`: show) at entry `index`: the newest kept at or before it,
+    else the oldest kept after it (what it was before a tool first changed it)."""
     out: dict = {}
     for i, entry in enumerate(steps.entries):
-        kept = entry.state.get("uvs") if isinstance(entry.state, dict) else None
+        kept = entry.state.get(what) if isinstance(entry.state, dict) else None
         for name, uvs in (kept or {}).items():
             if i <= index or name not in out:
                 out[name] = uvs
@@ -309,13 +338,18 @@ def jump(context, index: int) -> bool:
     if snap is None:
         return False
     restore(context, snap, sliders=True)
-    uvs = _uvs_at(index)
+    uvs, shown = _kept_at(index), _kept_at(index, "objects")
+    for name, on in shown.items():
+        obj = bpy.data.objects.get(name)
+        if obj is not None and obj.name in context.view_layer.objects:
+            obj.hide_set(not on)
     for name, kept in uvs.items():
         mesh = bpy.data.meshes.get(name)
         if mesh is not None:
             _write_uvs(mesh, kept)
     uvbake.bring_back(context.scene, snap.get("bake_step", 0))  # main-only: uv
     record(context, f"Back to: {entry.name}", entry.numbers, push=True)
+    keep_shown(context, shown)
     if uvs:
         new = steps.entries[-1]
         new.state = dict(new.state, uvs=uvs)  # the same arrays: later jumps read this step's UVs from here
@@ -377,7 +411,7 @@ def draw(layout, context) -> None:
     if not steps.entries:
         sub = layout.row()
         sub.active = False
-        sub.label(text="Steps show here as you tidy, adjust and use tools", icon="INFO")
+        overlay.wrap_label(sub.column(align=True), "Steps show here as you tidy, adjust and use tools", icon="INFO", width=32, limit=3)
         return
     step = current(context.scene)
     at = steps.index_of(step)
@@ -409,7 +443,7 @@ class CURIOMESH_OT_history_jump(bpy.types.Operator):
     def poll(cls, context):
         from . import tidylive
 
-        return not tidylive.busy()
+        return overlay.need(cls, (not tidylive.busy(), "Finish or cancel the open tool."))
 
     def execute(self, context):
         return {"FINISHED"} if jump(context, self.index) else {"CANCELLED"}
@@ -432,6 +466,7 @@ class CURIOMESH_PG_tools(bpy.types.PropertyGroup):
     last_name: bpy.props.StringProperty(name="Last Tool Name", description="The name of the last tool you kept", default="")
     last_numbers: bpy.props.StringProperty(name="Last Numbers", description="What the last tool you kept changed", default="")
     last_settings: bpy.props.StringProperty(name="Last Settings", description="The settings the last tool was kept with", default="")
+    recipe_marks: bpy.props.StringProperty(name="Kept Marks", description="The marks and settings each recipe (Face Layout, Rings Round) was last kept with, so Auto Fix places it again on a new result", default="")
 
 
 CLASSES = (CURIOMESH_PG_tools, CURIOMESH_OT_history_jump)

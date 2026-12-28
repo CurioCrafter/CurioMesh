@@ -121,7 +121,9 @@ tries = cmd("parts.tries", part=picked[0])["tries"]
 ok(len(tries) >= 2 and tries[-1]["current"] and tries[-1]["method"] != tries[0]["method"], f"parts.tries lists the new try as the one shown: {[(t['method'], t['faces']) for t in tries]}")
 
 # --- back to try 0, part by part
-for p in picked:
+back = [p for p in picked if segments.seg["parts"][p]["cur"]]  # the shape guard may have kept a part as it was
+ok(back, f"at least one part shows its new try: {back}")
+for p in back:
     before = steps()
     reply = cmd("parts.use_try", part=p, index=0)
     ok(isinstance(reply, dict) and reply["changed"], f"parts.use_try {p} -> 0: {reply}")

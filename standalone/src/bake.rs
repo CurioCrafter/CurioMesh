@@ -21,7 +21,7 @@ use crate::uv::barycentric;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 type V3 = [f64; 3];
 
@@ -194,6 +194,31 @@ fn pad(pixels: &mut [[u8; 3]], filled: &mut [bool], size: usize, rings: usize) {
     }
 }
 
+/// Fill every texel still empty with the average of the nearest coarser square that has any. Lighter levels reach a little
+/// past their islands and an engine's small copies of a map blend across them: neither may pick up the background.
+fn flood(pixels: &mut [[u8; 3]], filled: &[bool], size: usize) {
+    if size < 2 || filled.iter().all(|&f| f) || !filled.contains(&true) {
+        return;
+    }
+    let half = size.div_ceil(2);
+    let (mut small, mut has) = (vec![[0u8; 3]; half * half], vec![false; half * half]);
+    small.par_iter_mut().zip(has.par_iter_mut()).enumerate().for_each(|(i, (out, has))| {
+        let (mut sum, mut n) = ([0u32; 3], 0u32);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (x, y) = (2 * (i % half) + dx, 2 * (i / half) + dy);
+            if x < size && y < size && filled[y * size + x] {
+                (0..3).for_each(|k| sum[k] += pixels[y * size + x][k] as u32);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            (*out, *has) = (sum.map(|s| ((s + n / 2) / n) as u8), true);
+        }
+    });
+    flood(&mut small, &has, half);
+    pixels.par_iter_mut().enumerate().filter(|(i, _)| !filled[*i]).for_each(|(i, p)| *p = small[i / size / 2 * half + i % size / 2]);
+}
+
 fn save(pixels: Vec<[u8; 3]>, size: usize, path: &Path) -> Result<(), String> {
     let raw: Vec<u8> = pixels.into_iter().flatten().collect();
     image::RgbImage::from_raw(size as u32, size as u32, raw).unwrap().save(path).map_err(|e| format!("{}: {e}", path.display()))
@@ -227,8 +252,10 @@ pub fn bake(source: &Mesh, result: &Mesh, size: usize, normal: bool, color: bool
     let low_normals = vertex_normals(result);
 
     // How far the result is from the source: rays reach a bit further than nearly all of the result's corners are.
-    let tree = FaceTree::new(&src.points, &src.indptr, &src.flat);
-    let (_, gaps) = nearest_faces(&tree, &result.points, &AtomicBool::new(false));
+    let stop = crate::near::stop_flag();
+    let tree = FaceTree::until(&src.points, &src.indptr, &src.flat, &|| stop.load(Ordering::Relaxed)).ok_or(crate::retopo::STOPPED)?;
+    let (_, gaps) = nearest_faces(&tree, &result.points, &stop);
+    crate::retopo::go_on()?;
     let mut gap: Vec<f64> = gaps.iter().map(|g| g.2).filter(|d| d.is_finite()).collect();
     gap.sort_by(f64::total_cmp);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -300,7 +327,7 @@ pub fn bake(source: &Mesh, result: &Mesh, size: usize, normal: bool, color: bool
         // Each covered texel: its point and frame on the result, and what lies under it on the source.
         let texel = |i: usize| -> Option<([u8; 3], [u8; 3])> {
             let t = owner[i];
-            if t == u32::MAX {
+            if t == u32::MAX || stop.load(Ordering::Relaxed) {
                 return None;
             }
             let t = t as usize;
@@ -359,6 +386,7 @@ pub fn bake(source: &Mesh, result: &Mesh, size: usize, normal: bool, color: bool
             Some((normal_texel, color_texel))
         };
         let values: Vec<Option<([u8; 3], [u8; 3])>> = (0..size * size).into_par_iter().map(texel).collect();
+        crate::retopo::go_on()?;
         let filled: Vec<bool> = values.iter().map(Option::is_some).collect();
         let name = if used.len() > 1 {
             let raw = usize::try_from(m).ok().and_then(|k| result.materials.get(k)).cloned().unwrap_or_else(|| "material".into());
@@ -374,6 +402,9 @@ pub fn bake(source: &Mesh, result: &Mesh, size: usize, normal: bool, color: bool
             let mut pixels: Vec<[u8; 3]> = values.iter().map(|v| v.map_or(background, |v| if which == "normal" { v.0 } else { v.1 })).collect();
             let mut mask = filled.clone();
             pad(&mut pixels, &mut mask, size, rings);
+            if which == "color" {
+                flood(&mut pixels, &mask, size);
+            }
             let path = out.with_file_name(format!("{stem}{name}_{which}.png"));
             save(pixels, size, &path)?;
             if let Some(k) = slot {
@@ -411,6 +442,22 @@ mod tests {
             }
         }
         m
+    }
+
+    #[test]
+    fn no_texel_keeps_the_background() {
+        for size in [1, 2, 7, 64] {
+            let mut pixels = vec![[0u8; 3]; size * size];
+            let mut filled = vec![false; size * size];
+            (pixels[0], filled[0]) = ([200, 30, 30], true);
+            let last = size * size - 1;
+            (pixels[last], filled[last]) = ([30, 30, 200], true);
+            let before = pixels.clone();
+            flood(&mut pixels, &filled, size);
+            assert!(pixels.iter().all(|p| p[2] >= 30 && p[1] == 30), "{size}");
+            assert!((0..size * size).all(|i| !filled[i] || pixels[i] == before[i]), "{size}: what was baked stays");
+        }
+        flood(&mut [[0u8; 3]; 4], &[false; 4], 2); // nothing to fill from
     }
 
     #[test]

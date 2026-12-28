@@ -28,6 +28,7 @@ const REDO_MEDIAN: f64 = 1.25; // ... or when more than half their area stretche
 const ATTACH_FACES: usize = 16; // charts this small are hinged onto a neighbour when that overlaps nothing
 const ATTACH_TOL: f64 = 0.05; // border layouts that agree within this share of an edge are glued along the whole border
 const BOX_LIKE: f64 = 0.98; // a chart covering this share of its box is reserved as a box
+const MIN_FILL: f64 = 0.4; // share of the page the charts must cover before the full gap is kept; below it the gap is halved
 const NEST_START: f64 = 0.8; // first guess of the outline packing: the blocks the charts own cover this share of the page
 const NEST_MAX_TRIES: usize = 40; // a safety stop for the scale search (it ends at NEST_TOL long before)
 const NEST_GROW: f64 = 1.05;
@@ -686,7 +687,7 @@ impl<'a> Work<'a> {
             lv[k] -= lo[corner_chart[k]][1];
         }
         // 5. the page
-        let k = mip_level(s.texture_px, s.clean_px);
+        let mut k = mip_level(s.texture_px, s.clean_px);
         let page = (s.texture_px as i64, s.texture_px as i64);
         weight.iter_mut().for_each(|w| *w = w.max(1e-12));
         let turn_ok = vec![1u8; nc];
@@ -699,13 +700,33 @@ impl<'a> Work<'a> {
             }
         }
         if fill.is_none() {
-            for gap in [k, -1] {
-                fill = uvpack::fill_page(&boxes, page, gap, None, 0, 0.0, self.stop).map(|f| (f.scale, f.places));
-                if fill.is_some() {
+            // Thousands of small charts: the full gap would eat the page. Halve it until the charts cover MIN_FILL of the
+            // page, keeping the layout that covers the most; no gap only when nothing else fits.
+            let units: f64 = (0..nc).map(|c| a2[c] * mult[c] * mult[c]).sum();
+            let (full, mut best) = (k, None);
+            for gap in (-1..=k).rev() {
+                let Some(got) = uvpack::fill_page(&boxes, page, gap, None, 0, 0.0, self.stop) else {
+                    if best.is_some() {
+                        break;
+                    }
+                    continue;
+                };
+                if gap < 0 && best.is_some() {
                     break;
                 }
-                self.messages.push("Too many small islands for the gap at this texture size: the gap was dropped.".into());
+                let cover = units * got.scale * got.scale / (page.0 * page.1) as f64;
+                if best.as_ref().is_none_or(|b: &(f64, _)| cover > b.0) {
+                    (best, k) = (Some((cover, (got.scale, got.places))), gap);
+                }
+                if cover >= MIN_FILL {
+                    break;
+                }
             }
+            if k < full {
+                let gap = if k >= 0 { format!("{} texels", 2 * uvpack::block(k)) } else { "none".into() };
+                self.messages.push(format!("Too many small islands for the full gap at this texture size: the gap was made {gap} so they fill the page."));
+            }
+            fill = best.map(|b| b.1);
         }
         let (scale, places) = fill.ok_or("The charts do not fit on the page, even without a gap.")?;
         // 6. corner UVs on the 0-1 square (the box layout)
@@ -889,7 +910,7 @@ fn sight(mesh: &Mesh, s: &Settings, stop: &AtomicBool, messages: &mut Vec<String
 
 /// New UVs for `mesh` (its own UVs, if any, are not read). `forced`: vertex pairs that must be cut.
 pub fn new_uvs(mesh: &Mesh, forced: &[i64], s: &Settings, stop: &AtomicBool) -> Result<Layout, String> {
-    crate::mem::guarded(stop, "New UVs", || stages(mesh, forced, s, stop))
+    crate::mem::guarded(stop, "New UVs", |stop| stages(mesh, forced, s, stop))
 }
 
 /// Err once `stop` is set: a stage that was stopped hands back half-made data the next one must not build on.
@@ -954,13 +975,13 @@ pub fn keep_going(mesh: &Mesh, layout: &mut Layout, s: &Settings, stop: &AtomicB
         return false;
     }
     // short of memory: the pass ends early with the best page it reached, and that is the end of Keep going
-    crate::mem::guarded(stop, "Keep going", || Ok(Work::new(&mesh.points, &mesh.indptr, &mesh.flat, s, stop).nest(layout, layout.effort + 1))).unwrap_or(false)
+    crate::mem::guarded(stop, "Keep going", |stop| Ok(Work::new(&mesh.points, &mesh.indptr, &mesh.flat, s, stop).nest(layout, layout.effort + 1))).unwrap_or(false)
 }
 
 /// New page layout: the islands `mesh` already has, packed again (turned, scaled by what the camera sees, whole
 /// texels, the gap).
 pub fn repack(mesh: &Mesh, s: &Settings, stop: &AtomicBool) -> Result<Layout, String> {
-    crate::mem::guarded(stop, "New page layout", || repack_stages(mesh, s, stop))
+    crate::mem::guarded(stop, "New page layout", |stop| repack_stages(mesh, s, stop))
 }
 
 fn repack_stages(mesh: &Mesh, s: &Settings, stop: &AtomicBool) -> Result<Layout, String> {
@@ -1117,6 +1138,23 @@ pub fn check(mesh: &Mesh, source: Option<&Mesh>, layout: Option<&Layout>, textur
 mod tests {
     use super::*;
     use crate::uvscore;
+
+    #[test]
+    fn thousands_of_islands_still_fill_the_page() {
+        let mut mesh = Mesh { indptr: vec![0], materials: vec!["m".into()], ..Default::default() };
+        for k in 0..3000i64 {
+            let (x, y) = ((k % 60) as f64 * 1.5, (k / 60) as f64 * 1.5);
+            mesh.points.extend([x, y, 0.0, x + 1.0, y, 0.0, x + 1.0, y + 1.0, 0.0, x, y + 1.0, 0.0]);
+            mesh.flat.extend([0, 1, 2, 3].map(|c| 4 * k + c));
+            mesh.indptr.push(4 * k + 4);
+            mesh.material.push(0);
+        }
+        let done = new_uvs(&mesh, &[], &Settings { texture_px: 2048, ..Settings::default() }, &AtomicBool::new(false)).unwrap();
+        let cover: f64 = done.uv.chunks_exact(4).map(crate::uv::uv_area).sum();
+        assert_eq!(done.charts, 3000);
+        assert!(cover >= MIN_FILL, "{cover}");
+        assert!(done.messages.iter().any(|m| m.contains("the gap was made")), "{:?}", done.messages);
+    }
 
     /// A cube of n x n quads per side, welded.
     fn cube(n: usize) -> Mesh {

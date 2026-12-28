@@ -29,6 +29,7 @@ HARD_EDGES = "curiomesh.tool_hard_edges"
 EVERY = "curiomesh.tool_every"
 HUGE = 1.0e30  # Blender's "no limit" for a float property is about 3.4e38, for an int 2147483647
 SCOPES = ("SELECTION", "PART", "WHOLE")
+LAST: dict = {}  # the Session of the latest tools.preview: agentops_recipes reads the guards from its trial
 
 
 try:
@@ -213,15 +214,28 @@ def _op_class(idname: str):
     return getattr(bpy.types, "CURIOMESH_OT_" + _short(idname), None)
 
 
+def _all_tools() -> list:
+    """The Tidy Tools, then the recipes (Face Layout, Rings Round): every tool `tools.*` can preview, run and run Again."""
+    from . import faceflow, tidytools
+
+    return list(tidytools.TOOLS) + list(faceflow.TOOLS)
+
+
+def _is_recipe(idname: str) -> bool:
+    from . import faceflow
+
+    return any(t.idname == idname for t in faceflow.TOOLS)
+
+
 def _tool_for(name: str):
     """The `tidytools.Tool` for 'tool_source_relax' or 'curiomesh.tool_source_relax'; NOT_FOUND names the nearest."""
     from . import tidytools
 
     full = name if "." in name else "curiomesh." + name
-    for t in tidytools.TOOLS:
+    for t in _all_tools():
         if t.idname == full and tidytools._op(t.idname) is not None:
             return t
-    names = [_short(t.idname) for t in tidytools.TOOLS if tidytools._op(t.idname) is not None]
+    names = [_short(t.idname) for t in _all_tools() if tidytools._op(t.idname) is not None]
     raise ToolError("NOT_FOUND", f"no tool called {name!r}", "tools.list shows every tool", {"close": difflib.get_close_matches(str(name), names, n=3, cutoff=0.4), "tools": names})
 
 
@@ -266,7 +280,7 @@ def _plan(context, name: str, given: dict | None, every: bool = False, keep_goin
         values["degrees"] = context.scene.curiomesh_guided.hs_angle  # opens on the angle Apply would use now, as the button does
     values.update(cleaned)
     stub = SimpleNamespace(trial=cls.trial, **values)  # the operator's own _settings and _pick read these, as they read the operator
-    return SimpleNamespace(tool=tool, cls=cls, trial=cls.trial, settings=cls._settings(stub), scope="WHOLE" if tool.idname == HARD_EDGES else _scope_now(context), pick=lambda: cls._pick(stub, context), idname=tool.idname, stub=stub)
+    return SimpleNamespace(tool=tool, cls=cls, trial=cls.trial, settings=cls._settings(stub), scope="WHOLE" if tool.idname == HARD_EDGES or _is_recipe(tool.idname) else _scope_now(context), pick=lambda: cls._pick(stub, context), idname=tool.idname, stub=stub)
 
 
 def _info(s, before_faces: int) -> dict:
@@ -324,7 +338,7 @@ def _refusal(s, allow_worse: bool):
 def _one_pass(context, plan, keep: bool, keep_going: bool, allow_worse: bool, before_faces: int) -> dict:
     """One run of the plan on the result as it is now. Kept (one History step, one Blender undo step) unless `keep` is off,
     it is refused, or Keep going finds it gains nothing. Returns the pass as a dict; `code` is set when it was refused."""
-    from . import guided, tidylive
+    from . import guided, history, tidylive
 
     s = tidylive.work_out(context, plan.trial(), dict(plan.settings), plan.scope, plan.pick())
     p = dict(_info(s, before_faces), name=s.trial.name, kept=False, gain=False, code="", why="", hint="", details={}, ran=True)
@@ -332,14 +346,25 @@ def _one_pass(context, plan, keep: bool, keep_going: bool, allow_worse: bool, be
     if refused:
         p.update(code=refused[0], why=refused[1], hint=refused[2], details=refused[3])
         return p
+    strict = _refusal(s, False) if allow_worse else None  # kept anyway: say what Auto Fix's rule would have said
+    if strict:
+        from .triadq import autofix
+
+        reason = strict[3].get("reason", "")
+        p["warning"] = f"Auto Fix would not keep this: {autofix.WHY[reason]}." if reason in autofix.WHY else strict[1]  # the card's own words
+    else:
+        p["warning"] = ""
     p["gain"] = gained(s.cand)
     if not keep or (keep_going and not p["gain"]):
         p["why"] = "" if not keep else "gained nothing"
         return p
-    if not tidylive.commit(context, s.cand, f"Tidy: {s.trial.name}", p["readout"], push=True, trial=s.trial):
+    if not tidylive.commit(context, s.cand, s.trial.name, p["readout"], trial=s.trial):
         p.update(code="REFUSED", why="The result changed while the tool was working", hint="Run it again")
         return p
-    tidylive._remember(context, plan.idname, s.trial.name, p["readout"], {k: v for k, v in s.settings.items() if k not in s.trial.picks})
+    # what the button keeps (LiveTool._keep): a recipe's marks as points on the original plus its kept join. Then the
+    # undo step, as the operator's UNDO flag pushes it after `_remember`, so Ctrl+Shift+Z brings the kept marks back too
+    tidylive._remember(context, plan.idname, s.trial.name, p["readout"], s.trial.kept_settings(s.base, s.settings))
+    history._push(f"Tidy: {s.trial.name}")
     p.update(kept=True, step=_step(context), faces=[before_faces, len(guided.state["res"]["faces"])])
     return p
 
@@ -356,7 +381,7 @@ def _passes_reply(context, plan, passes, why_ended: str, before_faces: int, seco
         "kept": len(kept),
         "ended": why_ended,
         "faces": [before_faces, len(guided.state["res"]["faces"])],
-        "passes": [{k: p[k] for k in ("kept", "gain", "readout", "numbers", "faces", "moved_most", "poles_gone", "poles_new", "note", "why", "code") if k in p} for p in passes],
+        "passes": [{k: p[k] for k in ("kept", "gain", "readout", "numbers", "faces", "moved_most", "poles_gone", "poles_new", "note", "why", "code", "warning") if k in p} for p in passes],
     }
     if why_ended == "time":
         out["hint"] = f"Stopped after {seconds:.0f} s so Blender is not held up. tools.again with keep_going goes on from here"
@@ -386,7 +411,7 @@ def tools_list(context, object=None):
     groups = [{"key": k, "label": label, "help": tip} for k, label, _i, _s, tip in tidytools.GROUPS]
     labels = {g["key"]: g["label"] for g in groups}
     rows = []
-    for t in tidytools.TOOLS:
+    for t in _all_tools():
         cls = _op_class(t.idname)
         if cls is None or tidytools._op(t.idname) is None:
             continue
@@ -453,6 +478,7 @@ def tools_preview(context, tool, settings=None, every=False, object=None):
     plan = _plan(context, tool, settings, every)
     n = len(guided.state["res"]["faces"])
     s = tidylive.work_out(context, plan.trial(), dict(plan.settings), plan.scope, plan.pick())
+    LAST["session"] = s
     out = dict(_info(s, n), tool=plan.tool.idname.partition(".")[2], name=s.trial.name, scope=plan.scope, step=_step(context), kept=False)
     out["rows"] = [] if s.cand is None else [{"key": r["key"], "words": r["words"], "cost": _py(r.get("cost"))} for r in s.cand.rows]
     refused = _refusal(s, False)
@@ -513,7 +539,10 @@ def tools_again(context, keep_going=False, allow_worse=False, seconds=None, obje
     if ts.last_tool.startswith("curiomesh.strip_fix_all"):
         return loops_fix_all(context, amount=kept.get("amount"), keep_going=keep_going, seconds=seconds)
     known = {e["name"] for e in _schema_of(ts.last_tool)}
-    return _run(context, _plan(context, ts.last_tool, {k: v for k, v in kept.items() if k in known}, keep_going=bool(keep_going)), bool(keep_going), bool(allow_worse), seconds)
+    plan = _plan(context, ts.last_tool, {k: v for k, v in kept.items() if k in known}, keep_going=bool(keep_going))
+    if _is_recipe(plan.tool.idname):  # the kept join (Blend Width, collar size) is built first, as Auto Fix's placing does
+        plan.settings.update({k: kept[k] for k in ("join_blend", "join_size") if k in kept})
+    return _run(context, plan, bool(keep_going), bool(allow_worse), seconds)
 
 
 # --------------------------------------------------------------------------- loops.*

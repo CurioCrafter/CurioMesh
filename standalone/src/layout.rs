@@ -7,7 +7,6 @@
 use crate::io::Mesh;
 use crate::{geom, near};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
 
 type V3 = [f64; 3];
 const SPIN_PASSES: usize = 8;
@@ -215,7 +214,7 @@ pub fn relax(mesh: &mut Mesh, source: &near::FaceTree) -> usize {
             || materials.clone().any(|m| m != mesh.material[users[v][0]])
             || normals.iter().enumerate().any(|(k, n)| normals[..k].iter().any(|m| dot(*n, *m) < bend));
     }
-    let stop = AtomicBool::new(false);
+    let stop = near::stop_flag(); // stopped, the corners are half moved: the caller drops the mesh
     let mut kept = 0;
     for _ in 0..RELAX_PASSES {
         let movable: Vec<usize> = (0..nv).filter(|&v| !fixed[v]).collect();
@@ -235,7 +234,10 @@ pub fn relax(mesh: &mut Mesh, source: &near::FaceTree) -> usize {
             let along = sub(step, [up[0] * dot(step, up), up[1] * dot(step, up), up[2] * dot(step, up)]);
             asks.extend([0, 1, 2].map(|k| here[k] + RELAX_STEP * along[k]));
         }
-        let (_, found) = near::nearest_faces(source, &asks, &stop);
+        let (whole, found) = near::nearest_faces(source, &asks, &stop);
+        if !whole {
+            break;
+        }
         let before = kept;
         for (i, &v) in movable.iter().enumerate() {
             let to = found[i].0;

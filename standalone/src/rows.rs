@@ -9,6 +9,7 @@
 
 use crate::field;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type V3 = [f64; 3];
 const SPLIT_SHARE: f64 = 0.4; // no edge of the worked copy longer than this share of a cell
@@ -94,8 +95,8 @@ fn fill_small_holes(indptr: &mut Vec<i64>, flat: &mut Vec<i64>, fine_tris: &[i64
 /// All quads at about `cell`: rows extracted at twice the size, then every face of n sides split into n quads through
 /// its middle and its sides' middles (Instant Meshes' pure-quad mode). No closing paths are needed, so no face count
 /// blows up, and poles sit only where the field has them.
-pub fn field_quads(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Option<(Vec<f64>, Vec<i64>, Vec<i64>)> {
-    let (mut out, indptr, flat) = field_polygons(points, tris, 2.0 * cell, seed)?;
+pub fn field_quads(points: &[f64], tris: &[i64], cell: f64, seed: u64, stop: &AtomicBool) -> Option<(Vec<f64>, Vec<i64>, Vec<i64>)> {
+    let (mut out, indptr, flat) = field_polygons(points, tris, 2.0 * cell, seed, stop)?;
     let mut middle: HashMap<(i64, i64), i64> = HashMap::new();
     let (mut q_indptr, mut q_flat) = (vec![0i64], Vec::with_capacity(flat.len() * 4));
     for f in 0..indptr.len() - 1 {
@@ -120,7 +121,10 @@ pub fn field_quads(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Option
             q_indptr.push(q_flat.len() as i64);
         }
     }
-    let q_flat = finish(&mut out, q_flat, points, tris);
+    let q_flat = finish(&mut out, q_flat, points, tris, stop);
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
     let q_indptr = (0..=(q_flat.len() / 4) as i64).map(|f| 4 * f).collect();
     Some((out, q_indptr, q_flat))
 }
@@ -192,7 +196,8 @@ fn eigh3(mut m: [[f64; 3]; 3]) -> ([f64; 3], [V3; 3]) {
 /// The quads' corners onto the source, the add-on's way (`fieldmesh.quads_from`'s last steps): `refit` gives each
 /// corner the patch of source nearest to it and fits it to the planes there, `untangle` slides the corners of nearly
 /// folded quads toward their neighbours along the surface, and `_even_out_folds` irons out what is still folded.
-fn finish(points: &mut Vec<f64>, mut quads: Vec<i64>, source: &[f64], source_tris: &[i64]) -> Vec<i64> {
+/// Set `stop` and it ends early with quads not to be used.
+fn finish(points: &mut Vec<f64>, mut quads: Vec<i64>, source: &[f64], source_tris: &[i64], stop: &AtomicBool) -> Vec<i64> {
     if quads.is_empty() {
         return quads;
     }
@@ -204,11 +209,14 @@ fn finish(points: &mut Vec<f64>, mut quads: Vec<i64>, source: &[f64], source_tri
         sides.sort_by(f64::total_cmp);
         sides[sides.len() / 2]
     };
-    refit(points, &quads, source, source_tris, side, 3);
+    refit(points, &quads, source, source_tris, side, 3, stop);
     quads = clean(points, quads);
     untangle(points, &quads, 12);
-    refit(points, &quads, source, source_tris, side, 1);
+    refit(points, &quads, source, source_tris, side, 1, stop);
     for _ in 0..FINISH_ROUNDS {
+        if stop.load(Ordering::Relaxed) {
+            return quads;
+        }
         quads = clean(points, quads);
         untangle(points, &quads, 24);
         if !(0..quads.len() / 4).any(|f| quad_quality(&quad_at(points, &quads, f)) <= 0.0) {
@@ -314,11 +322,11 @@ fn clean(points: &mut [f64], mut quads: Vec<i64>) -> Vec<i64> {
 
 /// `fieldmesh.refit`: each corner takes the source points nearer to it than to any other corner (measured along the
 /// source), and moves to where it best fits their triangles' planes; a move that makes a quad bad goes back.
-fn refit(points: &mut [f64], quads: &[i64], source: &[f64], source_tris: &[i64], side: f64, rounds: usize) {
+fn refit(points: &mut [f64], quads: &[i64], source: &[f64], source_tris: &[i64], side: f64, rounds: usize, stop: &AtomicBool) {
     let n_out = points.len() / 3;
     let n_src = source.len() / 3;
     let indptr: Vec<i64> = (0..=(source_tris.len() / 3) as i64).map(|f| 3 * f).collect();
-    let tree = crate::near::FaceTree::new(source, &indptr, source_tris);
+    let Some(tree) = crate::near::FaceTree::until(source, &indptr, source_tris, &|| stop.load(Ordering::Relaxed)) else { return };
     let (a, b) = edges_of(source_tris);
     let mut around: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_src];
     for (&x, &y) in a.iter().zip(&b) {
@@ -331,10 +339,12 @@ fn refit(points: &mut [f64], quads: &[i64], source: &[f64], source_tris: &[i64],
         let (p, q, r) = (at(source, t[0] as usize), at(source, t[1] as usize), at(source, t[2] as usize));
         cross(sub(q, p), sub(r, p)) // length is twice the area
     };
-    let stop = std::sync::atomic::AtomicBool::new(false);
     for _ in 0..rounds {
         // Seeds: each corner's nearest source point, then every source point to the corner whose seed is nearest.
-        let (_, found) = crate::near::nearest_faces(&tree, points, &stop);
+        let (whole, found) = crate::near::nearest_faces(&tree, points, stop);
+        if !whole {
+            return;
+        }
         let mut owner = vec![usize::MAX; n_src];
         let mut far = vec![f64::INFINITY; n_src];
         let mut heap = std::collections::BinaryHeap::new();
@@ -768,10 +778,11 @@ fn place(p: V3, n: V3, q: V3, s: f64, o: V3) -> V3 {
 
 /// Rows of quads over one part (closed or open, triangles only) with cells of about `cell`: (points, indptr, flat),
 /// mostly quads, with some triangles and faces of up to 8 sides where the field has poles.
-/// None when the part is too big to work on at that cell size.
-pub fn field_polygons(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Option<(Vec<f64>, Vec<i64>, Vec<i64>)> {
+/// None when the part is too big to work on at that cell size, or when `stop` was set.
+pub fn field_polygons(points: &[f64], tris: &[i64], cell: f64, seed: u64, stop: &AtomicBool) -> Option<(Vec<f64>, Vec<i64>, Vec<i64>)> {
     let (fine_points, fine_tris) = split_until(points.to_vec(), tris.to_vec(), SPLIT_SHARE * SMALLEST * cell)?;
-    if fine_points.len() / 3 > MOST_POINTS {
+    let stopped = || stop.load(Ordering::Relaxed);
+    if fine_points.len() / 3 > MOST_POINTS || stopped() {
         return None;
     }
     let mut random = Random(seed ^ 0x5EED);
@@ -781,6 +792,9 @@ pub fn field_polygons(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Opt
     let sizes = cell_sizes(&fine_points, &fine_tris, &normals, &a, &b, cell);
     let mut levels = vec![Level { points: fine_points, normals, a, b, parent: vec![], pinned, along, sizes }];
     while levels.last().unwrap().points.len() / 3 > COARSEST {
+        if stopped() {
+            return None;
+        }
         let last = levels.last_mut().unwrap();
         match coarsen(last, &mut random) {
             Some(next) => levels.push(next),
@@ -798,6 +812,9 @@ pub fn field_polygons(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Opt
             unit(tangent(from, at(&level.normals, v)))
         }).collect();
         for _ in 0..(if index == 0 { ORIENT_SWEEPS / 2 } else { ORIENT_SWEEPS }) {
+            if stopped() {
+                return None;
+            }
             field::orient_sweep(&mut here, &level.normals, &level.pinned, &level.a, &level.b, &random.colors(n));
         }
         qs[index] = here;
@@ -816,10 +833,16 @@ pub fn field_polygons(points: &[f64], tris: &[i64], cell: f64, seed: u64) -> Opt
         let view = field::Level { points: &level.points, normals: &level.normals, q: qv, sizes: &level.sizes, pinned };
         let mut none: Vec<f64> = Vec::new();
         for _ in 0..(if index == 0 { POSITION_SWEEPS / 2 } else { POSITION_SWEEPS }) {
+            if stopped() {
+                return None;
+            }
             field::position_sweep(&view, &mut o, &mut none, &level.a, &level.b, &random.colors(n), false, SETTLED, ROBUST, true);
         }
         let mut misfit = vec![1.0; n];
         for _ in 0..(if index == 0 { 6 } else if index == 1 { 16 } else { 4 }) {
+            if stopped() {
+                return None;
+            }
             field::position_sweep(&view, &mut o, &mut misfit, &level.a, &level.b, &random.colors(n), true, SETTLED, ROBUST, true);
         }
     }
@@ -1004,7 +1027,7 @@ mod tests {
     #[test]
     fn a_sphere_gets_closed_rows_of_mostly_regular_quads() {
         let (points, tris) = sphere();
-        let (quad_points, indptr, flat) = field_quads(&points, &tris, 0.15, 1).expect("rows");
+        let (quad_points, indptr, flat) = field_quads(&points, &tris, 0.15, 1, &AtomicBool::new(false)).expect("rows");
         let faces = indptr.len() - 1;
         let summary = crate::topo::summary(&crate::topo::Faces { indptr: &indptr, flat: &flat });
         assert!(faces > 200, "faces {faces}");

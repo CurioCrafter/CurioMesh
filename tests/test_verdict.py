@@ -35,6 +35,35 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(V.tidiness_words(56), "like a quick hand retopo")
         self.assertEqual(V.tidiness_words(95), "hand-made rows")
 
+    def test_ready_each_class(self):
+        good = dict(view_change_pct=1.0, asked=1.5, serious_per_1000=0.0, spots=0, has_uvs=True, has_normal_map=True,
+                    shading_share=98.0, hard_edges_kept=True, quad_share=100.0, poles_per_100=0.5, size_spread=0.3)
+
+        def r(a, **kw):
+            return V.ready(a, {**good, **kw})
+
+        self.assertEqual(r("scan")[:2], ("YES", "Fit for a scan asset: yes"))
+        self.assertEqual(r("scan", spots=2), ("CHECK", "Fit for a scan asset: check", ["Check 2 spots"]))
+        self.assertEqual(r("scan", has_normal_map=False), ("NOT_YET", "Fit for a scan asset: not yet. No normal map.", ["No normal map"]))
+        self.assertEqual(r("game_prop")[0], "YES")
+        self.assertEqual(r("game_prop", shading_share=93.0)[0], "CHECK")
+        self.assertEqual(r("game_prop", has_uvs=False)[1], "Fit for a game prop: not yet. No UVs.")
+        self.assertEqual(r("ai_export")[0], "YES")
+        self.assertEqual(r("ai_export", view_change_pct=2.0)[0], "CHECK")
+        self.assertEqual(r("ai_export", serious_per_1000=9.0)[0], "NOT_YET")
+        self.assertEqual(r("sculpt")[:2], ("YES", "Fit to sculpt on: yes"))
+        self.assertEqual(r("sculpt", poles_per_100=4.0)[0], "CHECK")
+        self.assertEqual(r("sculpt", quad_share=80.0)[0], "NOT_YET")
+
+    def test_ready_rock_and_unknowns(self):
+        rock = dict(view_change_pct=1.0, asked=1.5, has_uvs=True, shading_share=98.0, hard_edges_kept=True,
+                    poles_per_100=30.0, quad_share=40.0)  # bad edge flow, still a fine prop
+        self.assertEqual(V.ready("game_prop", rock)[0], "YES")
+        self.assertEqual(V.ready("game_prop", {**rock, "has_uvs": None})[0], "CHECK")  # unmeasured is never "yes"
+        self.assertEqual(V.ready("scan", {})[0], "CHECK")
+        self.assertEqual(V.ready("nonsense", {})[0], "CHECK")
+        self.assertLessEqual(len(V.ready("game_prop", {"view_change_pct": 9, "asked": 1, "has_uvs": False, "shading_share": 50})[2]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

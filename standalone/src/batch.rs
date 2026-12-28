@@ -4,17 +4,18 @@
 //! carried on, with a report per file as JSON and CSV.
 
 use crate::settings::{self, Settings};
-use crate::{export, io, issues};
+use crate::{export, io, issues, near, retopo};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Mutex};
 
-pub const READABLE: [&str; 4] = ["obj", "gltf", "glb", "ply"];
+pub const READABLE: [&str; 5] = ["obj", "gltf", "glb", "ply", "stl"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Ok,
+    Stopped, // the batch was stopped while this one ran: the best result so far is saved
     Failed(String),
     Cancelled,
 }
@@ -77,22 +78,42 @@ pub fn outputs(inputs: &[PathBuf], out_dir: &Path, format: export::Format) -> Ve
     }).collect()
 }
 
+/// Read and weld a model, giving up as soon as the job is stopped: the reader can't be interrupted, so it runs on its own
+/// thread and is left to finish and be forgotten.
+fn read(input: &Path) -> Result<io::Mesh, String> {
+    let (path, (send, receive)) = (input.to_path_buf(), mpsc::channel());
+    let reader = std::thread::spawn(move || {
+        let _ = send.send(io::read(&path).map(|m| io::weld(&m)));
+    });
+    loop {
+        match receive.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(mesh) => return mesh,
+            Err(mpsc::RecvTimeoutError::Timeout) => retopo::go_on()?,
+            Err(mpsc::RecvTimeoutError::Disconnected) => match reader.join() {
+                Err(panic) => std::panic::resume_unwind(panic), // reported by `run`
+                Ok(()) => return Err("the reader ended without a model".into()),
+            },
+        }
+    }
+}
+
 fn one(input: &Path, output: &Path, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<FileReport, String> {
     let started = std::time::Instant::now();
-    let source = io::weld(&io::read(input)?);
+    let source = read(input)?;
     let done = settings::run(&source, settings, &mut *log)?;
     let pieces = settings::write(&source, &done.mesh, output, settings, log)?;
     let check = issues::check(&done.mesh);
     Ok(FileReport {
-        input: input.into(), output: output.into(), status: Status::Ok, source_faces: source.faces(), faces: check.faces, quads: check.quads, tris: check.tris,
+        input: input.into(), output: output.into(), status: if done.stopped || near::halted() { Status::Stopped } else { Status::Ok }, source_faces: source.faces(), faces: check.faces, quads: check.quads, tris: check.tris,
         loss: done.loss, bad: check.bad, spots: check.spots.len(), pieces, seconds: started.elapsed().as_secs_f64(),
     })
 }
 
 /// Retopologize every file in `inputs` into `out_dir` with `settings`, `jobs` files at a time (at most `max_jobs`). A
-/// file that fails or panics is reported and the rest go on. Once `cancel` is set no new file starts (files already
-/// running finish) and the rest are reported as cancelled. Reports come back in the order of `inputs`.
-pub fn run(inputs: &[PathBuf], settings: &Settings, out_dir: &Path, jobs: usize, on_progress: &(dyn Fn(Progress) + Sync), cancel: &AtomicBool) -> Result<Vec<FileReport>, String> {
+/// file that fails or panics is reported and the rest go on. Once `cancel` is set the files being worked on end with
+/// their best result so far, saved (`Status::Stopped`); those with none yet and the rest are cancelled. Reports come
+/// back in the order of `inputs`.
+pub fn run(inputs: &[PathBuf], settings: &Settings, out_dir: &Path, jobs: usize, on_progress: &(dyn Fn(Progress) + Sync), cancel: &Arc<AtomicBool>) -> Result<Vec<FileReport>, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     let outs = outputs(inputs, out_dir, settings.export.format);
     let total = inputs.len();
@@ -109,9 +130,10 @@ pub fn run(inputs: &[PathBuf], settings: &Settings, out_dir: &Path, jobs: usize,
         } else {
             on_progress(Progress::Started { index, total, input: &inputs[index] });
             let mut log = |line: &str| on_progress(Progress::Line { index, line });
-            let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(&inputs[index], &outs[index], settings, &mut log)));
+            let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| near::stoppable(cancel, || one(&inputs[index], &outs[index], settings, &mut log))));
             match tried {
                 Ok(Ok(r)) => r,
+                Ok(Err(e)) if e == retopo::STOPPED => blank(Status::Cancelled),
                 Ok(Err(e)) => blank(Status::Failed(e)),
                 Err(panic) => blank(Status::Failed(format!("stopped by an internal error: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))),
             }
@@ -131,6 +153,7 @@ impl Status {
     pub fn word(&self) -> &str {
         match self {
             Status::Ok => "ok",
+            Status::Stopped => "stopped early",
             Status::Failed(_) => "failed",
             Status::Cancelled => "cancelled",
         }
@@ -178,7 +201,7 @@ mod tests {
         let found = inputs(&[dir.clone()]).unwrap();
         assert_eq!(found.len(), 1);
         let out = dir.join("out");
-        let reports = run(&found, &Settings::default(), &out, 1, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let reports = run(&found, &Settings::default(), &out, 1, &|_| {}, &Arc::new(AtomicBool::new(false))).unwrap();
         assert!(matches!(reports[0].status, Status::Failed(_)));
         write_csv(&reports, &out.join("report.csv")).unwrap();
         let names = outputs(&[PathBuf::from("a.obj"), PathBuf::from("a.ply"), PathBuf::from("b.glb")], Path::new("o"), export::Format::Glb);

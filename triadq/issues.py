@@ -14,6 +14,8 @@ import math
 
 import numpy as np
 
+from .types import real_points
+
 DEFECT_KINDS = ("inward", "sunk", "crossing", "folded_over", "bent", "flat", "duplicate", "overlap")
 TOPOLOGY_KINDS = ("sliver", "pinched", "pole", "concave")
 
@@ -252,7 +254,21 @@ def compare(old: dict, new: dict) -> dict:
 
 def analyse(verts, faces, defect_flags: dict[str, np.ndarray] | None = None, part_of_face=None, meta: dict | None = None, max_spots: int = 200):
     """(spots, report) for a result: the given defect masks plus the topology kinds."""
+    verts = real_points(verts, faces)
     flags = dict(defect_flags or {})
     flags.update(topology_flags(verts, faces))
     spots = find_spots(verts, faces, flags, part_of_face, max_spots)
     return spots, report(spots, dict(meta or {}, faces=len(faces)))
+
+
+def recount(co, faces, source_co=None, source_faces=None, part_of_face=None):
+    """(spots, report) of a result that was changed after its search: the defect masks looked at again, then `analyse`.
+    Run it off the main thread (the crossing test is the slow part)."""
+    from . import checks
+
+    co = real_points(co, faces)
+    if source_co is not None and source_faces is not None:
+        source_co = real_points(source_co, source_faces)
+    found = checks.defects(co, faces, source_co, source_faces)
+    sizes = len(source_faces) if source_faces is not None else len(faces)
+    return analyse(co, faces, {k: getattr(found, k) for k in checks.Defects.KINDS}, part_of_face, {"source_faces": sizes})

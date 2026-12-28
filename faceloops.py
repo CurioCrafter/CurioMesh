@@ -930,7 +930,7 @@ def draw(layout, gs) -> None:
     row.operator("curiomesh.strip_fix_all", icon="SHADERFX")
     row.operator("curiomesh.redraw_rows", icon="MOD_LATTICE")
     if fl["note"]:
-        overlay.wrap_label(col, fl["note"], width=36, limit=1)
+        overlay.wrap_label(col, fl["note"], width=36, limit=4)
     found = selected()
     if found is None:
         return

@@ -136,7 +136,7 @@ class SplitFlagTest(unittest.TestCase):
 
     def test_split_triangles_are_allowed_with_the_flag(self):
         p = self._run(Split())
-        self.assertEqual(p.reason, "")
+        self.assertNotIn(p.reason, ("bad faces", "worse"))  # "no better": the toy split changes no score
         self.assertEqual(p.after.bad, 0)
 
     def test_without_the_flag_the_same_split_is_counted_and_a_pole_appears(self):
@@ -210,7 +210,7 @@ class PayloadTest(unittest.TestCase):
         t = Carry()
         p = trial.finish(autofix.propose(t, base, {}, spots=trial.finish(t.spots(base))))
         self.assertEqual((p.cand.uv, p.cand.uv_cand), ("UV", "UVCAND"))
-        self.assertEqual(p.reason, "")
+        self.assertEqual(p.reason, "no better")  # the toy changes no score; the hook runs on a commit all the same
         self.assertFalse(trial.run_after_commit(t, None, p.cand))  # nothing applied yet: no bake
         self.assertEqual(Carry.calls, [])
         self.assertTrue(trial.run_after_commit(t, "OBJ", p.cand))

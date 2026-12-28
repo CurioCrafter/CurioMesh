@@ -5,7 +5,7 @@
 
 use crate::export::Target;
 use crate::io::Mesh;
-use crate::{mirror, newuv, retopo};
+use crate::{mirror, near, newuv, retopo};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -330,7 +330,25 @@ pub fn finish(source: &Mesh, settings: &Settings, work: &Work, mut out: retopo::
         log(&format!("  Mirrored: {} faces, {seam} corners on the seam, {:.2}% of the view changed", whole.faces(), out.loss));
         out.mesh = whole;
     }
-    if settings.fresh_uvs(source) {
+    let tris = |m: &Mesh| m.flat.len().saturating_sub(2 * m.faces());
+    let (had, has) = (tris(source), tris(&out.mesh));
+    if out.mesh.faces() == 0 || out.mesh.faces() > source.faces() {
+        let note = format!("Your model was already light: it has {} faces, and new quads would be {}. It is kept as it was. To make it lighter with its textures kept, use Reduce for Games (curiomesh lighter).", source.faces(), out.mesh.faces());
+        log(&format!("  {note}"));
+        out.stroke_notes.push(note);
+        out.mesh = Mesh { points: source.points.clone(), indptr: source.indptr.clone(), flat: source.flat.clone(), material: source.material.clone(), materials: source.materials.clone(), ..Default::default() };
+        (out.loss, out.tidy, out.follow) = (0.0, None, None);
+    } else if has > had && work.plane.is_none() && settings.reduce_to.is_none() {
+        let note = format!("Your model was already light: it had {had} triangles, and these faces are {has}. To make it lighter with its textures kept, use Reduce for Games (curiomesh lighter).");
+        log(&format!("  {note}"));
+        out.stroke_notes.push(note);
+    }
+    out.stopped |= near::halted();
+    if out.stopped {
+        if settings.wants_uvs() {
+            log("  No UVs: the job was stopped before them.");
+        }
+    } else if settings.fresh_uvs(source) {
         if !settings.new_uvs {
             log("  The source has no UVs: the result gets New UVs.");
         }
@@ -339,21 +357,24 @@ pub fn finish(source: &Mesh, settings: &Settings, work: &Work, mut out: retopo::
             Err(e) => log(&format!("  No UVs: {e}")),
         }
     } else if settings.wants_uvs() {
-        let report = crate::uv::transfer(source, &mut out.mesh);
-        log(&format!("  {}", report.text()));
-        if let Some(verdict) = newuv::check(&out.mesh, Some(source), None, settings.uv.texture_px) {
-            log(&format!("  {}", verdict.text()));
+        if let Some(report) = crate::uv::transfer(source, &mut out.mesh) {
+            log(&format!("  {}", report.text()));
+            if let Some(verdict) = newuv::check(&out.mesh, Some(source), None, settings.uv.texture_px) {
+                log(&format!("  {}", verdict.text()));
+            }
+        } else {
+            log("  No UVs: the job was stopped before them.");
         }
     }
+    out.stopped |= near::halted();
     out
 }
 
 /// New UVs for `mesh`, as `settings.uv` says, with Keep going when asked: the page is packed again with more effort
 /// while a pass still fills it better, and stops by itself when one gains nothing.
 pub fn unwrap(mesh: &mut Mesh, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<newuv::Verdict, String> {
-    let never = std::sync::atomic::AtomicBool::new(false);
     let started = std::time::Instant::now();
-    let mut layout = newuv::new_uvs(mesh, &[], &settings.uv, &never)?;
+    let mut layout = newuv::new_uvs(mesh, &[], &settings.uv, &near::stop_flag())?;
     log(&format!("  New UVs: {} islands in {:.1} s", layout.charts, started.elapsed().as_secs_f64()));
     keep_packing(mesh, &mut layout, settings, log);
     layout.messages.iter().for_each(|m| log(&format!("  {m}")));
@@ -366,25 +387,27 @@ fn keep_packing(mesh: &Mesh, layout: &mut newuv::Layout, settings: &Settings, lo
         return;
     }
     use std::sync::atomic::{AtomicBool, Ordering};
-    // The time limit is a setting, not a cap: a pass that is cut short hands back the best page it reached.
+    // The time limit is a setting, not a cap: a pass that is cut short (by it or by Stop) hands back the best page it
+    // reached.
+    let job = near::stop_flag();
     let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
     let (started, limit) = (std::time::Instant::now(), settings.uv_time);
     std::thread::scope(|scope| {
-        if limit > 0.0 {
-            scope.spawn(|| {
-                while !done.load(Ordering::Relaxed) && started.elapsed().as_secs_f64() < limit {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                stop.store(!done.load(Ordering::Relaxed), Ordering::Relaxed);
-            });
-        }
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) && !job.load(Ordering::Relaxed) && (limit <= 0.0 || started.elapsed().as_secs_f64() < limit) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            stop.store(!done.load(Ordering::Relaxed), Ordering::Relaxed);
+        });
         let (first, mut passes) = (layout.scale, 0);
         while !stop.load(Ordering::Relaxed) && newuv::keep_going(mesh, layout, &settings.uv, &stop) {
             passes += 1;
             log(&format!("  Keep going, pass {passes}: the islands are {:.2}% bigger than at the start", 100.0 * (layout.scale / first - 1.0)));
         }
         done.store(true, Ordering::Relaxed);
-        if stop.load(Ordering::Relaxed) {
+        if job.load(Ordering::Relaxed) {
+            log("  Keep going stopped: the best page so far is kept.");
+        } else if stop.load(Ordering::Relaxed) {
             log(&format!("  Keep going stopped at its time limit ({limit} s) with the page still improving. A longer limit (uv_time, --uv-time; 0 is no limit) keeps going."));
         } else {
             log(&format!("  Keep going stopped by itself: pass {} gained nothing.", passes + 1));
@@ -394,8 +417,7 @@ fn keep_packing(mesh: &Mesh, layout: &mut newuv::Layout, settings: &Settings, lo
 
 /// New page layout: the islands `mesh` has, packed again.
 pub fn repack(mesh: &mut Mesh, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<newuv::Verdict, String> {
-    let never = std::sync::atomic::AtomicBool::new(false);
-    let mut layout = newuv::repack(mesh, &settings.uv, &never)?;
+    let mut layout = newuv::repack(mesh, &settings.uv, &near::stop_flag())?;
     keep_packing(mesh, &mut layout, settings, log);
     layout.messages.iter().for_each(|m| log(&format!("  {m}")));
     mesh.uv = layout.uv.clone();
@@ -405,26 +427,48 @@ pub fn repack(mesh: &mut Mesh, settings: &Settings, log: &mut dyn FnMut(&str)) -
 /// Write a result as `settings.export` says. With UVs the source's colour textures are named for it, and the maps
 /// asked for are baked first (PNGs next to `path`). Returns how many pieces were written.
 pub fn write(source: &Mesh, mesh: &Mesh, path: &Path, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<usize, String> {
+    let (surfaces, maps) = dress(source, mesh, path, settings, log)?;
+    crate::export::write_maps(&Mesh { surfaces, ..mesh.clone() }, path, &settings.export, &maps)
+}
+
+/// The materials and maps `write` gives a result, baked as asked.
+pub fn dress(source: &Mesh, mesh: &Mesh, path: &Path, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<(Vec<crate::io::Surface>, Vec<crate::export::Maps>), String> {
     let mut maps = vec![crate::export::Maps::default(); mesh.materials.len()];
+    // The materials look as they did: whole where the source's UVs are kept, else their colours and shine without images.
+    let fits = !mesh.uv.is_empty() && !settings.fresh_uvs(source);
+    let mut looks = Mesh { textures: source.textures.clone(), surfaces: source.surfaces.iter().map(|s| if fits { s.clone() } else { s.plain() }).collect(), ..Default::default() };
+    let missing = looks.drop_missing_images();
+    if fits && !missing.is_empty() {
+        log(&format!("  Texture files not found, so they are left out: {}", missing.join(", ")));
+    }
     if !mesh.uv.is_empty() {
-        if !settings.fresh_uvs(source) {
+        if fits {
             // the source's own textures only fit the source's UVs; New UVs get a colour map from a colour bake
-            for (m, texture) in source.textures.iter().enumerate().take(maps.len()) {
-                maps[m].color = texture.clone();
+            // (a .glb takes them with the rest of the material)
+            for (m, map) in maps.iter_mut().enumerate().filter(|_| settings.export.format == crate::export::Format::Obj) {
+                map.color = looks.textures.get(m).cloned().flatten();
+                map.normal = looks.surfaces.get(m).and_then(|s| s.image("/normalTexture"));
             }
         } else if !settings.bake_color && source.textures.iter().any(Option::is_some) {
             log("  The model's colour texture does not fit New UVs: add a colour bake to carry it across.");
         }
-        let baked = crate::bake::bake(source, mesh, settings.bake_size, settings.bake_normal, settings.bake_color, path, log)?;
+        let baked = match crate::bake::bake(source, mesh, settings.bake_size, settings.bake_normal, settings.bake_color, path, log) {
+            Err(_) if near::halted() => {
+                log("  No maps: the job was stopped before them.");
+                vec![]
+            }
+            baked => baked?,
+        };
         for (m, b) in baked.into_iter().enumerate() {
             maps[m].normal = b.normal.or(maps[m].normal.take());
             maps[m].color = b.color.or(maps[m].color.take());
         }
     }
-    crate::export::write_maps(mesh, path, &settings.export, &maps)
+    Ok((looks.surfaces, maps))
 }
 
-/// One whole run: mirror when asked, retopologize, and mirror back.
+/// One whole run: mirror when asked, retopologize, and mirror back. Inside `near::stoppable` it can be stopped at any
+/// time and hands back the best result so far (`stopped` is set), or Err(`retopo::STOPPED`) when there is none yet.
 pub fn run(source: &Mesh, settings: &Settings, mut log: impl FnMut(&str)) -> Result<retopo::Outcome, String> {
     let started = std::time::Instant::now();
     let work = work_on(source, settings, &mut log);

@@ -1,6 +1,49 @@
 # CurioMesh Standalone changelog
 
-## 0.5.0 - not released yet
+## 1.1.0 - 2026-12-27
+
+The number now follows the add-on's: the reducer is the one in CurioMesh 1.1.
+
+- **Make Game-Ready.** One button, or `curiomesh ready IN -o FOLDER`: new quads (at most about 30,000 for a game asset
+  unless you ask for another number), New UVs, the normal and colour maps baked,
+  and three levels (or as many as you ask for), each half as heavy, saved as `NAME_LOD0.glb`, `NAME_LOD1.glb`...
+  The levels share the first one's maps; one those no longer fit gets its own. Then it reads the files back and says
+  whether they are ready, or what is wrong: a view changed too much, bad faces, UVs that overlap, missing textures.
+- **AI agents can use the app.** `curiomesh-gui --agent` is an MCP server: an agent such as Claude Code clicks the buttons
+  by name, opens and saves files and looks at the model, without taking your mouse. Off unless started that way.
+  Every control now has a name, which screen readers use too.
+- **The compare line follows the mouse.** Dragging it moved it a few pixels and then turned the model.
+- **The result comes into view.** When a run ends, the side panel scrolls to its numbers, and to any message.
+- **Reduce for Games.** Lighter copies of a model that already looks right, as triangles, with its own UVs, materials,
+  textures and shading. Ask for a number of triangles, a share, or a distance: the fewest triangles whose shape can't
+  be told apart in a headset from that far away. In the app the copy is shown first and Apply keeps it; Save as LOD set
+  writes it and smaller ones. Command line: `curiomesh lighter IN -o OUT --sizes 20000,25%,3m`.
+- **No bad faces where parts touch.** Parts that share an edge come out whole and small bolts keep some thickness. Of
+  ten free test models the two that had bad faces now have none: a drill press (24 before) and an old compressor (220).
+  The other eight are the same as before.
+- **Kept UVs without flipped faces.** Folded faces next to the seams are repaired: marble bust 29 before, 0 now; horse
+  statue 28 and 0; a rat 36 and 1.
+- **New UVs fill the page.** When many small islands leave most of the page empty, the gap between them is halved until
+  they cover it, and the log says so. The rat's page went from 38% to 60% used, a sailing ship's from 18%
+  to 71%, but its 3,300 islands took 290 s instead of 21.
+- **Opens STL**, binary and text.
+- **Broken files.** Faces with impossible or missing corners are left out with a note, doubled faces no longer matter,
+  and a file that can't be used is refused in words, a Draco-compressed .glb too. A model that is lighter than its new
+  quads would be is kept as it was, and says so.
+- **Stop.** The app's Stop button ends a run at any time and keeps the best result it had by then; in a batch the model
+  in progress is saved the same way and marked "stopped early". It also ends New UVs, Keep going, bakes and Quad Size.
+  On the command line `--stop-after S` does it after S seconds (one model, `batch` and `sizes`).
+- **Undo, redo and History.** Ctrl+Z and Ctrl+Shift+Z go back and forward through everything: opened models, results,
+  options, drawn loops, spot fixes and sizes. The History list jumps to any step, and a step that was undone stays in
+  it when you do something else. It keeps as many steps as memory holds, or a number you set.
+- **Upright** tips the view a quarter turn per click, so a model stored upside down can be stood up too, and double-click keeps it.
+  glTF files open the way up they say they are.
+- **Quad size slider.** Work out sizes makes the result with smaller and bigger quads; the slider shows each one on
+  the model at once, Use this size keeps it, and More sizes in between adds finer steps as often as you like.
+- **Save LOD set.** Saves the size on the slider and smaller ones as `NAME_LOD0`, `NAME_LOD1`, `NAME_LOD2` (as many as
+  you want), each with about half the faces of the one before. Command line: `curiomesh sizes IN -o FOLDER --lods 3`.
+
+## 0.5.0 - 2026-12-05
 
 Up to date with CurioMesh 0.9.9: the add-on's UV kernels and its reducer are compiled in from the same files.
 

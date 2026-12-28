@@ -23,6 +23,35 @@ jobs:
       - name: Unit tests (pure Python; test_turbo skips without a native build)
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
+  blender:
+    # Even Rows starts a second Blender, which only a real Blender can show working. The archive is checked against
+    # the SHA-256 list Blender publishes beside it, as tests/run_blender_tests.ps1 does.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BLENDER: "4.5.10"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Blender
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          cd "$RUNNER_TEMP"
+          site="https://download.blender.org/release/Blender${BLENDER%.*}"
+          name="blender-$BLENDER-linux-x64.tar.xz"
+          curl -fsSL --retry 3 -O "$site/$name" -O "$site/blender-$BLENDER.sha256"
+          grep " $name\$" "blender-$BLENDER.sha256" | sha256sum -c --strict -
+          mkdir blender
+          tar -xf "$name" -C blender --strip-components=1
+      - name: Even Rows in Blender
+        run: |
+          "$RUNNER_TEMP/blender/blender" --background --factory-startup --python-exit-code 1 --python tests/blender_rows.py | tee "$RUNNER_TEMP/rows.log"
+          grep -q "even rows OK" "$RUNNER_TEMP/rows.log"
+      - name: Broken meshes in Blender
+        run: |
+          "$RUNNER_TEMP/blender/blender" --background --factory-startup --python-exit-code 1 --python tests/blender_broken.py | tee "$RUNNER_TEMP/broken.log"
+          grep -q "broken meshes OK" "$RUNNER_TEMP/broken.log"
+
   native:
     runs-on: ubuntu-latest
     steps:

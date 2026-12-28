@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ from mathutils.kdtree import KDTree
 
 from . import guides, live, overlay, region, segments, sliced, symmetry, textures
 from . import loops as edgeloops
-from . import autofix_live, autoretopo, blockout, faceloops, flowedit, hard_surface, hardware, history, jobpack, ladder, multires, organize, profiles, teach, turbo
+from . import autofix_live, autoretopo, blockout, faceloops, flowedit, gamelod, hard_surface, hardware, history, jobpack, ladder, multires, organize, profiles, teach, turbo
 from .triadq import areas, detail, fit, patch
 from . import uv_hooks  # main-only: uv
 from .triadq.budget import density_drop
@@ -141,9 +142,13 @@ state = {
     "fixes": [],  # remembered fixes, when the user's file can't be written
     "fixes_in_memory": False,
     "found": [],  # (fix, match) pairs of remembered fixes that fit the result, best first
-    "lod": None,  # the LOD set being made: {"made": [(name, faces, view change, bake text)]}
+    "lod": None,  # the LOD set being made: {"made": [(name, faces, view change or None, bake text)]}
     "lod_report": "",
-    "applied": "",  # what the last Apply wrote, shown in step 5 until the next search
+    "lod_sizes": [],  # the last LOD set, one plain dict per size (gamelod.make_lods says what is in it; no object, plus "baked"), for the panel
+    "game_ready": None,  # the Game-Ready chain running: {"found": the search report waiting to be written, "budget": LOD0 faces} (game_ready.py)
+    "game_ready_done": None,  # what the last Game-Ready run made: {"lines", "pictures", "folder"}, for the panel
+    "applied": "",  # what the last Apply wrote, shown in step 6 until the next search
+    "applied_to": {},  # {object name: mesh name} it wrote: another mesh picked, or the Apply undone, is no longer "applied"
     "region": None,  # faces of the source (a boolean each) that Selected Faces Only redoes, taken when Start was pressed
     "curve_sig": None,  # what the drawn curves looked like when the search last started: a change restarts it
     "curve_at": 0.0,
@@ -230,6 +235,21 @@ def _profile_update(self, context):
     _redraw_update(self, context)
 
 
+_kind_quiet = False  # Start with Auto sets the Use itself and only records which tile fits
+
+
+def _asset_kind_update(self, context):
+    """A "What is it?" tile sets the Use and the Bake (profiles.ASSET_KINDS). Both stay editable, and Ctrl+Z puts the old ones back."""
+    if _kind_quiet or self.asset_kind not in profiles.ASSET_KINDS:
+        return
+    values = profiles.asset_kind_settings(self.asset_kind)
+    self.use_auto = False
+    self.auto_why = ""
+    self.auto_profile = values["use"]
+    self.bake_detail = values["bake"]
+    _redraw_update(self, context)
+
+
 def _multires_update(self, context):
     """Multires Detail brings the shape back, so the mesh itself can go for clean rows: QuadriFlow, to a low face count."""
     global _applying
@@ -290,7 +310,7 @@ DETAIL_PICK_ITEMS = [
 ]
 CLEANUP_ITEMS = [
     ("QUICK", "Quick", "No extra tidying after the search. Fastest", 0),
-    ("NORMAL", "Normal", "Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended", 1),
+    ("NORMAL", "Normal", "Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces", 1),
     ("THOROUGH", "Thorough", "Also redraws messy patches as grids and evens out the quads. Tidiest; adds a few minutes", 2),
 ]
 
@@ -445,17 +465,20 @@ class CURIOMESH_PG_guided(bpy.types.PropertyGroup):
     auto_instances: bpy.props.BoolProperty(name="Keep Copies as Instances", description="Repeated parts become linked copies that cost no extra geometry; the copies share UVs. Off makes one merged mesh", default=False)
     apply_mode: bpy.props.EnumProperty(name="Result", description="Where Apply writes the result: a new object, or into your own object (Undo brings yours back)", items=APPLY_ITEMS, default="NEW")
     auto_rough: bpy.props.BoolProperty(name="Rough As Texture", description="For rough scans (rock, ground): judges bumps on average. Far fewer faces; bumps smaller than a few pixels are lost", default=False)
+    auto_no_grain: bpy.props.BoolProperty(name="Leave Out Scan Grain", description="On a noisy scan, spends faces on its form and none on the noise. Fine carving, hair and rock texture can go too: bake a normal map to keep them in the shading. Clean models are not touched", default=False)
     auto_parallel: bpy.props.BoolProperty(name="Use Several Cores", description="Works on several parts at once in background copies of Blender. Faster on big meshes; uses more memory", default=True)
     auto_drop_hidden: bpy.props.BoolProperty(name="Leave Out Hidden Pieces", description="Leaves out loose pieces that no camera outside the model can see. The result says how many were left out", default=False)
     auto_baked: bpy.props.BoolProperty(name="Judge After Baking (Experimental)", description="Experimental, Low Poly on scans you will bake: judges the look after baking, so far fewer faces remain. Can leave thin slivers; check the result", default=False)
     auto_chords: bpy.props.BoolProperty(name="Redraw Messy Quads", description="Redraws messy patches as plain grids of quads. Much tidier loops; adds a minute or two, and can stall on models of many loose pieces", default=False)
     auto_tidy: bpy.props.BoolProperty(name="Tidy Quads", description="Evens out the quads after the search, closer to hand-made. Slow, and the shape changes a little more", default=False)
     auto_fix: bpy.props.BoolProperty(name="Auto Fix", description="After the search, each tidy tool finds the spots it is made for and fixes them, keeping only fixes that make the quads better within Most Detail Loss. Every fix is a step you can undo", default=True)
-    auto_redo_rough: bpy.props.BoolProperty(name="Redo Rough Spots", description="Rebuilds the small spots where faces point inward, fold or cross. Adds up to a minute; recommended", default=False)
+    auto_redo_rough: bpy.props.BoolProperty(name="Redo Rough Spots", description="Rebuilds the small spots where faces point inward, fold or cross. Off by default: it adds up to a minute and does not pay off on every mesh. Turn it on when the result has many such faces", default=False)
     keep_uvs: bpy.props.BoolProperty(name="Keep UV Seams", description="Keeps quads inside each piece of your UV map so textures stay in place. Can double the faces; for game assets, baking is usually better", default=False)
     lod0_percent: bpy.props.FloatProperty(name="LOD0", description="Faces of the most detailed LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[0], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
     lod1_percent: bpy.props.FloatProperty(name="LOD1", description="Faces of the middle LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[1], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
     lod2_percent: bpy.props.FloatProperty(name="LOD2", description="Faces of the lightest LOD, as a share of your mesh's faces", default=profiles.LOD_PERCENTS[2], min=0.1, max=100.0, precision=1, subtype="PERCENTAGE")
+    game_faces: bpy.props.IntProperty(name="LOD0 Faces", description="Make Game-Ready Asset: faces of the most detailed LOD. 0 picks a size for the Use you chose (the dialog says how many); any number you type is used as it is, so raise it for a closer look. LOD1 and LOD2 keep their share of it", default=0, min=0, soft_max=200000, max=100_000_000, step=1000)
+    asset_kind: bpy.props.EnumProperty(name="What is it?", description="What the model is. Sets the Use and the Bake for you; both stay editable", items=[("NONE", "Not picked", "No tile picked: the Use decides how the result is judged")] + profiles.ASSET_ITEMS, default="NONE", update=_asset_kind_update)
     bake_detail: bpy.props.EnumProperty(name="Bake Detail", description="On Apply, bakes your mesh's fine detail into textures on the result. Can take minutes", items=BAKE_ITEMS, default="OFF")
     bake_size: bpy.props.EnumProperty(name="Bake Size", description="Width and height of the baked textures. Bigger is sharper and slower", items=BAKE_SIZES, default="2048")
     bake_sets: bpy.props.IntProperty(name="Texture Sets", description="Normal + Color: bakes onto this many sets of maps, each its own material, so a big model keeps detail", default=1, min=1, soft_max=16, max=256)
@@ -589,6 +612,9 @@ def _source_data(obj) -> dict:
     co = np.empty(nv * 3, dtype=np.float64)
     mesh.vertices.foreach_get("co", co)
     co = co.reshape(-1, 3)
+    odd = ~np.isfinite(co).all(axis=1)  # broken files can hold points that are not at a real position
+    if odd.any():
+        co[odd] = co[~odd][0] if not odd.all() else 0.0
     sig = (obj.name, nv, len(mesh.polygons), round(float(co.sum()), 5), mesh.as_pointer())
     cached = state["src"]
     if cached is not None and cached["sig"] == sig:
@@ -601,7 +627,15 @@ def _source_data(obj) -> dict:
     mesh.loops.foreach_get("vertex_index", corners)
     mat = np.zeros(len(starts), dtype=np.int32)
     mesh.polygons.foreach_get("material_index", mat)
-    diag = float(np.linalg.norm(co.max(axis=0) - co.min(axis=0))) or 1.0
+    fine = np.arange(len(starts))
+    if odd.any() and len(starts):  # their faces are left out: where they should be is not known
+        fine = np.flatnonzero(~np.logical_or.reduceat(odd[corners], starts))
+        starts, sizes, mat = starts[fine], sizes[fine], mat[fine]
+    used = np.zeros(nv, dtype=bool)
+    used[corners] = True
+    body = co[used] if used.any() else co  # a stray point far away must not make the welding distance bigger than the details
+    diag = float(np.linalg.norm(np.ptp(body, axis=0))) if nv else 0.0
+    diag = diag or 1.0
     key = np.round(co / (diag * 1e-6)).astype(np.int64)
     _u, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
     inv = inv.reshape(-1)
@@ -642,7 +676,8 @@ def _source_data(obj) -> dict:
         "mat": mat[keep],
         "bvh": None,
         "weld": inv,
-        "keep": keep,
+        "keep": fine[keep],
+        "lost": len(mesh.polygons) - len(fine),
     }
     state["src"] = data
     return data
@@ -1881,7 +1916,7 @@ def _start_segments(context, gs, src, target: int | None = None) -> bool:
     settings = effort_settings(gs)
     baked = gs.auto_baked and gs.auto_profile == "LOW_POLY"
     chords = gs.auto_chords and not baked and (gs.time_limits == "NONE" or loose_pieces(src) <= CHORDS_MOST_PIECES)
-    key = (src["sig"], "AUTO", settings.name, round(gs.auto_detail, 3), target, gs.sym_axis, gs.sym_force, gs.sym_side, gs.sym_offset_use and round(gs.sym_offset, 6), tuple(tweaks(gs).values()), hash(b"".join(line.tobytes() for line in lines)), None if paint is None else (hash(paint.tobytes()), gs.density_strength), charts is None, gs.auto_tidy, gs.auto_redo_rough, chords, gs.auto_method, gs.auto_output, gs.auto_style, gs.auto_rough, gs.auto_drop_hidden, baked, gs.region_use and state["region"] is not None and hash(state["region"].tobytes()), hash(b"".join(line.tobytes() for found in drawn.values() for line in found)), gs.loop_count, gs.bend_loops, gs.loop_gap, tuple(hard_surface.job_flags(gs).values()))
+    key = (src["sig"], "AUTO", settings.name, round(gs.auto_detail, 3), target, gs.sym_axis, gs.sym_force, gs.sym_side, gs.sym_offset_use and round(gs.sym_offset, 6), tuple(tweaks(gs).values()), hash(b"".join(line.tobytes() for line in lines)), None if paint is None else (hash(paint.tobytes()), gs.density_strength), charts is None, gs.auto_tidy, gs.auto_redo_rough, chords, gs.auto_method, gs.auto_output, gs.auto_style, gs.auto_rough, gs.auto_no_grain, gs.auto_drop_hidden, baked, gs.region_use and state["region"] is not None and hash(state["region"].tobytes()), hash(b"".join(line.tobytes() for found in drawn.values() for line in found)), gs.loop_count, gs.bend_loops, gs.loop_gap, tuple(hard_surface.job_flags(gs).values()))
     state["curve_sig"], state["curve_at"] = _curve_sig(gs), 0.0
     if state["work"] is not None and state["work"]["key"] == key:
         return True
@@ -1937,7 +1972,9 @@ def make_job(context, gs, src, inputs, detail: float | None = None, style: str |
     autoretopo.set_time_limits(gs.time_limits)
     if not turbo.limit_threads(settings.threads) and settings.threads:
         note = (note + " | " if note else "") + "Turbo's thread limit applies after Blender restarts"
-    job = autoretopo.AutoJob(context, co, faces, mat, detail, target // 2 if mirror and target else target, state["auto_cache"][1], mirror, note, lines, lambda p: bvh.find_nearest(Vector(p))[0], None if paint is None else density_drop(paint, gs.density_strength), tidy=gs.auto_tidy, chords=chords, method="AUTO" if baked else gs.auto_method, output="QUADS" if baked else gs.auto_output, strips=strips, outside=outside, style=style or gs.auto_style, settings=settings, checkpoint=saved, rough=gs.auto_rough, drop_hidden=gs.auto_drop_hidden, baked=baked, parallel=gs.auto_parallel and not quiet, redo_rough=gs.auto_redo_rough, tweak=tweaks(gs), hard=hard_surface.job_flags(gs))
+    job = autoretopo.AutoJob(context, co, faces, mat, detail, target // 2 if mirror and target else target, state["auto_cache"][1], mirror, note, lines, lambda p: bvh.find_nearest(Vector(p))[0], None if paint is None else density_drop(paint, gs.density_strength), tidy=gs.auto_tidy, chords=chords, method="AUTO" if baked else gs.auto_method, output="QUADS" if baked else gs.auto_output, strips=strips, outside=outside, style=style or gs.auto_style, settings=settings, checkpoint=saved, rough=gs.auto_rough, drop_hidden=gs.auto_drop_hidden, baked=baked, parallel=gs.auto_parallel and not quiet, redo_rough=gs.auto_redo_rough, tweak=tweaks(gs), hard=hard_surface.job_flags(gs), no_grain=gs.auto_no_grain)
+    if src.get("lost"):
+        job.note = (job.note + " | " if job.note else "") + f"Left out {src['lost']:,} faces with points that are not at a real position"
     if gs.auto_chords and not chords and not baked:
         job.note = (job.note + " | " if job.note else "") + f"Redraw Messy Quads was left off: {loose_pieces(src):,} loose pieces, where it can take very long. Time Limits: No Limit runs it anyway"
     if resume:
@@ -2046,7 +2083,7 @@ def _start_boolean(context, gs, source, src, coarser: float = 1.0) -> bool:
 def _auto_slice():
     """Run the search in short slices with gaps between them, so Blender stays usable. Ends when the job does."""
     work = state["work"]
-    if work is None or not isinstance(work["runner"], (autoretopo.AutoJob, blockout.BlockoutJob, segments.PartJob)) or not work["runner"].busy:
+    if work is None or not isinstance(work["runner"], (autoretopo.AutoJob, blockout.BlockoutJob, segments.PartJob, LodRun)) or not work["runner"].busy:
         return None
     work["runner"].step()
     cfg = getattr(work["runner"], "cfg", None)  # a part redo has no effort settings of its own: it ran once and the timer died
@@ -2079,6 +2116,17 @@ def _collect_work(context) -> None:
         state["message"] = runner.status()
         if not runner.busy and not runner.committed:
             segments.commit(runner)
+        overlay.tag_redraw()
+        return
+    if isinstance(runner, LodRun):
+        state["message"] = runner.stage
+        if not runner.busy:
+            state["work"] = None
+            if runner.failed:
+                state.update(lod=None, message=runner.failed)
+            else:
+                _lod_end(context, source)
+                history._push("Make LOD Set")
         overlay.tag_redraw()
         return
     if isinstance(runner, (autoretopo.AutoJob, blockout.BlockoutJob)):
@@ -3081,9 +3129,9 @@ def _bake_result(source, out, gs, new_uvs: bool) -> str:
     return sliced.finish(_bake_result_steps(source, out, gs, new_uvs))
 
 
-def _bake_result_steps(source, out, gs, new_uvs: bool):
+def _bake_result_steps(source, out, gs, new_uvs: bool, color: bool | None = None):
     """Bake on Apply, as timer steps (`sliced`: the unwrap runs in short pieces). A failed bake leaves the result as it
-    was: the quads are still good. Returns text for the report."""
+    was: the quads are still good. `color`: bake it, whatever Bake Detail says. Returns text for the report."""
     src = _source_data(source)
     co = np.empty(len(out.data.vertices) * 3, dtype=np.float64)
     out.data.vertices.foreach_get("co", co)
@@ -3098,7 +3146,7 @@ def _bake_result_steps(source, out, gs, new_uvs: bool):
             material = slot.material
             slot.link = "DATA"
             slot.material = material
-    color = gs.bake_detail == "NORMAL_COLOR"
+    color = gs.bake_detail != "NORMAL" if color is None else color  # Off comes here only for a LOD whose own texture no longer fits
     try:
         if color and gs.bake_sets > 1:
             piece = segments.seg["piece"]
@@ -3108,7 +3156,8 @@ def _bake_result_steps(source, out, gs, new_uvs: bool):
             images = yield from textures.bake_detail_steps(source, out, with_color=color, resolution=int(gs.bake_size), cage=cage, new_uvs=new_uvs)
     except Exception as exc:  # the bake has its own rollback, and the quads are worth keeping
         return f". Bake failed: {exc}"
-    sets = f" in {len(images) // 2} texture sets" if color and len(images) > 2 else ""
+    normals = sum(1 for image in images if image.name.endswith("_CurioMesh_Normal") or "_CurioMesh_Normal." in image.name)
+    sets = f" in {normals} texture sets" if normals > 1 else ""
     done = f", {len(images)} textures baked at {gs.bake_size}{sets} (a Triangulate modifier keeps the bake's triangles on export)"
     return done + (" | Stopped: Smart Project made the bake UVs" if sliced.stopped() else "")
 
@@ -3174,30 +3223,127 @@ def _lod_next(context, source) -> None:
     """Start the next size of the LOD set. What the first one measured is reused, so only it does the full search."""
     gs = context.scene.curiomesh_guided
     src = _source_data(source)
-    targets = profiles.lod_targets((gs.lod0_percent, gs.lod1_percent, gs.lod2_percent), len(src["faces"]))
+    targets = _lod_targets(gs, len(src["faces"]))
     stop_work()
     state["auto_base"] = None
     _start_segments(context, gs, src, targets[len(state["lod"]["made"])])
 
 
-def _lod_finished(context, source, report) -> None:
-    """One size is done: write its object, and go on to the next or end the set."""
+def _lod_targets(gs, faces: int) -> list[int]:
+    """Faces to land on per LOD: the percents, held to the Game-Ready face budget while that button makes the set."""
+    targets = profiles.lod_targets((gs.lod0_percent, gs.lod1_percent, gs.lod2_percent), faces)
+    ready = state["game_ready"]
+    return profiles.fit_budget(targets, ready["budget"]) if ready is not None else targets
+
+
+def _lod_write_steps(context, source, report):
+    """Write the size just found as its object, with UVs and bake, as timer steps. Returns its level."""
     gs = context.scene.curiomesh_guided
     lod = state["lod"]
     level = len(lod["made"])
     name = profiles.lod_name(source.name, level)  # old LODs were removed by the operator, so the name is free unless the user took it
-    out, baked = _write_result(context, source, state["res"], gs, name)
+    out, baked = yield from _write_result_steps(context, source, state["res"], gs, name)
     out["curiomesh_lod"] = level
     out["curiomesh_view_change"] = report["loss"]
     lod["made"].append((out.name, report["faces"], report["loss"], baked))
-    if level < profiles.LOD_LEVELS - 1:
-        _lod_next(context, source)
-        return
-    made = lod["made"]
+    return level
+
+
+def lods_from_mesh() -> bool:
+    """LOD1 and lower come straight from your mesh as triangles, all in one go. Not in a Blockout or Hulls set: each of
+    its levels is solids with fewer sides."""
+    return not _blockout_result()
+
+
+def lod_rest_steps(context, source, say=sliced.tick, stopped=sliced.stopped):
+    """Every size after LOD0, as timer steps: triangles made straight from your mesh, at the size asked for, with its UVs
+    and textures where they still fit and a new map where they don't. False when stopped."""
+    gs = context.scene.curiomesh_guided
+    lod = state["lod"]
+    targets = _lod_targets(gs, len(_source_data(source)["faces"]))
+    first = bpy.data.objects.get(lod["made"][0][0])
+    say("Making the smaller sizes", 0.0)
+    yield
+    # A target is in faces and LOD0's are quads: two triangles each, so the sizes keep their ratios.
+    report = yield from gamelod.lod_steps(source, [2 * faces for faces in targets[1:]], names=[profiles.lod_name(source.name, level) for level in range(1, len(targets))],
+                                          close_gaps="AUTO", also=() if first is None else (first,), progress=lambda _stage, words: say(words), stopped=stopped)  # fmt: skip
+    if report is None:
+        return False
+    sizes = report["levels"]
+    todo = [size.pop("object") for size in sizes]
+    for level, out in enumerate(todo, 1):
+        out["curiomesh_lod"] = level
+    if first is not None:
+        name, faces, _loss, baked = lod["made"][0]
+        first.data.calc_loop_triangles()
+        kept = "NEW" if gs.bake_detail != "OFF" else "KEEP"
+        state["lod_sizes"].append({**report["also"][0], "faces": faces, "triangles": len(first.data.loop_triangles), "asked": targets[0], "reached": not short_of_target(targets[0], faces),
+                                   "gaps": {"closed": 0, "widest": 0.0, "at": []}, "maps": {"choice": kept, "why": "", "wrong_share": 0.0}, "reasons": [], "baked": baked})  # fmt: skip
+    try:
+        for level, size in enumerate(sizes, 1):
+            baked = ""
+            if gs.bake_detail != "OFF" or size["maps"]["choice"] == "NEW":
+                say(f"Baking LOD{level}", level / len(targets))
+                yield
+                baked = yield from _bake_result_steps(source, todo[0], gs, size["maps"]["choice"] != "KEEP")
+                if stopped():
+                    return False
+            lod["made"].append((todo.pop(0).name, size["triangles"], None, baked))
+            state["lod_sizes"].append({**size, "baked": baked})
+    finally:
+        gamelod.remove(todo)  # stopped: a size without its map would show the wrong texture
+    lod["notes"] = report["notes"]
+    return True
+
+
+class LodRun:
+    """`lod_rest_steps` for Make LOD Set, run by the same timer, Stop, progress bar and script calls as a search."""
+
+    warnings, output, output_id, progress = (), None, 0, (0, 0)
+
+    def __init__(self, context, source):
+        self.busy, self.failed = True, ""
+        self.stage, self.fraction, self.started = "Making the smaller sizes", 0.0, time.perf_counter()
+        self._stop = False
+        self._steps = lod_rest_steps(context, source, self._say, lambda: self._stop)
+
+    def _say(self, stage, fraction=None) -> None:
+        self.stage, self.fraction = stage, self.fraction if fraction is None else fraction
+
+    def step(self, seconds: float = sliced.SLICE_S) -> None:
+        if not self.busy:
+            return
+        try:
+            done, _made = sliced.run_slice(self._steps, seconds)
+            self.busy = not done
+        except Exception as exc:
+            self.busy, self.failed = False, f"The smaller sizes failed: {exc}"
+
+    def wait(self) -> None:
+        while self.busy:
+            self.step()
+
+    def stop(self) -> None:
+        self._stop, self.busy = True, False
+        self._steps.close()
+
+    def seconds_left(self):
+        return None
+
+
+def _lod_end(context, source) -> None:
+    """The last size is written: say what was made and select the first."""
+    gs = context.scene.curiomesh_guided
+    made, rest = state["lod"]["made"], state["lod"].get("notes", ())
     gs.enabled = False  # removes the preview, stops the timer
-    wanted = profiles.lod_targets((gs.lod0_percent, gs.lod1_percent, gs.lod2_percent), len(state["src"]["faces"])) if state.get("src") is not None else [0] * len(made)
-    notes = [short_of_target(want, faces) for want, (_n, faces, _l, _b) in zip(wanted, made)]
-    state["lod_report"] = " | ".join(f"{name}: {faces:,} faces, view changed by {loss:.1f}%{bake}" for name, faces, loss, bake in made)
+    wanted = _lod_targets(gs, len(state["src"]["faces"])) if state.get("src") is not None else [0] * len(made)
+    notes = [short_of_target(want, faces) for want, (_n, faces, loss, _b) in zip(wanted, made) if loss is not None]
+    state["lod_report"] = " | ".join(f"{name}: {faces:,} faces, view changed by {loss:.1f}%{bake}" for name, faces, loss, bake in made if loss is not None)
+    metres = context.scene.unit_settings.scale_length or 1.0
+    for size in state["lod_sizes"][1:]:
+        state["lod_report"] += f" | {gamelod.size_words(size, metres)}"
+    for note in rest:
+        state["lod_report"] += f" | {note}"
     if any(notes):
         state["lod_report"] += " | " + next(n for n in notes if n) + (" (the smaller sizes share this limit)" if sum(map(bool, notes)) > 1 else "")
     bpy.ops.object.select_all(action="DESELECT")
@@ -3207,10 +3353,55 @@ def _lod_finished(context, source, report) -> None:
         context.view_layer.objects.active = first
 
 
+def _lod_finished(context, source, report) -> None:
+    """One size is done: write its object, and go on to the next or end the set."""
+    if state["game_ready"] is not None:  # Make Game-Ready Asset writes each size itself, in slices, so Blender stays usable (game_ready.py)
+        state["game_ready"]["found"] = report
+        return
+    level = sliced.finish(_lod_write_steps(context, source, report))
+    if lods_from_mesh():
+        stop_work()
+        state["work"] = {"key": (state["sig"], "LOD"), "runner": LodRun(context, source), "seen": 0, "areas": [], "cent": None, "charts": None}
+        if not bpy.app.timers.is_registered(_auto_slice):
+            bpy.app.timers.register(_auto_slice, first_interval=0.0)
+        return
+    if level < profiles.LOD_LEVELS - 1:
+        _lod_next(context, source)
+        return
+    _lod_end(context, source)
+
+
+def _lods_begin(context):
+    """Start a LOD set for the active mesh: replace this button's old LODs, then start the first search. Returns (source, replaced)."""
+    if context.object is not None and context.object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    gs = _gs(context)
+    source = _source_mesh(context)
+    state["source"] = source.name
+    stop_work()
+    remove_preview()
+    old = [obj for level in range(profiles.LOD_LEVELS) if (obj := bpy.data.objects.get(profiles.lod_name(source.name, level))) is not None and "curiomesh_lod" in obj]
+    for obj in old:  # made by this button before: the names must stay free for the engine's import
+        mesh = obj.data
+        bpy.data.objects.remove(obj)
+        if mesh is not None and mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    state.update(region=None, lod_report="", lod_sizes=[], lod=None)
+    gs["bool_on"] = False
+    gs.scope = "AUTO"
+    if not gs.enabled:
+        gs.enabled = True
+    state["lod"] = {"made": []}
+    _lod_next(context, source)
+    state["sig"] = _signature(context, source)
+    state["dirty"] = False
+    return source, len(old)
+
+
 class _AskFirst:
     """Mixin: a long job asks first, in a small dialog with the cheaper ways, unless this session was told not to ask."""
 
-    dont_ask: bpy.props.BoolProperty(name="Don't ask again this session", default=False, options={"SKIP_SAVE"})
+    dont_ask: bpy.props.BoolProperty(name="Don't ask again this session", description="Long jobs start without this question until you close Blender", default=False, options={"SKIP_SAVE"})
 
     def _question(self, context) -> list[str]:
         """Lines for the dialog, or an empty list when the job is short enough to just run."""
@@ -3249,42 +3440,21 @@ def _ask_lines(context, bakes: int = 1, applying: bool = False) -> list[str]:
 class CURIOMESH_OT_guided_make_lods(_AskFirst, bpy.types.Operator):
     bl_idname = "curiomesh.guided_make_lods"
     bl_label = "Make LOD Set"
-    bl_description = "Make three new objects named for game engines (_LOD0, _LOD1, _LOD2), each a Reduce To of your mesh at the percents here. LODs this button made before for this mesh are replaced (Ctrl+Z brings them back). Blender stays usable, and only the first needs the full search. Uses your UV and bake settings"
+    bl_description = "Make three new objects named for game engines (_LOD0, _LOD1, _LOD2), at the percents here. LOD0 is quads. The smaller ones are triangles made straight from your mesh: they keep your textures where they still fit and bake a new map where they don't. The report says from how far away a headset shows each size's error. LODs this button made before for this mesh are replaced (Ctrl+Z brings them back)"
     bl_options = {"UNDO", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return _source_mesh(context) is not None
+        return overlay.need(cls, (_source_mesh(context) is not None, "Click a mesh in the 3D view first"))
 
     def _question(self, context):
         return _ask_lines(context, bakes=profiles.LOD_LEVELS)
 
     def execute(self, context):
         self._remember()
-        if context.object is not None and context.object.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
-        gs = _gs(context)
-        source = _source_mesh(context)
-        state["source"] = source.name
-        stop_work()
-        remove_preview()
-        old = [obj for level in range(profiles.LOD_LEVELS) if (obj := bpy.data.objects.get(profiles.lod_name(source.name, level))) is not None and "curiomesh_lod" in obj]
-        for obj in old:  # made by this button before: the names must stay free for the engine's import
-            mesh = obj.data
-            bpy.data.objects.remove(obj)
-            if mesh is not None and mesh.users == 0:
-                bpy.data.meshes.remove(mesh)
-        if old:
-            self.report({"INFO"}, tr(f"Replacing {len(old)} old LOD object(s); Ctrl+Z brings them back"))
-        state.update(region=None, lod_report="", lod=None)
-        gs["bool_on"] = False
-        gs.scope = "AUTO"
-        if not gs.enabled:
-            gs.enabled = True
-        state["lod"] = {"made": []}
-        _lod_next(context, source)
-        state["sig"] = _signature(context, source)
-        state["dirty"] = False
+        _source, replaced = _lods_begin(context)
+        if replaced:
+            self.report({"INFO"}, tr(f"Replacing {replaced} old LOD object(s); Ctrl+Z brings them back"))
         return {"FINISHED"}
 
 
@@ -3296,7 +3466,7 @@ class CURIOMESH_OT_guided_apply(_AskFirst, sliced.SlicedOp, bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return state["res"] is not None and state_source() is not None
+        return overlay.need(cls, (state["res"] is not None, "Make a result first with Start"), (state_source() is not None, "The mesh this result was made from is gone. Press Ctrl+Z to bring it back"))
 
     job_name = "Writing the result"
 
@@ -3327,6 +3497,7 @@ class CURIOMESH_OT_guided_apply(_AskFirst, sliced.SlicedOp, bpy.types.Operator):
                 obj.select_set(True)
             context.view_layer.objects.active = made[0]
             state["applied"] = f"{len(res['faces']):,} faces written to {len(made):,} objects named {source.name}_Part"
+            state["applied_to"] = {obj.name: obj.data.name for obj in made}
             self.report({"INFO"}, tr(state["applied"]))
             return {"FINISHED"}
         # Keep Copies as Instances: one mesh per repeated part. Not with a bake or kept UV seams, which work on one mesh.
@@ -3390,6 +3561,7 @@ class CURIOMESH_OT_guided_apply(_AskFirst, sliced.SlicedOp, bpy.types.Operator):
             baked = f", in {placed + 1} objects sharing {len(instances['groups']) + 1} meshes"
         state["applied"] = f"{count:,} faces written to {out.name}{baked}{levels}"
         state["applied"] += uv_stop
+        state["applied_to"] = {out.name: out.data.name}
         self.report({"WARNING"} if baked.startswith("Bake failed") or sliced.stopped() else {"INFO"}, tr(state["applied"]))
         return {"FINISHED"}
 
@@ -3414,7 +3586,7 @@ class CURIOMESH_OT_guided_auto_start(_AskFirst, bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _source_mesh(context) is not None
+        return overlay.need(cls, (_source_mesh(context) is not None, "Click a mesh in the 3D view first"))
 
     def _question(self, context):
         return _ask_lines(context)
@@ -3962,7 +4134,7 @@ def progress_info(kind: str | None = None):
             return None
         left = runner.seconds_left()
         return runner.fraction, runner.stage + (f", about {_clock(left)} left" if left is not None else "")
-    if isinstance(runner, (autoretopo.AutoJob, blockout.BlockoutJob)):
+    if isinstance(runner, (autoretopo.AutoJob, blockout.BlockoutJob, LodRun)):
         if kind == "BOOL":
             return None
         left = runner.seconds_left()
@@ -4023,7 +4195,7 @@ class CURIOMESH_UL_guided_points(bpy.types.UIList):
 
 
 def _is_problem(message: str) -> bool:
-    return any(w in message for w in ("skipped", "error", "Error", "failed", "Would make")) or message.startswith(("Select", "Place", "Nothing", "Points Only"))
+    return re.search("skipped|error|failed|would make|could not|couldn.t|out of memory|not enough memory|stopped: ", message, re.I) is not None or message.startswith(("Select", "Place", "Nothing", "Points Only"))
 
 
 class CURIOMESH_OT_multires_detail(bpy.types.Operator):
@@ -4054,7 +4226,7 @@ class CURIOMESH_OT_guided_auto_all(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _source_mesh(context) is not None
+        return overlay.need(cls, (_source_mesh(context) is not None, "Click a mesh in the 3D view first"))
 
     def execute(self, context):
         if context.object is not None and context.object.mode != "OBJECT":
@@ -4070,6 +4242,12 @@ class CURIOMESH_OT_guided_auto_all(bpy.types.Operator):
             gs.multires_levels = choice["levels"]
             gs.multires_on = True
         gs.bake_detail, gs.bake_size = choice["bake"], choice["bake_size"]
+        global _kind_quiet
+        _kind_quiet = True
+        try:
+            gs.asset_kind = choice["asset"]  # records the tile that fits; the Use and Bake above are Auto's own pick
+        finally:
+            _kind_quiet = False
         gs.auto_why = choice["why"]
         gs.use_auto = True
         return {"CANCELLED"} if bpy.ops.curiomesh.guided_auto_start("INVOKE_DEFAULT") == {"CANCELLED"} else {"FINISHED"}  # may ask first when the job is long
@@ -4112,7 +4290,7 @@ def _draw_thanks(layout) -> None:
         layout.operator("wm.url_open", text="Report a Problem", icon="ERROR").url = problem_url()
         return
     box = layout.box()
-    box.label(text="Did CurioMesh help? A star helps others find it.", icon="SOLO_ON")
+    overlay.wrap_label(box.column(align=True), "Did CurioMesh help? A star helps others find it.", icon="SOLO_ON", width=32, limit=3)
     row = box.row(align=True)
     row.operator("wm.url_open", text="Star on GitHub", icon="SOLO_ON").url = REPO_URL
     row.operator("wm.url_open", text="Report a Problem", icon="ERROR").url = problem_url()

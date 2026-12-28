@@ -16,6 +16,7 @@ import numpy as np
 
 TURNED_DEG = 20.0
 DEPTH_PIXELS = 2.0  # a surface may move this many pixels towards or away from the camera
+CLOSER = (15.0, 1.0)  # the same two for a scan with its grain taken off: only form is left to judge, so it is judged more closely
 ROUGH_BLOCK = 4  # pixels per side of a block
 ROUGH_SPREAD = 0.94  # a block is rough if the average of its unit normals is shorter than this: about 20 degrees of spread
 SIDES = tuple((x, y, z) for x, y, z in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))) + tuple((x, y, z) for x in (1, -1) for y in (1, -1) for z in (1, -1))
@@ -34,29 +35,30 @@ def _per_pixel(blocks: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return out
 
 
-def surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel: float, rough: bool = False) -> np.ndarray:
-    """The pixels showing both meshes where the surface has turned or moved. A is the source."""
+def surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel: float, rough: bool = False, limits: tuple[float, float] = (TURNED_DEG, DEPTH_PIXELS)) -> np.ndarray:
+    """The pixels showing both meshes where the surface has turned or moved past `limits` (degrees, pixels). A is the source."""
 
+    most_turned = math.cos(math.radians(limits[0]))
     both = hit_a & hit_b
     facing = (normal_a * normal_b).sum(axis=2)
-    turned = np.abs(facing) < math.cos(math.radians(TURNED_DEG))  # winding isn't shape
+    turned = np.abs(facing) < most_turned  # winding isn't shape
     if rough:
         count = _block_sum(hit_a.astype(np.float64))
         spread = np.linalg.norm(_block_sum(normal_a * hit_a[..., None]), axis=2) < ROUGH_SPREAD * count
         is_rough = _per_pixel(spread & (count > 0), both.shape)
         same_way = normal_b * np.where(facing < 0.0, -1.0, 1.0)[..., None]
         sum_a, sum_b = _block_sum(normal_a * both[..., None]), _block_sum(same_way * both[..., None])
-        apart = (sum_a * sum_b).sum(axis=2) < math.cos(math.radians(TURNED_DEG)) * np.linalg.norm(sum_a, axis=2) * np.linalg.norm(sum_b, axis=2)
+        apart = (sum_a * sum_b).sum(axis=2) < most_turned * np.linalg.norm(sum_a, axis=2) * np.linalg.norm(sum_b, axis=2)
         turned = np.where(is_rough, _per_pixel(apart, both.shape), turned)
-    return both & (turned | (np.abs(depth_a - depth_b) > DEPTH_PIXELS * pixel))
+    return both & (turned | (np.abs(depth_a - depth_b) > limits[1] * pixel))
 
 
-def picture_counts(reference, other, pixel: float, rough: bool = False) -> tuple[int, int]:
+def picture_counts(reference, other, pixel: float, rough: bool = False, limits: tuple[float, float] = (TURNED_DEG, DEPTH_PIXELS)) -> tuple[int, int]:
     """(pixels a viewer would see as different in outline, direction or depth, pixels showing the object)."""
 
     wrong, total = 0, 0
     for (hit_a, normal_a, depth_a, _face_a), (hit_b, normal_b, depth_b, _face_b) in zip(reference, other):
-        wrong += int(surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel, rough).sum()) + int((hit_a ^ hit_b).sum())
+        wrong += int(surface_changed(hit_a, normal_a, depth_a, hit_b, normal_b, depth_b, pixel, rough, limits).sum()) + int((hit_a ^ hit_b).sum())
         total += int((hit_a | hit_b).sum())
     return wrong, total
 

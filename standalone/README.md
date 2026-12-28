@@ -23,7 +23,7 @@ Download the zip for your system from the
 
 ## Use the app
 
-1. **Open a model.** Drop an OBJ, glTF, GLB or PLY file on the window, or click Open a model. You can also drop the
+1. **Open a model.** Drop an OBJ, glTF, GLB, PLY or STL file on the window, or click Open a model. You can also drop the
    file on the program's icon.
 2. **Say what it's for.** Game asset keeps few faces and lets up to 6% of the view change. Scan cleanup keeps
    more detail (2%). Your own limit sets any other share, and Aim for a face count asks for a number of faces
@@ -39,6 +39,33 @@ Download the zip for your system from the
    the last fix. Only that spot changes: everything outside it stays exactly as it was, with no cracks at the edge.
    A fix that would add bad faces isn't made, and says why. The numbers, verdict and spot list update after each fix.
 7. **Save OBJ.** Save issue report writes the same list as JSON.
+
+**Make Game-Ready** does it all at once: quads, new UVs, baked normal and colour maps, and lighter levels, saved as .glb
+files in a folder you choose. A card then says whether they are ready, or what is still wrong. Undo brings back the
+result you had; the files stay.
+
+**Reduce for Games** is for a model that already looks right and only needs fewer triangles. It keeps the model's own
+UVs, materials and textures. Make lighter copy shows it next to the model, and nothing changes until Apply.
+
+## Let an AI agent use the app
+
+Started with `--agent`, the app takes orders from an AI agent (Claude Code, or any program that speaks
+[MCP](https://modelcontextprotocol.io)). Add it to your agent's MCP servers:
+
+```json
+{ "mcpServers": { "curiomesh": { "command": "C:/path/to/curiomesh-gui.exe", "args": ["--agent"] } } }
+```
+
+The agent sees the buttons by name and can click them, set sliders, press keys, turn the model, open and save files, wait
+for long work and take pictures of the window. You watch it work, and your own mouse stays free. Add `"--background"`
+to keep the window off your screens.
+
+- It is off unless you start the app this way, and it talks only to the program that started it: nothing listens on
+  the network.
+- It can open files, and save where it is told to. It writes over a file only when told to with `replace`.
+- The app closes when the agent does, so save what you want to keep.
+
+For scripts without a window, use the command line below.
 
 ## How much may the view change?
 
@@ -105,12 +132,12 @@ curiomesh batch models/ -o done/ --use game-asset
 curiomesh batch a.glb b.obj c.ply -o done/ --engine roblox --jobs 2
 ```
 
-Give files, folders (every .obj, .gltf, .glb and .ply directly inside), or both. Each result is written as
+Give files, folders (every .obj, .gltf, .glb, .ply and .stl directly inside), or both. Each result is written as
 `NAME_curiomesh.obj` (or `.glb`) in the `-o` folder, with the same settings for every model. A model that can't be
 read or fails is noted and the rest carry on. When all are done, `curiomesh_report.json` and `curiomesh_report.csv` in
 the same folder list per model: faces, quads and triangles, how much of the view changed, bad faces, issue spots, time,
-and ok or failed. `--jobs N` works on N models at once (default 1, at most half your processor cores). The program
-exits with code 1 when any model failed.
+and ok, stopped early, cancelled or failed. `--jobs N` works on N models at once (default 1, at most half your processor cores). The program
+exits with code 1 when any model failed or was stopped.
 
 ### Quad sizes: `sizes`
 
@@ -120,7 +147,33 @@ curiomesh sizes model.glb --detail 6 -o sizes/
 
 Works out the model at 7 detail values around `--detail` (a quarter of it up to four times it), from small quads to
 big ones, and prints each one's faces and view change. Sizes that another size beats on both counts are left out.
-With `-o` each size worth keeping is saved, so you can pick by eye.
+With `-o` each size worth keeping is saved, so you can pick by eye. With `--lods 3` it saves a LOD set instead:
+`NAME_LOD0` is the result at `--detail`, and each next file has about half the faces of the one before.
+
+### Everything for a game: `ready`
+
+```
+curiomesh ready statue.glb -o game/ --lods 3 --bake-size 2048
+```
+
+Retopology, New UVs, normal and colour maps, and N levels, each with half the triangles of the one before, as .glb. All
+the settings below work. Level 0 gets at most about 30,000 faces (Scan Cleanup 50,000, Low Poly 10,000) unless
+`--reduce-to` asks for another number. It ends with "Ready for your game", "Ready, but check this first" or "Not ready yet" and the
+reasons. "Not ready yet" exits with code 1. It can't judge everything: look at the model in your engine too. Every level
+carries its own copy of the maps inside its file. The distance next to a level is where its shape can't be told from
+level 0's.
+
+### Lighter copies: `lighter`
+
+```
+curiomesh lighter prop.glb -o prop_light.glb --sizes 50%,20000,3m
+```
+
+Fewer triangles for a model that already looks right, with its UVs, materials, textures and shading kept. A size is a
+share, a number of triangles, or a distance in metres: the fewest triangles whose shape can't be told apart in a headset
+from there (`--ppd` sets the headset; shading and texture changes can be seen from further away). Several sizes are saved
+as `prop_light_LOD0`, `_LOD1` and so on. `--close-gaps auto` lets small gaps and tunnels close, which a model full of tiny
+holes needs to get really light. When the textures would sit wrong at a size, it says on how much of the surface.
 
 ### Settings and presets
 
@@ -130,6 +183,7 @@ With `-o` each size worth keeping is saved, so you can pick by eye.
 | `--settings FILE.json` | Settings from a file. Keys left out keep their defaults. |
 | `--detail P` | Keep the fewest faces whose view changes by at most P percent. Default 6. |
 | `--reduce-to N` | Aim for about N faces instead. |
+| `--stop-after S` | Stop the work after S seconds and keep the best result so far (one model, `batch` and `sizes`). |
 | `--mirror auto`, `x`, `y` or `z` | Solve one half, mirror it and close the seam, so both sides are the same. `auto` mirrors only when the model is symmetric (90% of it matches its mirror); naming an axis needs 70%. |
 | `--no-rows` | Keep every part as reduced; don't try even rows of quads on smooth parts. |
 | `--tidy T` | Tidy Up, 0 to 1 (default 0): fewer poles. 0.5 is one round, 1 is two rounds and spun edges. See below. |
@@ -226,7 +280,7 @@ drift and flipped faces against the source's own.
   `--bake color` to paint it onto the new ones; without that, the result names no colour texture.
 - **How UVs are carried over.** Each corner of the result takes the UV of the nearest point on the source. A face
   that lands across a UV seam takes the UV island under its centre, and its other corners are looked up again on
-  that island only. A corner on a seam has one UV per face, as in the source.
+  that island only. A corner on a seam has one UV per face, as in the source. Faces that come out folded over are repaired.
 - **The normal map** holds the source's smooth surface where the result is flatter: a game engine shows that detail
   on the result. Each texel looks along the result's normal for the source surface (both ways, within a distance a
   bit larger than the gap between the two), or takes the nearest source point. It is tangent-space, OpenGL style
@@ -275,13 +329,16 @@ results here have 5-9% more faces.
 - The Blender add-on still does more: part-by-part sizing, rows of loops beside a drawn loop, repair, Redo Rough
   Spots, Seam Fit Light, Cut here / Join here, the Tidy Tools, Face Loops, Auto Fix and History. The standalone
   writes no FBX.
-- New UVs fill less of the page when the result is thousands of small pieces: a sailing ship's 3,100 islands use
-  19% of it, where a marble bust's 36 use 64%. Each island needs its gap. A smaller `--uv-clean` narrows the gap.
+- When the result is thousands of small pieces, New UVs narrow the gap between islands so they fill the page (a sailing
+  ship's 3,300 islands get 2 pixels at a 1024 page). Trying the gaps takes time: 290 s for that ship. The texture can then bleed a little at a distance; a bigger
+  `--uv-texture` leaves room for a wider gap.
 - New UVs put every material on one page. Baked maps are still one per material, so each holds its own islands only.
 - New UVs take minutes on very big results (158 s for 113,000 quads) and have not been run on a million. If memory
   gets short they stop with a message and leave the result without UVs.
-- UVs kept from the source can have a few flipped faces next to its seams (17 to 29 of 7,000 on a marble bust); the
-  verdict counts them. `--keep-uv-seams` takes away the faces that cross a seam, not these.
+- UVs kept from the source still have faces that cross a seam (7% on a marble bust, 27% on a rat with many small
+  islands), and the texture is off there. The verdict counts them; `--keep-uv-seams` takes them away.
+- Lighter copies are worked out on one core, so a scan of millions of triangles takes long.
+- A .glb with Draco or Meshopt compression can't be opened: export it again without.
 - In the app, Keep going can't be stopped part way: it ends by itself or at its time limit.
 - A rough scan judged as it is can keep nearly all its faces at a small limit: the camera sees every bump turn. If you
   will bake a normal map, turn on **Judge as baked** (More options, or `--baked`; Scan Cleanup has it on): the bumps

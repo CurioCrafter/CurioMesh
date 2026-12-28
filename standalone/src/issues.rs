@@ -17,6 +17,7 @@ pub const KINDS: [&str; 4] = ["broken", "bent", "sliver", "pole"];
 const WEIGHTS: [f64; 4] = [10.0, 3.0, 1.0, 0.5]; // as in issues.WEIGHTS; broken = on a bad edge, flipped or duplicate
 const SERIOUS: f64 = 3.0; // kinds weighing this much or more are defects ("bad faces")
 
+#[derive(Default)]
 pub struct Check {
     pub faces: usize,
     pub quads: usize,

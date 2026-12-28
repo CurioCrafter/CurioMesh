@@ -36,7 +36,7 @@ from .patch import (
     quad_quality,
     tutte_embedding,
 )
-from .types import MeshData
+from .types import MeshData, real_points
 
 
 @dataclass(slots=True)
@@ -87,6 +87,9 @@ def smooth_areas(vertices: np.ndarray, faces, materials=None, options: GridOptio
     """Area id per source face, -1 where the surface isn't a smooth doubly curved area."""
 
     options = options or GridOptions()
+    if not len(faces):
+        return np.zeros(0, dtype=np.int64)
+    vertices = real_points(vertices, faces)
     count = len(vertices)
     normals, areas = _face_frames(vertices, faces)
     face_of, a, b = _half_edges(faces)
@@ -201,7 +204,10 @@ def _tidy_border(points: np.ndarray, faces: list, mask: np.ndarray, free: np.nda
                 continue
             inside = [n for n in links[face] if mask[n]]
             if mask[face] and len(inside) == 1:
-                apex = next(v for v in polygon if v not in faces[inside[0]])
+                own = set(polygon) - set(faces[inside[0]])
+                if len(own) != 1:  # two faces on the same three corners, as broken models have: no corner sticks out
+                    continue
+                apex = own.pop()
             elif not mask[face] and len(inside) == 3:
                 flips.append(face)
                 continue

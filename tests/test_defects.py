@@ -74,6 +74,19 @@ class TouchingTests(unittest.TestCase):
         result = checks.defects(face, [(0, 1, 2, 3)], source, plates)
         self.assertEqual((found(result, "touching"), found(result, "inward"), int(result.any().sum())), ([0], [], 0))
 
+    @unittest.skipUnless(NATIVE, "needs the native core")
+    def test_a_wall_of_a_thin_sheet_with_a_part_against_it_is_not_inward_and_turned_it_is(self):
+        # A sheet 0.05 thick and, 0.03 above it, the underside of another part. The sheet's top came back a little high.
+        def slab(low, high, size, first):
+            co = [(x * size, y * size, z) for z in (low, high) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))]
+            return co, [tuple(first + v for v in f) for f in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))]
+        sheet, other = slab(0.0, 0.05, 1.0, 0), slab(0.08, 2.0, 1.2, 8)
+        source = np.array(sheet[0] + other[0], float)
+        made = np.array(slab(0.0, 0.068, 1.0, 0)[0], float)
+        self.assertEqual(found(checks.defects(made, sheet[1], source, sheet[1] + other[1]), "inward"), [])
+        turned = [f[::-1] if k == 1 else f for k, f in enumerate(sheet[1])]
+        self.assertEqual(found(checks.defects(source[:8], turned, source, sheet[1] + other[1]), "inward"), [1])
+
 
 class WorstPartsTests(unittest.TestCase):
     def test_parts_with_most_marked_faces_come_first(self):

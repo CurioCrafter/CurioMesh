@@ -3,11 +3,13 @@
 //! `curiomesh`: CurioMesh's automatic quad retopology and its quality check, without Blender.
 
 use curiomesh::settings::{self, Mirror, Settings};
-use curiomesh::{batch, export, fix, io, issues, ladder, retopo};
+use curiomesh::{game_ready, batch, export, fix, io, issues, ladder, lighter, near, retopo};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 const HELP: &str = "CurioMesh standalone: automatic quad retopology that keeps how the model looks, and a check for any retopology.
 
@@ -17,8 +19,22 @@ Commands:
                                                retopologize every model given (files, or folders of them) into FOLDER,
                                                with a report per file in FOLDER/curiomesh_report.json and .csv.
                                                A file that fails is noted and the rest carry on.
-  curiomesh sizes IN [-o FOLDER] [settings]    Quad Size: results at 7 detail values around --detail, from small quads to
-                                               big ones, with their faces and view change; -o saves each one
+  curiomesh sizes IN [-o FOLDER] [--lods N] [settings]
+                                               Quad Size: results at 7 detail values around --detail, from small quads to
+                                               big ones, with their faces and view change; -o saves each one. With
+                                               --lods, -o saves a LOD set instead: NAME_LOD0 is the result at --detail,
+                                               each next one has about half the faces, N files in all
+  curiomesh ready IN -o FOLDER [--lods N] [--bake-size N] [settings]
+                                               Make Game-Ready, all in one: new quads, New UVs, normal and colour maps
+                                               baked, and N levels (default 3), each half as heavy, saved as
+                                               NAME_LOD0.glb, NAME_LOD1.glb... Then it reads the files back and says
+                                               whether they are ready, and if not, why (not ready is exit code 1)
+  curiomesh lighter IN -o OUT --sizes A,B,C [--close-gaps W] [--ppd N] [--hold P]
+                                               Reduce for Games: lighter copies of a model that already looks right, as
+                                               triangles, with its own UVs, materials, textures and shading. A size is
+                                               a number of triangles (20000), a share of the model's (50%) or a distance
+                                               in metres (3m: the fewest triangles whose shape can't be told apart in a
+                                               headset from 3 m). One size writes OUT, several write OUT_LOD0, OUT_LOD1...
   curiomesh measure SOURCE RESULT [--max-loss PERCENT] [--max-bad FACES] [--report FILE.json] [--cpu]
                                                compare RESULT (from CurioMesh or any other tool) with SOURCE: view change,
                                                bad faces, issue spots. Over a limit, it exits with code 1 (for pipelines).
@@ -36,7 +52,7 @@ Commands:
   curiomesh preset save NAME [settings]        save the settings given as a preset of your own
   curiomesh --help                             this text
 
-Files: IN, SOURCE and RESULT are .obj, .gltf, .glb or .ply. OUT is .obj or .glb.
+Files: IN, SOURCE and RESULT are .obj, .gltf, .glb, .ply or .stl. OUT is .obj or .glb.
 
 Settings (later ones win, so --use game-asset --detail 4 is Game Asset with detail 4):
   --use NAME        a preset: game-asset (6%), scan (2%), low-poly (10%, triangles), sculpt-base (6%, mirrored when
@@ -86,9 +102,17 @@ UVs and textures:
                     (normal: the source's surface detail as a tangent-space map; color: from the source's textures).
                     Uses the source's UVs when it has them (--keep-uvs), else New UVs
   --bake-size N     the maps' size in pixels per side (default 2048)
+Lighter copies (curiomesh lighter):
+  --sizes LIST      the sizes, separated by commas (default 50%,25%,12.5%)
+  --close-gaps W    close gaps and tunnels up to W wide (in the model's own unit), or auto: any, where that costs the
+                    shape least. For models full of tiny holes, which can't get light otherwise. Default 0: none
+  --ppd N           pixels per degree of the headset (default 25, a Quest 3 at the middle of its lens). Higher is stricter
+  --hold P          how much more the shape may change to keep texture seams and hard edges, in percent (default 25)
+                    Distances take the model to be in metres; with --scale, after scaling
 Other:
   --jobs N          batch: models worked on at once (default 1; at most half the processor cores)
   --report FILE     write the numbers and the issue spots as JSON
+  --stop-after S    stop the work after S seconds and keep the best result so far (one model, batch and sizes)
 ";
 
 struct Args {
@@ -102,10 +126,14 @@ struct Args {
     spot: Option<usize>,
     keep_original: Option<bool>,
     repack: bool,
+    lods: Option<usize>,
+    stop_after: Option<f64>,
+    sizes: Vec<lighter::Size>,
+    light: lighter::Options,
 }
 
 fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { files: vec![], out: None, settings: Settings::default(), report: None, jobs: 1, max_loss: None, max_bad: None, spot: None, keep_original: None, repack: false };
+    let mut a = Args { files: vec![], out: None, settings: Settings::default(), report: None, jobs: 1, max_loss: None, max_bad: None, spot: None, keep_original: None, repack: false, lods: None, stop_after: None, sizes: vec![], light: lighter::Options::default() };
     while let Some(w) = words.next() {
         let mut value = |name: &str| words.next().ok_or(format!("{name} needs a value"));
         let number = |s: String, name: &str| s.parse::<f64>().map_err(|_| format!("{name}: not a number: {s}"));
@@ -147,6 +175,15 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
             "--uv-density" => s.uv.density = Some(number(value("--uv-density")?, "--uv-density")?).filter(|d| *d > 0.0),
             "--uv-keep-going" => s.uv_keep_going = true,
             "--uv-time" => s.uv_time = number(value("--uv-time")?, "--uv-time")?.max(0.0),
+            "--lods" => a.lods = Some((number(value("--lods")?, "--lods")? as usize).max(1)),
+            "--sizes" => a.sizes = value("--sizes")?.split(',').filter(|w| !w.trim().is_empty()).map(lighter::Size::parse).collect::<Result<_, _>>()?,
+            "--close-gaps" => a.light.close = match value("--close-gaps")? {
+                w if w.eq_ignore_ascii_case("auto") => f64::INFINITY,
+                w => number(w, "--close-gaps")?.max(0.0),
+            },
+            "--ppd" => a.light.ppd = Some(number(value("--ppd")?, "--ppd")?).filter(|x| *x > 0.0 && x.is_finite()).ok_or("--ppd must be above 0")?,
+            "--hold" => a.light.hold = number(value("--hold")?, "--hold")?.max(0.0) / 100.0,
+            "--stop-after" => a.stop_after = Some(number(value("--stop-after")?, "--stop-after")?).filter(|s| s.is_finite() && *s >= 0.0),
             "--repack" => a.repack = true,
             "--bake" => s.set_bake(&value("--bake")?.split(',').collect::<Vec<_>>())?,
             "--bake-size" => s.bake_size = (number(value("--bake-size")?, "--bake-size")? as usize).clamp(16, 16384),
@@ -165,8 +202,45 @@ fn parse(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
+/// `--stop-after`: a stop flag that sets itself, and says how long the work took to end after that.
+#[derive(Clone, Default)]
+struct Stop {
+    flag: Arc<AtomicBool>,
+    at: Arc<OnceLock<Instant>>,
+}
+
+impl Stop {
+    fn after(seconds: Option<f64>) -> Stop {
+        let stop = Stop::default();
+        if let Some(s) = seconds {
+            let mine = stop.clone();
+            let press = move || {
+                let _ = mine.at.set(Instant::now());
+                mine.flag.store(true, Ordering::Relaxed);
+            };
+            if s == 0.0 {
+                press();
+            } else {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::try_from_secs_f64(s).unwrap_or(Duration::MAX));
+                    press();
+                });
+            }
+        }
+        stop
+    }
+
+    fn report(&self) {
+        if let Some(at) = self.at.get() {
+            println!("Stopped: the work ended {:.2} s after the stop", at.elapsed().as_secs_f64());
+        }
+    }
+}
+
 fn load(path: &PathBuf) -> Result<io::Mesh, String> {
-    Ok(io::weld(&io::read(path)?))
+    let mesh = io::read(path)?;
+    mesh.notes.iter().for_each(|n| println!("Note: {n}"));
+    Ok(io::weld(&mesh))
 }
 
 fn write_report(path: &Option<PathBuf>, value: serde_json::Value) -> Result<(), String> {
@@ -276,7 +350,7 @@ fn preset(a: &Args) -> Result<ExitCode, String> {
 fn batch_run(a: &Args) -> Result<ExitCode, String> {
     let inputs = batch::inputs(&a.files[1..])?;
     if inputs.is_empty() {
-        return Err("batch: no .obj, .gltf, .glb or .ply files found".into());
+        return Err("batch: no .obj, .gltf, .glb, .ply or .stl files found".into());
     }
     let out = a.out.clone().ok_or("batch needs -o FOLDER")?;
     let jobs = a.jobs.min(batch::max_jobs());
@@ -287,17 +361,22 @@ fn batch_run(a: &Args) -> Result<ExitCode, String> {
         batch::Progress::Line { line, .. } => println!("  {line}"),
         batch::Progress::Finished { index, total, report } => match &report.status {
             batch::Status::Ok => println!("[{}/{}] done: {} faces, {:.2}% of the view changed, {} bad faces, {:.1} s -> {}", index + 1, total, report.faces, report.loss, report.bad, report.seconds, report.output.display()),
+            batch::Status::Stopped => println!("[{}/{}] stopped early, the best so far saved: {} faces, {:.2}% of the view changed, {} bad faces -> {}", index + 1, total, report.faces, report.loss, report.bad, report.output.display()),
             batch::Status::Failed(e) => println!("[{}/{}] FAILED {}: {e}", index + 1, total, report.input.display()),
             batch::Status::Cancelled => {}
         },
     };
-    let reports = batch::run(&inputs, &a.settings, &out, jobs, &progress, &AtomicBool::new(false))?;
+    let stop = Stop::after(a.stop_after);
+    let reports = batch::run(&inputs, &a.settings, &out, jobs, &progress, &stop.flag)?;
+    stop.report();
     let (json_path, csv_path) = (out.join("curiomesh_report.json"), out.join("curiomesh_report.csv"));
     batch::write_json(&reports, &a.settings, &json_path)?;
     batch::write_csv(&reports, &csv_path)?;
-    let failed = reports.iter().filter(|r| r.status != batch::Status::Ok).count();
-    println!("{} of {} done, {} failed. Reports: {} and {}", reports.len() - failed, reports.len(), failed, json_path.display(), csv_path.display());
-    Ok(if failed > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
+    let count = |wanted: fn(&batch::Status) -> bool| reports.iter().filter(|r| wanted(&r.status)).count();
+    let (done, failed) = (count(|s| *s == batch::Status::Ok), count(|s| matches!(s, batch::Status::Failed(_))));
+    let cut = reports.len() - done - failed;
+    println!("{done} of {} done, {failed} failed{}. Reports: {} and {}", reports.len(), if cut > 0 { format!(", {cut} stopped") } else { String::new() }, json_path.display(), csv_path.display());
+    Ok(if failed + cut > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
 fn sizes(a: &Args) -> Result<ExitCode, String> {
@@ -308,14 +387,25 @@ fn sizes(a: &Args) -> Result<ExitCode, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
-    let rungs = ladder::run(&source, &a.settings, &ladder::details(a.settings.detail), |r| println!("  detail {:>6}%: {} faces, {:.2}% of the view changed", r.detail, r.faces, r.loss), |_| {}, &AtomicBool::new(false))?;
+    let stop = Stop::after(a.stop_after);
+    let mut rungs: Vec<ladder::Rung> = Vec::new();
+    let on_rung = |r: ladder::Rung| {
+        println!("  detail {:>6}%: {} faces, {:.2}% of the view changed", r.detail, r.faces, r.loss);
+        rungs.push(r);
+    };
+    let ran = near::stoppable(&stop.flag, || ladder::run(&source, &a.settings, &ladder::details(a.settings.detail), on_rung, |_| {}));
+    stop.report();
+    if ran.as_ref().err().is_none_or(|e| e != retopo::STOPPED) {
+        ran?; // stopped before the first size: there is just nothing to list
+    }
+    rungs.sort_by(|x, y| x.detail.total_cmp(&y.detail));
     let keep = ladder::useful(&rungs.iter().map(|r| (r.faces, r.loss)).collect::<Vec<_>>());
     println!("Quad sizes worth keeping, smallest quads first:");
     let mut rows = Vec::new();
     for (i, r) in rungs.iter().enumerate() {
         let useful = keep.contains(&i);
         let mut saved = None;
-        if let (Some(dir), true) = (&a.out, useful) {
+        if let (Some(dir), true, None) = (&a.out, useful, a.lods) {
             let path = dir.join(format!("{stem}_detail{}.{}", r.detail, a.settings.export.format.ext()));
             settings::write(&source, &r.outcome.mesh, &path, &a.settings, &mut |line| println!("  {line}"))?;
             saved = Some(path.display().to_string());
@@ -325,18 +415,127 @@ fn sizes(a: &Args) -> Result<ExitCode, String> {
         }
         rows.push(json!({"detail": r.detail, "faces": r.faces, "loss": r.loss, "useful": useful, "file": saved}));
     }
-    write_report(&a.report, json!({"source_faces": source.faces(), "settings": a.settings.to_json(), "sizes": rows}))?;
+    let mut set = Vec::new();
+    if let (Some(dir), Some(levels)) = (&a.out, a.lods) {
+        let kept: Vec<&ladder::Rung> = keep.iter().map(|&i| &rungs[i]).collect();
+        let away = |r: &ladder::Rung| (r.detail / a.settings.detail).ln().abs();
+        let first = (0..kept.len()).min_by(|&x, &y| away(kept[x]).total_cmp(&away(kept[y]))).unwrap_or(0);
+        let picked = ladder::lods(&kept.iter().map(|r| r.faces).collect::<Vec<_>>(), first, levels);
+        let meshes: Vec<&io::Mesh> = picked.iter().map(|&i| &kept[i].outcome.mesh).collect();
+        for (path, faces) in ladder::save_lods(&source, &meshes, dir, stem, &a.settings, &mut |line| println!("  {line}"))? {
+            println!("Saved {}: {faces} faces", path.display());
+            set.push(json!({"file": path.display().to_string(), "faces": faces}));
+        }
+        if set.len() < levels {
+            println!("Only {} of the {levels} levels asked for: no smaller size was found.", set.len());
+        }
+    }
+    write_report(&a.report, json!({"source_faces": source.faces(), "settings": a.settings.to_json(), "sizes": rows, "lods": set}))?;
     Ok(ExitCode::SUCCESS)
 }
 
+/// `OUT`, or `OUT_LOD0`, `OUT_LOD1`... when there are several.
+fn numbered(out: &std::path::Path, n: usize, of: usize) -> PathBuf {
+    if of < 2 {
+        return out.to_path_buf();
+    }
+    let word = |s: Option<&std::ffi::OsStr>| s.and_then(|s| s.to_str()).unwrap_or("model").to_string();
+    out.with_file_name(format!("{}_LOD{n}.{}", word(out.file_stem()), word(out.extension())))
+}
+
+fn lighter_copies(mut a: Args) -> Result<ExitCode, String> {
+    let [_, input] = a.files.as_slice() else { return Err("lighter needs one input file".into()) };
+    let out = a.out.clone().ok_or("lighter needs -o OUT")?;
+    let mut target = a.settings.export.clone();
+    target.format = export::Format::parse(out.extension().and_then(|e| e.to_str()).unwrap_or("")).map_err(|_| format!("{}: OUT must end in .obj or .glb", out.display()))?;
+    target.triangulate = true;
+    a.light.unit = target.scale;
+    if a.sizes.is_empty() {
+        a.sizes = [0.5, 0.25, 0.125].map(lighter::Size::Share).to_vec();
+    }
+    let source = io::read(input)?;
+    let stop = Stop::after(a.stop_after);
+    let started = Instant::now();
+    let mut rows = Vec::new();
+    let ran = near::stoppable(&stop.flag, || -> Result<(), String> {
+        let mut work = lighter::Lighter::new(&source, a.light)?;
+        let all = work.triangles();
+        println!("{}: {all} triangles", input.display());
+        work.notes.iter().for_each(|n| println!("Note: {n}"));
+        for (n, &size) in a.sizes.iter().enumerate() {
+            let light = work.size(size)?;
+            let path = numbered(&out, n, a.sizes.len());
+            let faces = light.mesh.faces();
+            println!("  {}", light.text());
+            if light.seams.0 < light.seams.1 && !light.why.is_empty() {
+                println!("    {} of {} seam and hard edges held: {}", light.seams.0, light.seams.1, light.why);
+            }
+            match size {
+                lighter::Size::Triangles(t) if t >= all => println!("    The model is already this light: this is a copy of it."),
+                lighter::Size::Triangles(t) if faces > t + t / 100 + 2 => println!("    It can't get to {t} triangles without falling apart{}", if a.light.close == 0.0 { "; --close-gaps auto may help" } else { "" }),
+                _ => {}
+            }
+            lighter::save(&light, &path, &target, &mut |line| println!("{line}"))?;
+            println!("    Saved {}", path.display());
+            rows.push(json!({"file": path.display().to_string(), "triangles": faces, "shape_error_mean": light.mean, "shape_error_worst": light.worst, "seen_from_m": light.seen_from, "gaps_closed": light.gaps, "widest_gap": light.widest, "seams_held": light.seams.0, "seams": light.seams.1, "wrong_texture_share": light.wrong, "textures_fit": light.textures_fit()}));
+        }
+        Ok(())
+    });
+    stop.report();
+    match ran {
+        Err(e) if e == retopo::STOPPED => println!("Stopped: {} of {} sizes saved.", rows.len(), a.sizes.len()),
+        ran => ran?,
+    }
+    println!("{:.1} s. The distances count shape only: a change in shading or texture can be seen from further away.", started.elapsed().as_secs_f64());
+    write_report(&a.report, json!({"source_faces": source.faces(), "sizes": rows}))?;
+    Ok(if rows.len() < a.sizes.len() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+/// Make Game-Ready.
+fn ready(a: &Args) -> Result<ExitCode, String> {
+    let [_, input] = a.files.as_slice() else { return Err("ready needs one input file".into()) };
+    let dir = a.out.as_ref().ok_or("ready needs -o FOLDER")?;
+    let source = load(input)?;
+    println!("{}: {} faces", input.display(), source.faces());
+    let (stop, started) = (Stop::after(a.stop_after), Instant::now());
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+    let made = near::stoppable(&stop.flag, || game_ready::make(&source, &a.settings, dir, stem, a.lods.unwrap_or(game_ready::LEVELS), &mut |line| println!("{line}")));
+    stop.report();
+    let made = match made {
+        Err(e) if e == retopo::STOPPED => {
+            println!("Stopped before it was finished: the set in {} is not complete.", dir.display());
+            return Ok(ExitCode::from(1));
+        }
+        made => made?,
+    };
+    let out = &made.outcome;
+    println!("{} faces, {:.2}% of the view changed, {:.1} s", out.mesh.faces(), out.loss, started.elapsed().as_secs_f64());
+    made.levels.iter().for_each(|l| println!("  {}", l.text()));
+    println!("{}", made.card.title());
+    made.card.reasons.iter().for_each(|r| println!("  - {r}"));
+    let mut report = made.to_json();
+    (report["source_faces"], report["faces"], report["loss"], report["check"]) = (json!(source.faces()), json!(out.mesh.faces()), json!(out.loss), issues::check(&out.mesh).to_json(200));
+    write_report(&a.report, report)?;
+    Ok(if made.card.answer == game_ready::Answer::NotYet { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
 fn single(mut a: Args) -> Result<ExitCode, String> {
-    let [input] = a.files.as_slice() else { return Err("give one input file (or a command: batch, sizes, measure, preset)".into()) };
+    let [input] = a.files.as_slice() else { return Err("give one input file (or a command: ready, batch, sizes, lighter, measure, preset)".into()) };
     let out = a.out.clone().ok_or("-o OUT is needed")?;
     let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
     a.settings.export.format = export::Format::parse(ext).map_err(|_| format!("{}: OUT must end in .obj or .glb", out.display()))?;
     let source = load(input)?;
     println!("{}: {} faces, {} vertices", input.display(), source.faces(), source.points.len() / 3);
-    let done = settings::run(&source, &a.settings, |line| println!("{line}"))?;
+    let stop = Stop::after(a.stop_after);
+    let done = near::stoppable(&stop.flag, || settings::run(&source, &a.settings, |line| println!("{line}")));
+    stop.report();
+    let done = match done {
+        Err(e) if e == retopo::STOPPED => {
+            println!("There was no result yet, so nothing was saved.");
+            return Ok(ExitCode::from(1));
+        }
+        done => done?,
+    };
     let pieces = settings::write(&source, &done.mesh, &out, &a.settings, &mut |line| println!("{line}"))?;
     let check = issues::check(&done.mesh);
     let split = if pieces > 1 { format!(" as {pieces} pieces") } else { String::new() };
@@ -362,6 +561,8 @@ fn run(a: Args) -> Result<ExitCode, String> {
         Some("sizes") => sizes(&a),
         Some("fix") => fix_spot(&a),
         Some("uvs") => uvs(&a),
+        Some("lighter") => lighter_copies(a),
+        Some("ready") => ready(&a),
         _ => single(a),
     }
 }

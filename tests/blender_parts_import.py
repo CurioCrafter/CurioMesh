@@ -27,7 +27,6 @@ sys.path.insert(0, os.path.dirname(ADDON))
 pkg = importlib.import_module(os.path.basename(ADDON))
 pkg.register()
 PI = importlib.import_module(pkg.__name__ + ".parts_import")
-PI.register()  # by hand: __init__.py gets its hook line after the UV merge
 guided, H, segments, L = pkg.guided, pkg.history, pkg.segments, PI.partload
 P, S = PI.P, PI.S
 boundary_loops = importlib.import_module(pkg.__name__ + ".triadq.patch").boundary_loops

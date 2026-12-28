@@ -414,6 +414,9 @@ pub fn redraw_poles(mesh: &mut Mesh, source: &near::FaceTree, rounds: usize) -> 
         }).collect();
         order.sort_by_key(|&v| -(work.users[v as usize].len() as i64 - 4).abs());
         for v in order {
+            if near::halted() {
+                return 0; // the job was stopped: the mesh stays as it was
+            }
             let n = work.users[v as usize].len();
             if n == 0 || n == 4 {
                 continue;

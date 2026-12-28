@@ -349,6 +349,38 @@ def bake_seconds(size: int, bake: str, sets: int = 1, machine: dict | None = Non
     return (BAKE_FIXED_S + BAKE_S_PER_MPIX_MAP * megapixels) * BAKE_FIT_THREADS / threads
 
 
+# Make Game-Ready Asset: seconds as (low, high), from per-step timings of three Poly Haven models (bust 17k faces, cat 12k,
+# chest 103k) at 2048 px, 4 maps, three LODs, measured 2026-12-07 on a 24-core PC with Blender held to 4 cores at idle
+# priority (bench/gameready_2a/button/out/calib/*.json, stamped by bench/gameready_2a/button/calibrate.py). The bakes are
+# 60 to 85% of the time: a map costs 8 to 22 s per megapixel there, and more with a bigger source mesh. The old estimate
+# counted one search and one map in the bake line. Each constant is the least and the most seen, with a little room.
+GR_BAKE_S_PER_MPIX_MAP = (8.0, 16.0)  # high end also gains GR_BAKE_S_PER_KFACE per 1000 source faces
+GR_BAKE_S_PER_KFACE = 0.07
+GR_SEARCH_S_PER_KFACE = (0.8, 1.4)  # all three searches, per 1000 source faces; high end adds GR_SEARCH_SQ * kfaces squared
+GR_SEARCH_SQ = 0.017
+GR_UV_S_PER_KFACE = (1.0, 2.2)  # per 1000 faces of the three LODs together
+GR_FILES_S = (20.0, 80.0)  # the engine files and the two check pictures
+GR_MAPS = 4  # normal, colour, roughness, metallic: what a Principled source gets
+
+
+def game_ready_seconds(source_faces: int, lod_faces, size: int, with_color: bool = True) -> tuple[float, float]:
+    """(least, most) seconds for the Make Game-Ready Asset chain on a PC like the one measured (more cores should be faster)."""
+    kfaces, mpix = source_faces / 1000.0, (int(size) / 1024.0) ** 2 * 1.048576
+    maps_low, maps_high = (2, GR_MAPS) if with_color else (1, GR_MAPS)
+    lod_k = sum(lod_faces) / 1000.0
+    low = 3 * mpix * maps_low * GR_BAKE_S_PER_MPIX_MAP[0] + kfaces * GR_SEARCH_S_PER_KFACE[0] + lod_k * GR_UV_S_PER_KFACE[0] + GR_FILES_S[0]
+    high = (3 * mpix * maps_high * (GR_BAKE_S_PER_MPIX_MAP[1] + GR_BAKE_S_PER_KFACE * kfaces)
+            + kfaces * GR_SEARCH_S_PER_KFACE[1] + GR_SEARCH_SQ * kfaces**2 + lod_k * GR_UV_S_PER_KFACE[1] + GR_FILES_S[1])
+    return low, high
+
+
+def range_words(low: float, high: float) -> str:
+    """'40 to 120 seconds' or '7 to 31 minutes', rounded outwards so the real time is inside."""
+    if high < 90:
+        return "%d to %d seconds" % (max(int(low), 1), int(high) + 1)
+    return "%d to %d minutes" % (max(int(low // 60), 1), int(high // 60) + 1)
+
+
 def style_factor(style: str, method: str = "") -> float:
     return max(STYLE_FACTOR.get(style, 1.0), METHOD_FACTOR.get(method, 1.0))
 
@@ -462,6 +494,13 @@ def weld(points: np.ndarray, faces: list, only: np.ndarray | None = None) -> tup
     sizes = np.fromiter(map(len, faces), dtype=np.int64, count=len(faces))
     flat = np.fromiter((v for f in faces for v in f), dtype=np.int64, count=int(sizes.sum()))
     return unique, _tuples(sizes, inverse.reshape(-1)[flat])
+
+
+def compact(points: np.ndarray, faces: list) -> tuple[np.ndarray, list]:
+    """The same faces with the points none of them uses left out."""
+    sizes = np.fromiter(map(len, faces), dtype=np.int64, count=len(faces))
+    used, flat = np.unique(np.fromiter((v for f in faces for v in f), dtype=np.int64, count=int(sizes.sum())), return_inverse=True)
+    return points[used], _tuples(sizes, flat.reshape(-1))
 
 
 def region_name(center, low, high) -> str:

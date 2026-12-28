@@ -241,7 +241,7 @@ ok(fails("flow.add", "BAD_ARGS", kind="FLOW", points=[[0, 0, 0]]), "flow.add wit
 
 # --- Auto Fix, then undo it
 g = call("autofix.groups")
-ok(len(g["groups"]) == 7 and all(x["on"] for x in g["groups"]), "autofix.groups: seven, all ticked")
+ok({x["group"] for x in g["groups"]} == set(AL.autofix.GROUPS) and all(x["on"] for x in g["groups"]), f"autofix.groups: every group, all ticked: {[(x['group'], x['on']) for x in g['groups']]}")
 ok(fails("autofix.set", "BAD_ARGS", ticks={"nonsense": True}), "autofix.set with an unknown group is BAD_ARGS")
 ok(fails("autofix.undo", "NOT_READY"), "autofix.undo before a run is NOT_READY")
 faces_before, co_before, n5 = faces_n(), res_co(), entries()

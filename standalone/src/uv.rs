@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
-//! The source's UVs carried over to a result. Each result corner takes the UV of the nearest point on the source. A
-//! face whose corners land on different UV islands (or far apart in UV for their size in 3D, as across a wrapped seam)
-//! takes the island under its centre, and its other corners are looked up again on that island only; a corner that
-//! still jumps is placed by the centre triangle's own UV slope. UVs are per corner, so a corner on a seam gets one UV per
+//! The source's UVs carried over to a result, with the add-on's kernel (`native/src/uvseam.rs`). UVs are per corner, so a corner on a seam gets one UV per
 //! face.
 
 use crate::export::triangulate;
 use crate::io::Mesh;
 use crate::near::{nearest_faces, FaceTree};
+use crate::topo::Faces;
+use crate::uvseam;
 use rayon::prelude::*;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 type V3 = [f64; 3];
 
@@ -114,22 +113,6 @@ impl Islands {
         let u = &self.tris.uv[3 * t..3 * t + 3];
         [w[0] * u[0][0] + w[1] * u[1][0] + w[2] * u[2][0], w[0] * u[0][1] + w[1] * u[1][1] + w[2] * u[2][1]]
     }
-
-    /// The UV `d` away from `uv` along triangle `t`'s own UV slope (`d` is projected onto the triangle's plane).
-    fn slide(&self, t: usize, uv: [f64; 2], d: V3) -> [f64; 2] {
-        let f = &self.tris.flat[3 * t..3 * t + 3];
-        let p0 = at(&self.tris.points, f[0]);
-        let (e1, e2) = (sub(at(&self.tris.points, f[1]), p0), sub(at(&self.tris.points, f[2]), p0));
-        let u = &self.tris.uv[3 * t..3 * t + 3];
-        let (d11, d12, d22) = (dot(e1, e1), dot(e1, e2), dot(e2, e2));
-        let under = d11 * d22 - d12 * d12;
-        if under.abs() < 1e-30 {
-            return uv;
-        }
-        let (r1, r2) = (dot(d, e1), dot(d, e2));
-        let (a, b) = ((d22 * r1 - d12 * r2) / under, (d11 * r2 - d12 * r1) / under);
-        [uv[0] + a * (u[1][0] - u[0][0]) + b * (u[2][0] - u[0][0]), uv[1] + a * (u[1][1] - u[0][1]) + b * (u[2][1] - u[0][1])]
-    }
 }
 
 /// Area of a polygon in UV.
@@ -155,19 +138,28 @@ pub struct Report {
     pub faces: usize,
     pub seam_faces: usize, // faces whose corners were looked up again on one island
     pub off: usize,        // faces whose UV area is over 4 times off their island's (stretched or squashed)
+    pub folded: usize,   // faces left folded over in UV
+    pub unfolded: usize, // folded faces that were repaired
 }
 
 impl Report {
     pub fn text(&self) -> String {
         let share = |n: usize| 100.0 * n as f64 / self.faces.max(1) as f64;
-        format!("UVs kept: {} faces, {} across a UV seam ({:.1}%), {} stretched over 4x ({:.1}%)", self.faces, self.seam_faces, share(self.seam_faces), self.off, share(self.off))
+        let mut text = format!("UVs kept: {} faces, {} across a UV seam ({:.1}%), {} stretched over 4x ({:.1}%)", self.faces, self.seam_faces, share(self.seam_faces), self.off, share(self.off));
+        if self.folded + self.unfolded > 0 {
+            text += &format!(", {} folded faces repaired, {} left", self.unfolded, self.folded);
+        }
+        text
     }
 }
 
-/// Give `result` the UVs of `source` (which must have UVs), and each face the material under its centre.
-pub fn transfer(source: &Mesh, result: &mut Mesh) -> Report {
+/// Give `result` the UVs of `source` (which must have UVs), and each face the material under its centre. None, with
+/// `result` as it was, when the job is stopped (`near::stoppable`).
+pub fn transfer(source: &Mesh, result: &mut Mesh) -> Option<Report> {
+    let stop = crate::near::stop_flag();
+    let stopped = || stop.load(Ordering::Relaxed);
     let isl = Islands::new(source);
-    let tree = FaceTree::new(&isl.tris.points, &isl.tris.indptr, &isl.tris.flat);
+    let tree = FaceTree::until(&isl.tris.points, &isl.tris.indptr, &isl.tris.flat, &stopped)?;
     let faces = result.faces();
     let corners = result.flat.len();
     let centres: Vec<V3> = (0..faces).map(|f| {
@@ -181,8 +173,10 @@ pub fn transfer(source: &Mesh, result: &mut Mesh) -> Report {
     }).collect();
     let mut queries: Vec<f64> = result.flat.iter().flat_map(|&v| at(&result.points, v)).collect();
     queries.extend(centres.iter().flatten());
-    let never = AtomicBool::new(false);
-    let (_, hits) = nearest_faces(&tree, &queries, &never);
+    let (whole, hits) = nearest_faces(&tree, &queries, &stop);
+    if !whole {
+        return None;
+    }
     let tri_of = |k: usize| hits[k].1.max(0) as usize;
 
     // First pass: each corner's UV, and whether its face needs a second look.
@@ -199,40 +193,23 @@ pub fn transfer(source: &Mesh, result: &mut Mesh) -> Report {
         (result.indptr[f] as usize..result.indptr[f + 1] as usize).any(|k| isl.island[tri_of(k)] != c || jumps(f, k, uv[k]))
     }).collect();
 
-    // Second pass: those faces' corners again, on their centre's island only.
-    let mut needed: Vec<u32> = (0..faces).filter(|&f| seam[f]).map(|f| isl.island[tri_of(corners + f)]).collect();
-    needed.sort_unstable();
-    needed.dedup();
-    let mut members: HashMap<u32, Vec<u32>> = needed.iter().map(|&i| (i, Vec::new())).collect();
-    for (t, i) in isl.island.iter().enumerate() {
-        if let Some(m) = members.get_mut(i) {
-            m.push(t as u32);
-        }
+    // The add-on's reading (`uvseam`): each face stays on one side of every seam, corners past it slide along it, and
+    // faces that come out folded in UV are repaired. Where it has no answer the first pass stands.
+    let res_faces = Faces { indptr: &result.indptr, flat: &result.flat };
+    let src_faces = Faces { indptr: &isl.tris.indptr, flat: &isl.tris.flat };
+    let layer: Vec<f64> = isl.tris.uv.iter().flatten().copied().collect();
+    let set = uvseam::extract(&isl.tris.points, &src_faces, &layer, &isl.tris.material, &[], uvseam::TEXTURE_PX_DEFAULT, 0.0);
+    let read = uvseam::transfer(&isl.tris.points, &src_faces, &set, &layer, &result.points, &res_faces, true, &stop);
+    if stopped() {
+        return None;
     }
-    let trees: HashMap<u32, (FaceTree, Vec<u32>)> = members.into_par_iter().map(|(i, list)| {
-        let flat: Vec<i64> = list.iter().flat_map(|&t| isl.tris.face(t as usize).to_vec()).collect();
-        let indptr: Vec<i64> = (0..=list.len() as i64).map(|k| 3 * k).collect();
-        (i, (FaceTree::new(&isl.tris.points, &indptr, &flat), list))
-    }).collect();
-    let again: Vec<(usize, [f64; 2])> = (0..faces).into_par_iter().filter(|&f| seam[f]).flat_map_iter(|f| {
-        let tc = tri_of(corners + f);
-        let (tree, list) = &trees[&isl.island[tc]];
-        let range = result.indptr[f] as usize..result.indptr[f + 1] as usize;
-        range.map(|k| {
-            let p = at(&result.points, result.flat[k]);
-            let mut found = tree.nearest(p).map_or(centre_uv[f], |(q, t, _)| isl.uv_at(list[t as usize] as usize, q));
-            if jumps(f, k, found) {
-                found = isl.slide(tc, centre_uv[f], sub(p, centres[f]));
-            }
-            (k, found)
-        }).collect::<Vec<_>>()
-    }).collect();
-    for (k, value) in again {
-        uv[k] = value;
+    for (k, new) in read.uv.chunks_exact(2).enumerate().filter(|(_, new)| !new[0].is_nan()) {
+        uv[k] = [new[0], new[1]];
     }
 
-    // Each face takes the material under its centre; faces with none share one new material, so maps can be baked.
-    let mut material: Vec<i64> = (0..faces).map(|f| isl.tris.material[tri_of(corners + f)]).collect();
+    // Each face takes the material it was read from; faces with none share one new material, so maps can be baked.
+    let from = |f: usize| usize::try_from(read.look.ref_face[f]).unwrap_or(tri_of(corners + f));
+    let mut material: Vec<i64> = (0..faces).map(|f| isl.tris.material[from(f)]).collect();
     if material.iter().any(|&m| m < 0) {
         let blank = result.materials.len() as i64;
         result.materials.push("material".into());
@@ -242,12 +219,12 @@ pub fn transfer(source: &Mesh, result: &mut Mesh) -> Report {
     result.uv = uv;
 
     let off = (0..faces).filter(|&f| {
-        let s = isl.scale[isl.island[tri_of(corners + f)] as usize];
+        let s = isl.scale[isl.island[from(f)] as usize];
         let a = area(result, f) * s * s;
         let u = uv_area(&result.uv[result.indptr[f] as usize..result.indptr[f + 1] as usize]);
         a > 0.0 && (u > 4.0 * a || u < a / 4.0)
     }).count();
-    Report { faces, seam_faces: seam.iter().filter(|&&s| s).count(), off }
+    Some(Report { faces, seam_faces: seam.iter().filter(|&&s| s).count(), off, folded: read.fold.after, unfolded: read.fold.before.saturating_sub(read.fold.after) })
 }
 
 #[cfg(test)]
@@ -283,7 +260,7 @@ mod tests {
         // A coarser plane whose middle column of quads straddles the seam.
         let mut result = plane(3);
         result.uv.clear();
-        let report = transfer(&source, &mut result);
+        let report = transfer(&source, &mut result).unwrap();
         assert_eq!(report.off, 0, "{}", report.text());
         assert_eq!(report.seam_faces, 3);
         // A corner away from the seam has exactly its source UV.

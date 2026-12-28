@@ -26,7 +26,7 @@ from translations import SPLIT  # noqa: E402
 # and the agent command line.
 SKIP_FILES = {
     "ui.py", "operators.py", "turbo.py", "atlasq.py", "bridge.py", "agentcmd.py", "agentops_parts.py", "agentops_run.py",
-    "agentops_tools.py", "rows_worker.py", "parallel.py", "metrics.py", "jobpack.py", "partpack.py", "native.py",
+    "agentops_tools.py", "rows_worker.py", "parallel.py", "batch_report.py", "metrics.py", "jobpack.py", "partpack.py", "native.py",
 }
 # Text that never gets past the filter on its own: the dashboard's capital-letter labels.
 EXTRA = ("CURIOMESH", "FACES", "TRIS", "POLES", "WORKING", "ORIGINAL", "CLEAN", "MIXED", "ROUGH", "Pro", "Hide", "Stop", "done", "quads")

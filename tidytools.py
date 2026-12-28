@@ -19,7 +19,7 @@ import bpy
 import numpy as np
 
 from . import autofix_live, history, icons, overlay, tidylive
-from .triadq import autofix
+from .triadq import autofix, foldfix
 from .triadq import relax as RX
 from .triadq import loopspoles as LP
 from .triadq import hardtidy as HT
@@ -57,6 +57,7 @@ TOOLS: list[Tool] = [
     Tool("LOOPS", "curiomesh.tool_even_band", "Even the Band", "tt_even_band", "ALIGN_JUSTIFY"),
     Tool("POLES", "curiomesh.tool_cancel_pole_pair", "Cancel Pole Pair", "tt_cancel_pair", "UNLINKED"),
     Tool("POLES", "curiomesh.tool_open_poles", "Open Up Poles", "tt_open_poles", "PROP_ON"),
+    Tool("CLEANUP", "curiomesh.tool_fix_folds", "Fix Folds", "tt_fix_folds", "NORMALS_FACE"),
     Tool("CLEANUP", "curiomesh.tool_preview_tidy", "Preview Tidy", "tt_preview_tidy", "VIEWZOOM"),
     Tool("CLEANUP", "curiomesh.tool_seal_middle", "Seal the Middle", "mirror", "MOD_MIRROR"),
     Tool("HARD", "curiomesh.tool_true_up_edges", "True Up Edges", "tt_true_up_edges", "MOD_EDGESPLIT"),
@@ -520,6 +521,16 @@ class CURIOMESH_OT_tool_preview_tidy(_Tool, bpy.types.Operator):
         options={"SKIP_SAVE"},
     )
     steps: bpy.props.IntProperty(name="Sliver Steps", description="How many small steps each thin quad's corner takes toward its neighbours. Higher can take longer", default=T.SLIVER_STEPS, min=1, soft_max=60)
+
+
+class CURIOMESH_OT_tool_fix_folds(_Tool, bpy.types.Operator):
+    bl_idname = "curiomesh.tool_fix_folds"
+    bl_label = "Fix Folds"
+    bl_description = "Finds faces folded over a neighbour or passing through another face, and moves their corners back onto your original. A spot that does not get better is left as it was. No faces are added"
+    bl_options = {"REGISTER"}  # no UNDO flag: it stays open, and each Enter pushes its own Undo step
+    trial = foldfix.FixFolds
+
+    keep_going: bpy.props.BoolProperty(name="Keep Going", description="Runs again on its own result until a pass fixes no spot. Esc stops it any time", default=False)
 
 
 def _mirror_plane(context) -> dict:
@@ -1064,7 +1075,7 @@ def draw_tools(layout, context) -> None:
         box.label(text=s.trial.name, **icons.kw("tt_look_first", "HIDE_OFF"))
         sub = box.column(align=True)
         sub.active = False
-        sub.label(text="Look First: Enter keeps it, Esc cancels")
+        overlay.wrap_label(sub.column(align=True), "Look First: Enter keeps it, Esc cancels", width=32, limit=3)
         row = box.row(align=True)
         row.scale_y = 1.6
         row.operator("curiomesh.tool_finish", text="Apply", icon="CHECKMARK").keep = True
@@ -1097,7 +1108,9 @@ class CURIOMESH_PT_guided_tools(_Sub, bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return _main_tab(context) and (tidylive.busy() or (result_ready() and bool(shown_tools(context))))
+        from . import flow  # late: flow imports the panel's modules
+
+        return _main_tab(context) and (tidylive.busy() or (result_ready() and flow.step(context) == flow.CHECK and bool(shown_tools(context))))
 
     def draw_header(self, context):
         self.layout.label(text="", **icons.kw("tt_look_first", "MOD_SMOOTH"))
@@ -1149,7 +1162,7 @@ def _popover(key, label, tip):
 
 POPOVERS = tuple(_popover(key, label, tip) for key, label, _icon, _stock, tip in GROUPS)
 PANELS = (CURIOMESH_PT_guided_tools, CURIOMESH_PT_guided_history)  # registered by panel.py, in the main tab's order
-CLASSES = (CURIOMESH_OT_tool_source_relax, CURIOMESH_OT_tool_keep_lines_relax, CURIOMESH_OT_tool_square_up, CURIOMESH_OT_tool_relax_toward_detail, CURIOMESH_OT_tool_smooth_corners, CURIOMESH_OT_tool_even_band, CURIOMESH_OT_tool_cancel_pole_pair, CURIOMESH_OT_tool_open_poles, CURIOMESH_OT_tool_preview_tidy, CURIOMESH_OT_tool_seal_middle, CURIOMESH_OT_tool_true_up_edges, CURIOMESH_OT_tool_press_panels_flat, CURIOMESH_OT_tool_hard_edges, CURIOMESH_OT_tool_every, CURIOMESH_OT_tool_again, CURIOMESH_OT_tool_finish, CURIOMESH_OT_tool_intro, *POPOVERS)
+CLASSES = (CURIOMESH_OT_tool_source_relax, CURIOMESH_OT_tool_keep_lines_relax, CURIOMESH_OT_tool_square_up, CURIOMESH_OT_tool_relax_toward_detail, CURIOMESH_OT_tool_smooth_corners, CURIOMESH_OT_tool_even_band, CURIOMESH_OT_tool_cancel_pole_pair, CURIOMESH_OT_tool_open_poles, CURIOMESH_OT_tool_fix_folds, CURIOMESH_OT_tool_preview_tidy, CURIOMESH_OT_tool_seal_middle, CURIOMESH_OT_tool_true_up_edges, CURIOMESH_OT_tool_press_panels_flat, CURIOMESH_OT_tool_hard_edges, CURIOMESH_OT_tool_every, CURIOMESH_OT_tool_again, CURIOMESH_OT_tool_finish, CURIOMESH_OT_tool_intro, *POPOVERS)
 
 
 def register() -> None:

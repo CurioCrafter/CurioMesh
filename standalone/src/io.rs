@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Andrew Rainsberger and CurioMesh contributors
 //! Reading OBJ (tobj), glTF/GLB (gltf) and PLY (own reader, ASCII and binary), and writing OBJ (`export.rs` writes .glb).
 
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -18,6 +19,85 @@ pub struct Mesh {
     pub materials: Vec<String>,
     pub uv: Vec<[f64; 2]>,
     pub textures: Vec<Option<Texture>>, // per material, its colour image when the file names one
+    pub normals: Vec<[f64; 3]>, // per corner, the file's own shading; empty: none, so smooth ones are worked out
+    pub surfaces: Vec<Surface>, // per material, how the file says it looks (empty: not known)
+    pub notes: Vec<String>,     // what the reader left out or changed, in plain words
+}
+
+/// A material as a glTF file writes it, kept whole so a copy looks the same: each texture's `index` is a place in `images`.
+#[derive(Clone, Debug, Default)]
+pub struct Surface {
+    pub json: Value,
+    pub images: Vec<(Texture, Value)>, // with its glTF sampler
+}
+
+impl Surface {
+    /// The image a texture of this material shows, by its place in the JSON.
+    pub fn image(&self, at: &str) -> Option<Texture> {
+        Some(self.images.get(self.json.pointer(at)?["index"].as_u64()? as usize)?.0.clone())
+    }
+
+    /// The material without its images, for a result whose UVs they don't fit.
+    pub fn plain(&self) -> Surface {
+        let mut json = self.json.clone();
+        fn strip(v: &mut Value) {
+            if let Value::Object(map) = v {
+                map.retain(|_, v| v.get("index").is_none());
+                map.values_mut().for_each(strip);
+            }
+        }
+        let had = |path: &str| self.json.pointer(path).is_some();
+        strip(&mut json);
+        if had("/pbrMetallicRoughness/metallicRoughnessTexture") {
+            json["pbrMetallicRoughness"]["metallicFactor"] = json!(0.0); // the factors only make sense with their image
+            json["pbrMetallicRoughness"]["roughnessFactor"] = json!(0.8);
+        }
+        if let Value::Object(map) = &mut json {
+            if had("/emissiveTexture") {
+                map.remove("emissiveFactor");
+            }
+            if had("/pbrMetallicRoughness/baseColorTexture") {
+                map.remove("alphaMode");
+                map.remove("alphaCutoff");
+            }
+        }
+        Surface { json, images: vec![] }
+    }
+}
+
+impl Mesh {
+    /// Leaves out the images whose files aren't there, so a file can still be written. Returns their names.
+    pub fn drop_missing_images(&mut self) -> Vec<String> {
+        let gone = |t: &Texture| match t {
+            Texture::File(p) if !p.is_file() => Some(p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())),
+            _ => None,
+        };
+        let mut names = Vec::new();
+        for s in &mut self.surfaces {
+            let lost: Vec<Option<String>> = s.images.iter().map(|i| gone(&i.0)).collect();
+            fn strip(v: &mut Value, lost: &[Option<String>]) {
+                if let Value::Object(map) = v {
+                    map.retain(|_, v| v.get("index").and_then(Value::as_u64).is_none_or(|i| lost[i as usize].is_none()));
+                    map.values_mut().for_each(|v| strip(v, lost));
+                }
+            }
+            let shiny = s.json.pointer("/pbrMetallicRoughness/metallicRoughnessTexture").is_some();
+            strip(&mut s.json, &lost);
+            if shiny && s.json.pointer("/pbrMetallicRoughness/metallicRoughnessTexture").is_none() {
+                s.json["pbrMetallicRoughness"]["metallicFactor"] = json!(0.0); // without its image it would be all metal
+            }
+            names.extend(lost.into_iter().flatten());
+        }
+        for t in &mut self.textures {
+            if let Some(name) = t.as_ref().and_then(gone) {
+                names.push(name);
+                *t = None;
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
 }
 
 /// Where a material's colour image is: a file, or bytes inside a .glb.
@@ -68,7 +148,8 @@ pub fn read(path: &Path) -> Result<Mesh, String> {
         "obj" => read_obj(path)?,
         "gltf" | "glb" => read_gltf(path)?,
         "ply" => read_ply(path)?,
-        _ => return Err(format!("{}: only .obj, .gltf, .glb and .ply can be read", path.display())),
+        "stl" => read_stl(path)?,
+        _ => return Err(format!("{}: only .obj, .gltf, .glb, .ply and .stl can be read", path.display())),
     };
     let nv = (mesh.points.len() / 3) as i64;
     if mesh.flat.iter().any(|&v| v < 0 || v >= nv) {
@@ -80,19 +161,115 @@ pub fn read(path: &Path) -> Result<Mesh, String> {
     if !mesh.uv.is_empty() && mesh.uv.len() != mesh.flat.len() {
         return Err(format!("{}: UVs don't match the faces", path.display()));
     }
+    let mesh = usable(mesh);
+    if mesh.faces() == 0 {
+        return Err(format!("{}: none of its faces can be used. {}", path.display(), mesh.notes.join(" ")));
+    }
+    Ok(mesh)
+}
+
+/// The mesh without the faces nothing can be done with: on a corner whose place isn't a number, or with fewer than
+/// three different corners. A corner a face names twice in a row is there once. What was left out goes in the notes.
+fn usable(mesh: Mesh) -> Mesh {
+    let real: Vec<bool> = mesh.points.chunks_exact(3).map(|p| p.iter().all(|x| x.is_finite())).collect();
+    let place = |c: usize| { // corners at one place are one, also when the file repeats the point (glTF)
+        let v = mesh.flat[c] as usize;
+        [0, 1, 2].map(|k| mesh.points[3 * v + k])
+    };
+    let mut out = Mesh { indptr: vec![0], points: vec![], flat: vec![], material: vec![], uv: vec![], normals: vec![], ..mesh.clone() };
+    let (mut nowhere, mut thin, mut changed) = (0usize, 0usize, false);
+    for f in 0..mesh.faces() {
+        let corners = mesh.indptr[f] as usize..mesh.indptr[f + 1] as usize;
+        if corners.clone().any(|c| !real[mesh.flat[c] as usize]) {
+            nowhere += 1;
+            continue;
+        }
+        let mut kept: Vec<usize> = corners.clone().collect();
+        kept.dedup_by(|a, b| place(*a) == place(*b));
+        while kept.len() > 1 && place(kept[0]) == place(kept[kept.len() - 1]) {
+            kept.pop();
+        }
+        let twice = (0..kept.len()).any(|i| kept[..i].iter().any(|&c| place(c) == place(kept[i])));
+        if kept.len() < 3 || twice {
+            thin += 1;
+            continue;
+        }
+        changed |= kept.len() < corners.len();
+        for &c in &kept {
+            out.flat.push(mesh.flat[c]);
+            out.uv.extend(mesh.uv.get(c));
+            out.normals.extend(mesh.normals.get(c));
+        }
+        out.indptr.push(out.flat.len() as i64);
+        out.material.push(mesh.material[f]);
+    }
+    let faces = |n: usize| if n == 1 { "1 face".to_string() } else { format!("{n} faces") };
+    if nowhere > 0 {
+        out.notes.push(format!("{} left out: a corner's position isn't a number.", faces(nowhere)));
+    }
+    if thin > 0 {
+        out.notes.push(format!("{} left out: fewer than three different corners, or a corner used twice.", faces(thin)));
+    }
+    if nowhere + thin == 0 && !changed && real.iter().all(|&r| r) {
+        return mesh;
+    }
+    out.points = mesh.points.clone();
+    compact(&out)
+}
+
+/// STL, binary or text: loose triangles without materials or UVs (`weld` joins them).
+fn read_stl(path: &Path) -> Result<Mesh, String> {
+    let bad = |what: &str| format!("{}: {what}", path.display());
+    let bytes = fs::read(path).map_err(|e| bad(&e.to_string()))?;
+    let mut mesh = Mesh::new();
+    let count = bytes.get(80..84).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let whole = count.is_some_and(|n| (bytes.len() as u64 - 84) >= 50 * n as u64);
+    // Many binary files start with "solid" too, so the length decides first.
+    let text = bytes.trim_ascii_start().starts_with(b"solid").then(|| String::from_utf8_lossy(&bytes)).filter(|t| t.contains("facet") || t.contains("endsolid"));
+    match (count, text) {
+        (Some(n), None) if whole => {
+            for t in bytes[84..84 + 50 * n].chunks_exact(50) {
+                mesh.points.extend(t[12..48].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64));
+            }
+        }
+        (_, Some(text)) => {
+            let mut words = text.split_ascii_whitespace();
+            while let Some(word) = words.next() {
+                if word == "vertex" {
+                    for _ in 0..3 {
+                        mesh.points.push(words.next().and_then(|w| w.parse().ok()).ok_or_else(|| bad("a vertex isn't three numbers"))?);
+                    }
+                }
+            }
+            if mesh.points.len() % 9 != 0 {
+                return Err(bad("a facet doesn't have three corners"));
+            }
+        }
+        _ => return Err(bad("not an STL file, or it ends early")),
+    }
+    for f in 0..mesh.points.len() as i64 / 9 {
+        mesh.push_face(vec![3 * f, 3 * f + 1, 3 * f + 2], -1);
+    }
     Ok(mesh)
 }
 
 fn read_obj(path: &Path) -> Result<Mesh, String> {
     let options = tobj::LoadOptions { single_index: false, triangulate: false, ignore_points: true, ignore_lines: true };
-    let (models, materials) = tobj::load_obj(path, &options).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (models, materials) = tobj::load_obj(path, &options).map_err(|e| format!("{}: not an OBJ file, or it is damaged ({e})", path.display()))?;
     let mut mesh = Mesh::new();
     let folder = path.parent().unwrap_or(Path::new("."));
-    for m in materials.unwrap_or_default() {
+    let mut notes = Vec::new();
+    let materials = materials.unwrap_or_else(|_| {
+        notes.push("The .mtl file with its materials is missing or can't be read, so its colours and textures are left out.".into());
+        vec![]
+    });
+    mesh.notes = notes;
+    for m in materials {
+        mesh.surfaces.push(obj_surface(&m, folder));
         mesh.textures.push(m.diffuse_texture.filter(|t| !t.trim().is_empty()).map(|t| Texture::File(folder.join(t.trim()))));
         mesh.materials.push(m.name);
     }
-    let mut every_uv = true;
+    let (mut every_uv, mut every_normal) = (true, true);
     for model in models {
         let m = &model.mesh;
         let offset = (mesh.points.len() / 3) as i64;
@@ -105,6 +282,11 @@ fn read_obj(path: &Path) -> Result<Mesh, String> {
         if has_uv {
             mesh.uv.extend(m.texcoord_indices.iter().map(|&t| [m.texcoords[2 * t as usize] as f64, m.texcoords[2 * t as usize + 1] as f64]));
         }
+        let has_normal = m.normal_indices.len() == m.indices.len() && !m.normals.is_empty();
+        every_normal &= has_normal;
+        if has_normal {
+            mesh.normals.extend(m.normal_indices.iter().map(|&t| [0, 1, 2].map(|k| m.normals[3 * t as usize + k] as f64)));
+        }
         for f in 0..count {
             let n = if m.face_arities.is_empty() { 3 } else { m.face_arities[f] as usize };
             mesh.push_face(m.indices[at..at + n].iter().map(|&v| v as i64 + offset), material);
@@ -114,28 +296,140 @@ fn read_obj(path: &Path) -> Result<Mesh, String> {
     if !every_uv {
         mesh.uv.clear(); // UVs on some parts only: treated as none
     }
+    if !every_normal {
+        mesh.normals.clear();
+    }
     Ok(mesh)
+}
+
+/// An OBJ material in glTF's words: its colour, see-through share, colour image and normal map.
+fn obj_surface(m: &tobj::Material, folder: &Path) -> Surface {
+    let mut out = Surface { json: json!({"name": m.name}), images: vec![] };
+    let mut put = |file: &Option<String>| {
+        let file = file.as_ref().map(|f| f.trim()).filter(|f| !f.is_empty() && !f.starts_with('-'))?;
+        out.images.push((Texture::File(folder.join(file)), Value::Null));
+        Some(json!({"index": out.images.len() - 1}))
+    };
+    let (color, normal) = (put(&m.diffuse_texture), put(&m.normal_texture.clone().or_else(|| m.unknown_param.get("norm").cloned())));
+    let kd = if color.is_some() { [1.0; 3] } else { m.diffuse.unwrap_or([1.0; 3]) };
+    let alpha = m.dissolve.unwrap_or(1.0).clamp(0.0, 1.0);
+    out.json["pbrMetallicRoughness"] = json!({"baseColorFactor": [kd[0].clamp(0.0, 1.0), kd[1].clamp(0.0, 1.0), kd[2].clamp(0.0, 1.0), alpha], "metallicFactor": 0.0, "roughnessFactor": 0.8});
+    if alpha < 1.0 {
+        out.json["alphaMode"] = json!("BLEND");
+    }
+    if let Some(c) = color {
+        out.json["pbrMetallicRoughness"]["baseColorTexture"] = c;
+    }
+    if let Some(n) = normal {
+        out.json["normalTexture"] = n;
+    }
+    out
+}
+
+/// `%20` and the like in a glTF file name, back to the characters they stand for.
+fn unescape(uri: &str) -> String {
+    let (raw, mut out, mut i) = (uri.as_bytes(), Vec::new(), 0);
+    while i < raw.len() {
+        let code = (raw[i] == b'%').then(|| raw.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(code.unwrap_or(raw[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The bytes a base64 text stands for (an image written inside a .gltf).
+fn base64(text: &str) -> Vec<u8> {
+    let (mut out, mut bits, mut held) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        bits = bits << 6 | v as u32;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    out
+}
+
+/// The materials of a glTF file as they are written, and their images. `raw` is the file's JSON.
+fn gltf_surfaces(raw: &Value, buffers: &[gltf::buffer::Data], folder: &Path) -> (Vec<Surface>, bool) {
+    let image = |t: usize| -> Option<(Texture, Value)> {
+        let texture = &raw["textures"][t];
+        // webp or ktx2 images sit behind an extension: only the plain one can be passed on
+        let image = &raw["images"][texture["source"].as_u64()? as usize];
+        let sampler = texture["sampler"].as_u64().map_or(Value::Null, |s| raw["samplers"][s as usize].clone());
+        let texture = match image["uri"].as_str() {
+            Some(uri) if uri.starts_with("data:") => Texture::Bytes(std::sync::Arc::new(base64(uri.split_once(',')?.1))),
+            Some(uri) => Texture::File(folder.join(unescape(uri))),
+            None => {
+                let view = &raw["bufferViews"][image["bufferView"].as_u64()? as usize];
+                let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+                let bytes = buffers.get(view["buffer"].as_u64()? as usize)?.get(start..start.checked_add(view["byteLength"].as_u64()? as usize)?)?;
+                Texture::Bytes(std::sync::Arc::new(bytes.to_vec()))
+            }
+        };
+        Some((texture, sampler))
+    };
+    let mut dropped = false;
+    fn walk(v: &mut Value, images: &mut Vec<(Texture, Value)>, dropped: &mut bool, image: &dyn Fn(usize) -> Option<(Texture, Value)>) {
+        let Value::Object(map) = v else { return };
+        map.retain(|_, v| {
+            let Some(t) = v.get("index").and_then(Value::as_u64) else { return true };
+            // a second UV set isn't read, so a texture on it has nothing to sit on
+            let found = if v["texCoord"].as_u64().unwrap_or(0) == 0 { image(t as usize) } else { None };
+            *dropped |= found.is_none();
+            found.map(|f| {
+                images.push(f);
+                v["index"] = json!(images.len() - 1);
+            }).is_some()
+        });
+        map.values_mut().for_each(|v| walk(v, images, dropped, image));
+    }
+    let surfaces = raw["materials"].as_array().into_iter().flatten().map(|m| {
+        let mut out = Surface { json: m.clone(), images: vec![] };
+        walk(&mut out.json, &mut out.images, &mut dropped, &image);
+        out
+    }).collect();
+    (surfaces, dropped)
 }
 
 fn read_gltf(path: &Path) -> Result<Mesh, String> {
     let err = |e: gltf::Error| format!("{}: {e}", path.display());
     // Textures are only located here (a bake loads them), so a model whose texture files are missing still opens.
-    let gltf::Gltf { document: doc, blob } = gltf::Gltf::open(path).map_err(err)?;
-    let buffers = gltf::import_buffers(&doc, path.parent(), blob).map_err(err)?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = if bytes.starts_with(b"glTF") { gltf::Glb::from_slice(&bytes).map_err(err)?.json.into_owned() } else { bytes.clone() };
+    let raw: Value = serde_json::from_slice(&text).map_err(|e| format!("{}: not a glTF file, or it is damaged ({e})", path.display()))?;
+    let squeezed = raw["extensionsRequired"].as_array().into_iter().flatten().filter_map(Value::as_str).find_map(|e| match e {
+        "KHR_draco_mesh_compression" => Some("Draco"),
+        "EXT_meshopt_compression" | "KHR_meshopt_compression" => Some("Meshopt"),
+        _ => None,
+    });
+    if let Some(name) = squeezed {
+        return Err(format!("{}: the mesh in it is compressed with {name}, which isn't read here. Save it again without compression (Blender can: import it, then export glTF with Compression off)", path.display()));
+    }
+    let gltf::Gltf { document: doc, blob } = gltf::Gltf::from_slice(&bytes).map_err(err)?;
+    drop(bytes);
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let buffers = gltf::import_buffers(&doc, Some(folder), blob).map_err(err)?;
     let mut mesh = Mesh::new();
     mesh.materials = doc.materials().map(|m| m.name().map_or_else(|| format!("material{}", m.index().unwrap_or(0)), str::to_string)).collect();
-    let folder = path.parent().unwrap_or(Path::new("."));
-    mesh.textures = doc.materials().map(|m| {
-        let image = m.pbr_metallic_roughness().base_color_texture()?.texture().source();
-        match image.source() {
-            gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => Some(Texture::File(folder.join(uri.replace("%20", " ")))),
-            gltf::image::Source::View { view, .. } => {
-                let bytes = buffers[view.buffer().index()].get(view.offset()..view.offset() + view.length())?;
-                Some(Texture::Bytes(std::sync::Arc::new(bytes.to_vec())))
-            }
-            _ => None, // ponytail: data: URIs are skipped; decode their base64 here if such files turn up
-        }
-    }).collect();
+    let (surfaces, dropped) = gltf_surfaces(&raw, &buffers, folder);
+    if dropped {
+        mesh.notes.push("Some textures are left out: they use a second UV set or an image type that isn't read here.".into());
+    }
+    mesh.textures = surfaces.iter().map(|s| s.image("/pbrMetallicRoughness/baseColorTexture")).collect();
+    mesh.surfaces = surfaces;
+    let mut left_out: Vec<&str> = Vec::new();
+    let mut every_normal = true;
     let mut every_uv = true;
     let scene = doc.default_scene().or_else(|| doc.scenes().next()).ok_or_else(|| format!("{}: no scene", path.display()))?;
     let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, IDENTITY)).collect();
@@ -147,6 +441,7 @@ fn read_gltf(path: &Path) -> Result<Mesh, String> {
         let Some(m) = node.mesh() else { continue };
         for prim in m.primitives() {
             if prim.mode() != gltf::mesh::Mode::Triangles {
+                left_out.push("lines, points or triangle strips");
                 continue;
             }
             let reader = prim.reader(|b| Some(&buffers[b.index()]));
@@ -167,7 +462,34 @@ fn read_gltf(path: &Path) -> Result<Mesh, String> {
             let uvs: Option<Vec<[f64; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().map(|[u, v]| [u as f64, 1.0 - v as f64]).collect());
             let uvs = uvs.filter(|t| t.len() == count as usize);
             every_uv &= uvs.is_some();
+            // Normals turn with the inverse transpose of the node, whose columns are these cross products.
+            let axis = |k: usize| [0, 1, 2].map(|r| world[k][r] as f64);
+            let turn = [cross(axis(1), axis(2)), cross(axis(2), axis(0)), cross(axis(0), axis(1))];
+            let sign = if dot(axis(0), turn[0]) < 0.0 { -1.0 } else { 1.0 };
+            let normals: Option<Vec<[f64; 3]>> = reader.read_normals().map(|n| n.map(|n| {
+                let n = [0, 1, 2].map(|r| sign * (0..3).map(|k| turn[k][r] * n[k] as f64).sum::<f64>());
+                let l = dot(n, n).sqrt();
+                if l > 0.0 { n.map(|x| x / l) } else { [0.0, 0.0, 1.0] }
+            }).collect());
+            let normals = normals.filter(|t| t.len() == count as usize);
+            every_normal &= normals.is_some();
+            if prim.get(&gltf::Semantic::Colors(0)).is_some() {
+                left_out.push("vertex colours");
+            }
+            if prim.get(&gltf::Semantic::TexCoords(1)).is_some() {
+                left_out.push("a second UV set");
+            }
+            if prim.get(&gltf::Semantic::Joints(0)).is_some() || prim.morph_targets().len() > 0 {
+                left_out.push("the rig and shape keys");
+            }
+            if indices.iter().any(|&v| v >= count) {
+                return Err(format!("{}: a face uses a vertex that isn't there", path.display()));
+            }
             for tri in indices.chunks_exact(3) {
+                let tri = if sign < 0.0 { [tri[0], tri[2], tri[1]] } else { [tri[0], tri[1], tri[2]] }; // a mirrored node turns its faces over
+                if let Some(t) = &normals {
+                    mesh.normals.extend(tri.iter().map(|&v| t[v as usize]));
+                }
                 mesh.push_face(tri.iter().map(|&v| v + offset), material);
                 if let Some(t) = &uvs {
                     mesh.uv.extend(tri.iter().map(|&v| t[v as usize]));
@@ -178,7 +500,23 @@ fn read_gltf(path: &Path) -> Result<Mesh, String> {
     if !every_uv {
         mesh.uv.clear();
     }
+    if !every_normal {
+        mesh.normals.clear();
+    }
+    left_out.sort_unstable();
+    left_out.dedup();
+    if !left_out.is_empty() {
+        mesh.notes.push(format!("Not read from this file: {}.", left_out.join(", ")));
+    }
     Ok(mesh)
+}
+
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 const IDENTITY: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
@@ -302,13 +640,13 @@ fn read_ply(path: &Path) -> Result<Mesh, String> {
         if let (true, Some((u, v))) = (e.name == "vertex", named("u", "v").or_else(|| named("s", "t")).or_else(|| named("texture_u", "texture_v"))) {
             xyz.extend([Some(u), Some(v)]);
         }
-        for _ in 0..e.count {
+        for _ in 0..if e.props.is_empty() { 0 } else { e.count } {
             let mut point = [0.0; 5];
             for (k, p) in e.props.iter().enumerate() {
                 match &p.list {
                     Some(count_kind) => {
                         let n = next(count_kind)? as usize;
-                        let mut items = Vec::with_capacity(n);
+                        let mut items = Vec::new(); // `n` is only what the file says: it ends when the data does
                         for _ in 0..n {
                             items.push(next(&p.kind)? as i64);
                         }
@@ -349,12 +687,20 @@ pub fn write_obj(mesh: &Mesh, path: &Path) -> Result<(), String> {
 /// OBJ with each face in the object `piece[face]` (`o name_01`, ...). An empty or all-zero `piece` writes one object.
 /// With UVs it also writes `vt` and smooth `vn` (`f v/vt/vn`), and with `maps` a .mtl next to it that names each
 /// material's colour (`map_Kd`) and normal map (`norm` and `map_Bump`).
+/// A name from a model on one line: a line break in it would start a new statement in the file.
+fn one_line(name: &str) -> String {
+    name.replace(char::is_control, " ")
+}
+
 pub fn write_obj_pieces(mesh: &Mesh, piece: &[usize], path: &Path, maps: &[crate::export::Maps]) -> Result<(), String> {
     let pieces = piece.iter().max().map_or(1, |m| m + 1);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh");
     let w = |e: std::io::Error| e.to_string();
     let has_uv = !mesh.uv.is_empty();
+    let own_normals = !mesh.normals.is_empty(); // the mesh's own shading, per corner
     let maps_used = has_uv && maps.iter().any(|m| m.color.is_some() || m.normal.is_some());
+    let tint = |m: usize| mesh.surfaces.get(m).and_then(|s| s.json.pointer("/pbrMetallicRoughness/baseColorFactor")).and_then(|c| Some([0, 1, 2, 3].map(|k| c.get(k).and_then(Value::as_f64).unwrap_or(1.0))));
+    let maps_used = maps_used || (0..mesh.materials.len()).any(|m| tint(m).is_some());
     if maps_used {
         let folder = path.parent().unwrap_or(Path::new(""));
         // A file next to the OBJ by its name, anything else by its full path; images inside a .glb can't be named.
@@ -365,8 +711,12 @@ pub fn write_obj_pieces(mesh: &Mesh, piece: &[usize], path: &Path, maps: &[crate
         };
         let mut text = String::from("# CurioMesh standalone\n");
         for (m, material) in mesh.materials.iter().enumerate() {
-            text += &format!("\nnewmtl {material}\nKd 1 1 1\n");
-            let found = maps.get(m).cloned().unwrap_or_default();
+            let [r, g, b, alpha] = tint(m).unwrap_or([1.0; 4]);
+            text += &format!("\nnewmtl {}\nKd {r} {g} {b}\n", one_line(material));
+            if alpha < 1.0 {
+                text += &format!("d {alpha}\n");
+            }
+            let found = if has_uv { maps.get(m).cloned().unwrap_or_default() } else { Default::default() };
             if let Some(file) = name(&found.color) {
                 text += &format!("map_Kd {file}\n");
             }
@@ -398,6 +748,18 @@ pub fn write_obj_pieces(mesh: &Mesh, piece: &[usize], path: &Path, maps: &[crate
             });
             uv_number.push(n);
         }
+    }
+    let mut normal_number: Vec<usize> = Vec::with_capacity(mesh.normals.len());
+    if own_normals {
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for n in &mesh.normals {
+            let next = seen.len() + 1;
+            normal_number.push(*seen.entry(format!("{:.6} {:.6} {:.6}", n[0], n[1], n[2])).or_insert_with_key(|line| {
+                let _ = writeln!(out, "vn {line}");
+                next
+            }));
+        }
+    } else if has_uv {
         for n in crate::export::vertex_normals(mesh) {
             writeln!(out, "vn {:.6} {:.6} {:.6}", n[0], n[1], n[2]).map_err(w)?;
         }
@@ -411,17 +773,18 @@ pub fn write_obj_pieces(mesh: &Mesh, piece: &[usize], path: &Path, maps: &[crate
             let m = mesh.material[f];
             if m != last && m >= 0 {
                 let name = mesh.materials.get(m as usize).cloned().unwrap_or_else(|| format!("material{m}"));
-                writeln!(out, "usemtl {name}").map_err(w)?;
+                writeln!(out, "usemtl {}", one_line(&name)).map_err(w)?;
             }
             last = m;
             write!(out, "f").map_err(w)?;
             for c in mesh.indptr[f] as usize..mesh.indptr[f + 1] as usize {
                 let v = mesh.flat[c] + 1;
-                if has_uv {
-                    write!(out, " {v}/{}/{v}", uv_number[c]).map_err(w)?;
-                } else {
-                    write!(out, " {v}").map_err(w)?;
-                }
+                match (has_uv, own_normals) {
+                    (true, true) => write!(out, " {v}/{}/{}", uv_number[c], normal_number[c]),
+                    (true, false) => write!(out, " {v}/{}/{v}", uv_number[c]),
+                    (false, true) => write!(out, " {v}//{}", normal_number[c]),
+                    _ => write!(out, " {v}"),
+                }.map_err(w)?;
             }
             writeln!(out).map_err(w)?;
         }
@@ -469,6 +832,31 @@ pub fn compact(mesh: &Mesh) -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stl_text_and_binary_read_the_same_corner() {
+        let dir = std::env::temp_dir();
+        let tris: [[f32; 9]; 2] = [[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.5, 0.0], [0.0, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 2.0]];
+        let (mut text, mut bin) = ("solid a part\n".to_string(), b"solid but binary".to_vec());
+        bin.resize(80, b' ');
+        bin.extend(2u32.to_le_bytes());
+        for t in tris {
+            text += "facet normal 0 0 1\nouter loop\n";
+            t.chunks_exact(3).for_each(|p| text += &format!("vertex {} {} {:e}\n", p[0], p[1], p[2]));
+            text += "endloop\nendfacet\n";
+            bin.extend([0u8; 12]);
+            t.iter().for_each(|x| bin.extend(x.to_le_bytes()));
+            bin.extend([0u8; 2]);
+        }
+        let (a, b, c) = (dir.join("curiomesh_test_a.stl"), dir.join("curiomesh_test_b.STL"), dir.join("curiomesh_test_c.stl"));
+        fs::write(&a, text + "endsolid a part\n").unwrap();
+        fs::write(&b, &bin).unwrap();
+        fs::write(&c, &bin[..bin.len() - 9]).unwrap();
+        let (a, b) = (weld(&read(&a).unwrap()), weld(&read(&b).unwrap()));
+        assert_eq!((a.points.len(), a.flat.clone()), (12, vec![0, 1, 2, 0, 2, 3]));
+        assert_eq!((a.points, a.flat), (b.points, b.flat));
+        assert!(read(&c).unwrap_err().contains("ends early"));
+    }
 
     #[test]
     fn ply_ascii_and_binary_read_the_same_quad() {

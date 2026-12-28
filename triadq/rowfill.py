@@ -327,7 +327,8 @@ def untangle(co, faces, free, project=None, rounds: int = UNTANGLE_ROUNDS) -> np
         return quad_quality(points[np.asarray([faces[i] for i in quads], dtype=np.int64)]) if quads else np.ones(1)
 
     def normals(points, ids):
-        n = np.asarray([np.cross(points[faces[i][2]] - points[faces[i][0]], points[faces[i][-1]] - points[faces[i][1]]) for i in ids])
+        a, b, c, d = points[np.asarray([(faces[i][0], faces[i][1], faces[i][2], faces[i][-1]) for i in ids], dtype=np.int64).T]
+        n = np.cross(c - a, d - b)
         return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
 
     def score(points, v):

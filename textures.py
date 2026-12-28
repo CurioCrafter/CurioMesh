@@ -161,20 +161,73 @@ def _connect_normal(material: bpy.types.Material, image: bpy.types.Image, uv_lay
     links.new(normal.outputs["Normal"], principled.inputs["Normal"])
 
 
-def _baked_material(name: str, color: bpy.types.Image, normal: bpy.types.Image, uv_layer: str) -> bpy.types.Material:
+def _baked_material(name: str, color: bpy.types.Image, normal: bpy.types.Image, uv_layer: str, extra: dict | None = None) -> bpy.types.Material:
+    """One material holding the baked maps; `extra` maps more Principled inputs (Roughness, Metallic) to their baked images."""
     material = bpy.data.materials.new(name=name)
     material.use_nodes = True
     nodes = material.node_tree.nodes
     tex = nodes.new("ShaderNodeTexImage")
     tex.image = normal
     _connect_normal(material, normal, uv_layer)
-    tex = nodes.new("ShaderNodeTexImage")
-    tex.image = color
     uv_node = nodes.new("ShaderNodeUVMap")
     uv_node.uv_map = uv_layer
-    material.node_tree.links.new(uv_node.outputs["UV"], tex.inputs["Vector"])
-    material.node_tree.links.new(tex.outputs["Color"], _principled(material).inputs["Base Color"])
+    for socket, image in {"Base Color": color, **(extra or {})}.items():
+        tex = nodes.new("ShaderNodeTexImage")
+        tex.image = image
+        material.node_tree.links.new(uv_node.outputs["UV"], tex.inputs["Vector"])
+        material.node_tree.links.new(tex.outputs["Color"], _principled(material).inputs[socket])
     return material
+
+
+def _source_principleds(source_obj: bpy.types.Object) -> list | None:
+    """(material, Principled node) of every material on the source, or None when one has none: its look can't be read input by input."""
+    out = []
+    materials = [slot.material for slot in source_obj.material_slots]
+    if not materials:
+        return None
+    for material in materials:
+        found = [n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"] if material is not None and material.use_nodes else []
+        if not found:
+            return None
+        out += [(material, node) for node in found]
+    return out
+
+
+def _is_metal(principleds) -> bool:
+    return any(node.inputs["Metallic"].is_linked or node.inputs["Metallic"].default_value > 0.0 for _, node in principleds)
+
+
+def _show_as_emission(principleds, socket_name: str):
+    """Send one Principled input (Base Color, Metallic, Roughness) of the source to its emission, so an Emit bake reads it as
+    it is: a Diffuse bake reads metal as black. The source is only lent: the returned function puts every link and value back."""
+    saved = []
+    for material, node in principleds:
+        links = material.node_tree.links
+        color = node.inputs["Emission Color"] if "Emission Color" in node.inputs else node.inputs["Emission"]
+        strength = node.inputs["Emission Strength"]
+        saved.append((links, color, strength, [k.from_socket for k in color.links], [k.from_socket for k in strength.links],
+                      tuple(color.default_value), strength.default_value))
+        for link in list(color.links) + list(strength.links):
+            links.remove(link)
+        strength.default_value = 1.0
+        read = node.inputs[socket_name]
+        if read.is_linked:
+            links.new(read.links[0].from_socket, color)
+        else:
+            value = read.default_value
+            color.default_value = tuple(value) if hasattr(value, "__len__") else (value, value, value, 1.0)
+
+    def put_back():
+        for links, color, strength, color_from, strength_from, color_value, strength_value in saved:
+            for link in list(color.links) + list(strength.links):
+                links.remove(link)
+            color.default_value, strength.default_value = color_value, strength_value
+            for socket in color_from:
+                links.new(socket, color)
+            for socket in strength_from:
+                links.new(socket, strength)
+
+    return put_back
 
 
 def _keep_see_through(mesh: bpy.types.Mesh, old: np.ndarray, glass: dict, uv_layer: str) -> None:
@@ -226,9 +279,16 @@ def bake_detail_steps(
     added to each. A new UV layer is made when the kept one overlaps itself.
     """
     mesh = target_obj.data
-    glass = {i: m for i, m in enumerate(mesh.materials) if with_color and is_see_through(m)}
+    keep_render = next((layer.name for layer in mesh.uv_layers if layer.active_render), None)  # before the unwrap makes its layer the render one
     margin = uvbake.gap_px(resolution)  # main-only: uv
-    if new_uvs or not _uv_layer_can_hold_bake(mesh):
+    made_uvs = new_uvs or not _uv_layer_can_hold_bake(mesh)
+    if made_uvs and not with_color and any(
+        node.type == "TEX_IMAGE" and node.image is not None and uvbake.bake_type(node.image, material.node_tree.nodes) == "DIFFUSE"
+        for material in mesh.materials if material is not None and material.use_nodes for node in material.node_tree.nodes
+    ):
+        with_color = True  # its colour textures were painted for the old UVs, which no longer fit: bake the colour too
+    glass = {i: m for i, m in enumerate(mesh.materials) if with_color and is_see_through(m)}
+    if made_uvs:
         while True:
             yield from ensure_target_uvs_steps(target_obj, new_layer=BAKE_LAYER, island_margin=2.0 * margin / resolution)
             if margin <= 2 or _uv_fill(mesh) >= MIN_UV_FILL:
@@ -237,12 +297,16 @@ def bake_detail_steps(
             mesh.uv_layers.remove(mesh.uv_layers.active)  # the one just made: on a second bake it is named BAKE_LAYER.001
             margin //= 2
     uv_layer = mesh.uv_layers.active.name
-    keep_render = next((layer.name for layer in mesh.uv_layers if layer.active_render), uv_layer)
+    keep_render = keep_render if keep_render is not None and keep_render in mesh.uv_layers else uv_layer
     mesh.uv_layers.active.active_render = True
     _harden_uv_seams(mesh)
     _keep_triangles(target_obj)
+    principleds = _source_principleds(source_obj) if with_color else None
+    maps = ("NORMAL", "COLOR") if with_color else ("NORMAL",)
+    if principleds:
+        maps += ("ROUGHNESS",) + (("METALLIC",) if _is_metal(principleds) else ())
     images = yield from bake_selected_to_active_steps(
-        source_obj, target_obj, maps=("NORMAL", "COLOR") if with_color else ("NORMAL",),
+        source_obj, target_obj, maps=maps,
         resolution=resolution, margin=margin, cage=cage, ray_limit=3.0 * cage,
     )
     uvbake.after_bake(target_obj, images)  # main-only: uv
@@ -252,7 +316,8 @@ def bake_detail_steps(
         slots = np.empty(len(mesh.polygons), dtype=np.int32)
         mesh.polygons.foreach_get("material_index", slots)
         mesh.materials.clear()  # this sets every face's slot to 0
-        mesh.materials.append(_baked_material(f"{target_obj.name}_Baked", images[1], normal, uv_layer))
+        extra = dict(zip(list(_READ_INPUT)[1:], images[2:]))  # Roughness, Metallic
+        mesh.materials.append(_baked_material(f"{target_obj.name}_Baked", images[1], normal, uv_layer, extra))
         _keep_see_through(mesh, slots, glass, uv_layer)
         mesh.update()
         for material in private:
@@ -394,14 +459,24 @@ def connect_baked_image(obj: bpy.types.Object, image: bpy.types.Image, label: st
         material.node_tree.links.new(tex.outputs["Color"], color_input)
 
 
-def _bake_jobs(maps: Iterable[str]) -> list[tuple[str, str, bool]]:
-    jobs: list[tuple[str, str, bool]] = []
+_READ_INPUT = {"Base Color": "COLOR", "Roughness": "ROUGHNESS", "Metallic": "METALLIC"}  # Principled input: map; read through the emission (`_show_as_emission`)
+
+
+def _bake_jobs(maps: Iterable[str], by_input: bool = False) -> list[tuple[str, str, bool, str | None]]:
+    """(bake type, image label, is colour, Principled input read through the emission or None). With `by_input` (every
+    source material is a Principled one) colour, roughness and metallic are read input by input; otherwise colour is a
+    Diffuse bake (black on metal) and metallic, which Blender can't bake, is skipped."""
+    jobs: list[tuple[str, str, bool, str | None]] = []
     for map_name in maps:
         pass_name = str(map_name).upper()
-        if pass_name == "COLOR":
-            jobs.append(("DIFFUSE", "CurioMesh_BaseColor", True))
-        elif pass_name in {"ROUGHNESS", "METALLIC", "NORMAL", "EMIT"}:
-            jobs.append((pass_name, f"CurioMesh_{pass_name.title()}", False))
+        label = "CurioMesh_BaseColor" if pass_name == "COLOR" else f"CurioMesh_{pass_name.title()}"
+        read = next((socket for socket, name in _READ_INPUT.items() if name == pass_name), None)
+        if by_input and read is not None:
+            jobs.append(("EMIT", label, pass_name == "COLOR", read))
+        elif pass_name == "COLOR":
+            jobs.append(("DIFFUSE", label, True, None))
+        elif pass_name in {"ROUGHNESS", "NORMAL", "EMIT"}:
+            jobs.append((pass_name, label, False, None))
     return jobs
 
 
@@ -503,12 +578,12 @@ def bake_selected_to_active_steps(
 ):
     """`bake_selected_to_active` as timer steps (`sliced`): the unwrap of a mesh without UVs runs in short pieces
     (Stop: Smart Project makes them); the bake itself is Blender's, in one piece."""
-    jobs = _bake_jobs(maps)
+    principleds = _source_principleds(source_obj)
+    jobs = _bake_jobs(maps, by_input=bool(principleds))
     if not jobs:
         return []
 
     yield from ensure_target_uvs_steps(target_obj, uv_method)
-    sliced.tick("Baking")
     baked: list[bpy.types.Image] = []
     created_images: list[bpy.types.Image] = []
     created_materials: list[bpy.types.Material] = []
@@ -555,7 +630,11 @@ def bake_selected_to_active_steps(
         scene.render.bake.margin = max(0, int(margin))
         _make_target_materials_private(target_obj, created_materials)
 
-        for bake_type, label, is_color in jobs:
+        for number, (bake_type, label, is_color, read_input) in enumerate(jobs):
+            sliced.tick("Baking the %s map (%d of %d)" % (label.removeprefix("CurioMesh_"), number + 1, len(jobs)), number / len(jobs))
+            yield  # the words show before Blender waits for this map; a bake pass itself can't be cut short, so Stop acts here
+            if sliced.JOB is not None and sliced.JOB.stop_bake and sliced.JOB.stopped:
+                raise RuntimeError("stopped")
             if is_color:
                 scene.render.bake.use_pass_direct = False
                 scene.render.bake.use_pass_indirect = False
@@ -566,8 +645,15 @@ def bake_selected_to_active_steps(
             if bake_type == "NORMAL":  # must be set before baking, and is what game engines expect
                 image.colorspace_settings.name = "Non-Color"
                 image.generated_color = (0.5, 0.5, 1.0, 1.0)
+            elif not is_color:  # roughness, metallic: data, not colour
+                image.colorspace_settings.name = "Non-Color"
             assign_image_to_material(target_obj, image, label)
-            result = _execute_bake(bake_type)
+            put_back = _show_as_emission(principleds, read_input) if read_input else None
+            try:
+                result = _execute_bake(bake_type)
+            finally:
+                if put_back is not None:
+                    put_back()
             if "FINISHED" not in result:
                 raise RuntimeError(f"{bake_type} bake did not finish: {sorted(result)}")
             connect_baked_image(target_obj, image, label)

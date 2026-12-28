@@ -4,7 +4,7 @@
 
 use super::{thousands, GREEN, MUTED, RED, TEXT};
 use curiomesh::batch::{self, FileReport, Progress};
-use curiomesh::{issues, retopo, settings};
+use curiomesh::settings;
 use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,14 +16,7 @@ pub fn is_model(path: &Path) -> bool {
 }
 
 // ------------------------------------------------------------------------------------------------------ ADAPTER
-// Where the app calls the engine: `retopo_checked` for one model, `batch::run` in `Batch::start` for many.
-
-/// Retopologize one loaded model (mirroring when asked) and check the result.
-pub fn retopo_checked(source: &curiomesh::io::Mesh, settings: &settings::Settings, log: impl FnMut(&str)) -> Result<(retopo::Outcome, issues::Check), String> {
-    let out = settings::run(source, settings, log)?;
-    let check = issues::check(&out.mesh);
-    Ok((out, check))
-}
+// Where the app calls the engine: `batch::run` in `Batch::start` (one model: `App::start` in gui.rs).
 
 // ------------------------------------------------------------------------------------------------------ state
 
@@ -32,6 +25,7 @@ pub enum Status {
     Queued,
     Running,
     Done,
+    Stopped, // stopped while it ran: its best result so far is saved
     Failed(String),
     Cancelled,
 }
@@ -106,6 +100,12 @@ impl Batch {
         added
     }
 
+    /// The files a run would write.
+    pub fn outputs(&self, settings: &settings::Settings) -> Vec<PathBuf> {
+        let paths: Vec<PathBuf> = self.items.iter().map(|i| i.path.clone()).collect();
+        self.out_dir.as_ref().map_or(vec![], |dir| batch::outputs(&paths, dir, settings.export.format))
+    }
+
     pub fn start(&mut self, settings: settings::Settings, ctx: &egui::Context) {
         let Some(out_dir) = self.out_dir.clone() else { return };
         if self.items.is_empty() {
@@ -127,7 +127,7 @@ impl Batch {
                 });
                 ctx.request_repaint();
             };
-            // One file at a time, so the PC stays usable. The engine skips the rest once `cancel` is set.
+            // One file at a time, so the PC stays usable. Once `cancel` is set the engine ends this one and skips the rest.
             if let Err(e) = batch::run(&paths, &settings, &out_dir, 1, &on_progress, &cancel) {
                 let _ = send.send(Message::Line(0, e));
             }
@@ -140,9 +140,13 @@ impl Batch {
         self.note = None;
     }
 
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
     pub fn cancel(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.note = Some(("Stopping after the model in progress.".into(), false));
+        self.note = Some(("Stopping. The model in progress keeps its best result so far.".into(), false));
     }
 
     pub fn poll(&mut self) {
@@ -161,10 +165,11 @@ impl Batch {
                 Message::Finished(i, report) => {
                     self.items[i].status = match &report.status {
                         batch::Status::Ok => Status::Done,
+                        batch::Status::Stopped => Status::Stopped,
                         batch::Status::Failed(e) => Status::Failed(e.clone()),
                         batch::Status::Cancelled => Status::Cancelled,
                     };
-                    self.items[i].row = (report.status == batch::Status::Ok).then_some(report);
+                    self.items[i].row = matches!(report.status, batch::Status::Ok | batch::Status::Stopped).then_some(report);
                 }
                 Message::End => finished = true,
             }
@@ -202,12 +207,12 @@ impl Batch {
             ui.add_space(12.0);
             ui.add_enabled_ui(idle, |ui| {
                 if ui.button("Add files...").on_hover_text("Choose OBJ, glTF, GLB or PLY files to add to the list.").clicked() {
-                    if let Some(files) = rfd::FileDialog::new().add_filter("3D models", &batch::READABLE).pick_files() {
+                    if let Some(files) = crate::gui_agent::pick_files(rfd::FileDialog::new().add_filter("3D models", &batch::READABLE)) {
                         self.add(files);
                     }
                 }
                 if ui.button("Add folder...").on_hover_text("Add every model inside a folder (not its subfolders).").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    if let Some(dir) = crate::gui_agent::pick_folder(rfd::FileDialog::new()) {
                         self.add([dir]);
                     }
                 }
@@ -222,7 +227,7 @@ impl Batch {
             let text = self.out_dir.as_ref().map_or("not chosen yet".to_string(), |d| d.display().to_string());
             ui.add_enabled_ui(idle, |ui| {
                 if ui.button("Choose...").on_hover_text("Pick the folder the new files go into.").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    if let Some(dir) = crate::gui_agent::pick_folder(rfd::FileDialog::new()) {
                         self.out_dir = Some(dir);
                     }
                 }
@@ -237,7 +242,7 @@ impl Batch {
                 let all = (done as f32 + part) / total as f32;
                 let export = ui.add_enabled(done > 0 && idle, egui::Button::new("Export table (CSV)")).on_hover_text("Save the results table as a CSV file for a spreadsheet.");
                 if export.clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("curiomesh_batch.csv").save_file() {
+                    if let Some(path) = crate::gui_agent::save_file(rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name("curiomesh_batch.csv"), "csv") {
                         self.note = Some(match batch::write_csv(&self.reports(), &path) {
                             Ok(()) => (format!("Saved {}", path.display()), false),
                             Err(e) => (format!("Couldn't save: {e}"), true),
@@ -284,6 +289,7 @@ impl Batch {
                         Status::Running => (fraction(item.steps), "Working"),
                         Status::Done => (1.0, "Done"),
                         Status::Failed(_) => (1.0, "Failed"),
+                        Status::Stopped => (1.0, "Best so far"),
                         Status::Cancelled => (0.0, "Stopped"),
                     };
                     let bar = egui::ProgressBar::new(fill).desired_width(100.0).text(text).animate(item.status == Status::Running);
@@ -292,6 +298,7 @@ impl Batch {
                     match &item.status {
                         Status::Failed(e) => drop(r.on_hover_text(e)),
                         Status::Running => drop(r.on_hover_text(&item.line)),
+                        Status::Stopped => drop(r.on_hover_text("Stopped while it was worked on. The best result it had by then is saved.")),
                         _ => {}
                     }
                     match &item.row {

@@ -75,6 +75,15 @@ pub fn engine(name: &str) -> Result<Target, String> {
 }
 
 impl Target {
+    /// How many faces a file of `mesh` holds: triangles when it is cut into them (always in a .glb).
+    pub fn faces_in(&self, mesh: &Mesh) -> usize {
+        if self.triangulate || self.format == Format::Glb {
+            (0..mesh.faces()).map(|f| mesh.face(f).len().saturating_sub(2)).sum()
+        } else {
+            mesh.faces()
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"format": self.format.ext(), "triangulate": self.triangulate, "max_tris": self.max_tris, "scale": self.scale, "up": if self.z_up { "z" } else { "y" }})
     }
@@ -99,13 +108,17 @@ impl Target {
 /// Every face as triangles. A quad is cut along its shorter diagonal; larger faces are fanned from their first corner.
 /// UVs (when there are) go with their corners.
 pub fn triangulate(mesh: &Mesh) -> Mesh {
-    let mut out = Mesh { points: mesh.points.clone(), indptr: vec![0], materials: mesh.materials.clone(), textures: mesh.textures.clone(), ..Default::default() };
+    let mut out = Mesh { points: mesh.points.clone(), indptr: vec![0], materials: mesh.materials.clone(), textures: mesh.textures.clone(), surfaces: mesh.surfaces.clone(), ..Default::default() };
+    let own_normals = mesh.normals.len() == mesh.flat.len();
     let gap = |a: i64, b: i64| (0..3).map(|c| (mesh.points[a as usize * 3 + c] - mesh.points[b as usize * 3 + c]).powi(2)).sum::<f64>();
     let push = |out: &mut Mesh, f: usize, t: [usize; 3]| {
         let s = mesh.indptr[f] as usize;
         out.flat.extend(t.map(|c| mesh.flat[s + c]));
         if !mesh.uv.is_empty() {
             out.uv.extend(t.map(|c| mesh.uv[s + c]));
+        }
+        if own_normals {
+            out.normals.extend(t.map(|c| mesh.normals[s + c]));
         }
         out.indptr.push(out.flat.len() as i64);
         out.material.push(mesh.material[f]);
@@ -229,6 +242,9 @@ pub fn write_maps(mesh: &Mesh, path: &Path, target: &Target, maps: &[Maps]) -> R
         // Y up to Z up, keeping the model's front: (x, y, z) -> (x, -z, y).
         p.copy_from_slice(&if target.z_up && target.format == Format::Obj { [x, -z, y] } else { [x, y, z] });
     }
+    if target.z_up && target.format == Format::Obj {
+        mesh.normals.iter_mut().for_each(|n| *n = [n[0], -n[2], n[1]]);
+    }
     let piece = split_under(&mesh, target.max_tris);
     let pieces = piece.iter().max().map_or(0, |m| m + 1);
     match target.format {
@@ -236,6 +252,17 @@ pub fn write_maps(mesh: &Mesh, path: &Path, target: &Target, maps: &[Maps]) -> R
         Format::Glb => write_glb(&mesh, &piece, pieces, path, maps)?,
     }
     Ok(pieces.max(1))
+}
+
+/// How many of the files that saving a model as `path` can write are there already: the model, its .mtl and its baked maps.
+pub fn already_there(path: &Path) -> usize {
+    let stem = format!("{}_", path.file_stem().and_then(|s| s.to_str()).unwrap_or("model")).to_lowercase();
+    let maps = path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().filter(|f| {
+        let name = f.file_name().to_string_lossy().to_lowercase();
+        name.starts_with(&stem) && (name.ends_with("_normal.png") || name.ends_with("_color.png"))
+    }).count();
+    let obj = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj"));
+    usize::from(path.exists()) + usize::from(obj && path.with_extension("mtl").exists()) + maps
 }
 
 /// Bytes and glTF MIME type of an image.
@@ -248,16 +275,27 @@ fn image_bytes(texture: &Texture) -> Result<(Vec<u8>, &'static str), String> {
     Ok((bytes, mime))
 }
 
+/// The names of the glTF extensions a material uses, at any depth.
+fn extension_names(v: &Value) -> Vec<String> {
+    let Value::Object(map) = v else { return vec![] };
+    let mut out: Vec<String> = map.get("extensions").and_then(Value::as_object).into_iter().flat_map(|e| e.keys().cloned()).collect();
+    out.extend(map.values().flat_map(extension_names));
+    out
+}
+
 /// A binary glTF 2.0 file: one node and mesh per piece, one primitive per material in it, with positions and triangle
 /// indices, and with UVs also normals and texture coordinates (a vertex is split where its corners' UVs differ). Each
 /// material's images go inside the file.
 fn write_glb(mesh: &Mesh, piece: &[usize], pieces: usize, path: &Path, maps: &[Maps]) -> Result<(), String> {
     let tris = triangulate(mesh); // glTF holds triangles; a no-op when already triangulated
     let has_uv = !tris.uv.is_empty();
-    let normals = if has_uv { vertex_normals(&tris) } else { vec![] };
+    let own_normals = !tris.normals.is_empty(); // the mesh's own shading, per corner
+    let has_normals = own_normals || has_uv;
+    let normals = if has_uv && !own_normals { vertex_normals(&tris) } else { vec![] };
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut accessors, mut views) = (vec![], vec![], vec![], vec![]);
-    let (mut materials, mut images, mut textures) = (vec![], vec![], vec![]);
+    let (mut materials, mut images, mut textures, mut samplers, mut kept) = (vec![], vec![], vec![], vec![], Vec::<Vec<u8>>::new());
+    let mut extensions = std::collections::BTreeSet::new();
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh");
     let view = |bin: &mut Vec<u8>, views: &mut Vec<Value>, bytes: &[u8], target: Option<u32>| {
         while bin.len() % 4 != 0 {
@@ -279,24 +317,53 @@ fn write_glb(mesh: &Mesh, piece: &[usize], pieces: usize, path: &Path, maps: &[M
     used.dedup();
     for m in used {
         let name = usize::try_from(m).ok().and_then(|m| mesh.materials.get(m).cloned()).unwrap_or_else(|| "material".into());
-        let mut pbr = json!({"metallicFactor": 0.0, "roughnessFactor": 0.8});
-        let mut material = json!({"name": name});
+        let mut material = json!({"name": name, "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.8}});
+        let mut put = |t: &Texture, sampler: &Value| -> Result<usize, String> {
+            let (bytes, mime) = image_bytes(t)?;
+            let same = |other: &Vec<u8>| *other == bytes;
+            let image = match kept.iter().position(same) {
+                Some(i) => i, // one image used twice is stored once
+                None => {
+                    let at = view(&mut bin, &mut views, &bytes, None);
+                    images.push(json!({"bufferView": at, "mimeType": mime}));
+                    kept.push(bytes);
+                    images.len() - 1
+                }
+            };
+            let sampler = if sampler.is_object() { sampler.clone() } else { json!({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}) };
+            let sampler = samplers.iter().position(|s| *s == sampler).unwrap_or_else(|| { samplers.push(sampler); samplers.len() - 1 });
+            textures.push(json!({"source": image, "sampler": sampler}));
+            Ok(textures.len() - 1)
+        };
+        // The source's own material, as its file had it: every image that still fits, colours, shine and see-through.
+        if let Some(own) = usize::try_from(m).ok().and_then(|m| mesh.surfaces.get(m)) {
+            let own = if has_uv { own.clone() } else { own.plain() };
+            material = own.json;
+            fn renumber(v: &mut Value, number: &mut dyn FnMut(usize) -> Result<usize, String>) -> Result<(), String> {
+                let Value::Object(map) = v else { return Ok(()) };
+                for v in map.values_mut() {
+                    match v.get("index").and_then(Value::as_u64) {
+                        Some(i) => v["index"] = json!(number(i as usize)?),
+                        None => renumber(v, number)?,
+                    }
+                }
+                Ok(())
+            }
+            renumber(&mut material, &mut |i| put(&own.images[i].0, &own.images[i].1))?;
+            extensions.extend(extension_names(&material));
+        }
         if let Some(found) = usize::try_from(m).ok().and_then(|m| maps.get(m)).filter(|_| has_uv) {
             for (texture, key) in [(&found.color, "baseColorTexture"), (&found.normal, "normalTexture")] {
                 if let Some(t) = texture {
-                    let (bytes, mime) = image_bytes(t)?;
-                    let at = view(&mut bin, &mut views, &bytes, None);
-                    images.push(json!({"bufferView": at, "mimeType": mime}));
-                    textures.push(json!({"source": images.len() - 1, "sampler": 0}));
+                    let at = json!({"index": put(t, &Value::Null)?});
                     if key == "baseColorTexture" {
-                        pbr[key] = json!({"index": textures.len() - 1});
+                        material["pbrMetallicRoughness"][key] = at;
                     } else {
-                        material[key] = json!({"index": textures.len() - 1});
+                        material[key] = at;
                     }
                 }
             }
         }
-        material["pbrMetallicRoughness"] = pbr;
         materials.push(material);
         gl_material.insert(m, materials.len() - 1);
     }
@@ -312,17 +379,20 @@ fn write_glb(mesh: &Mesh, piece: &[usize], pieces: usize, path: &Path, maps: &[M
         }
         let mut primitives = vec![];
         for (m, list) in by_material {
-            let mut number: HashMap<(i64, [u64; 2]), u32> = HashMap::new();
+            let mut number: HashMap<(i64, [u64; 2], [u64; 3]), u32> = HashMap::new();
             let (mut positions, mut normal, mut uvs, mut indices): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>) = (vec![], vec![], vec![], vec![]);
             for t in list {
                 for c in 3 * t..3 * t + 3 {
                     let v = tris.flat[c];
                     let uv = if has_uv { tris.uv[c] } else { [0.0; 2] };
                     let next = number.len() as u32;
-                    let i = *number.entry((v, uv.map(f64::to_bits))).or_insert_with(|| {
+                    let own = if own_normals { tris.normals[c] } else { [0.0; 3] };
+                    let i = *number.entry((v, uv.map(f64::to_bits), own.map(f64::to_bits))).or_insert_with(|| {
                         positions.extend(tris.points[v as usize * 3..v as usize * 3 + 3].iter().map(|&c| c as f32));
+                        if has_normals {
+                            normal.extend(if own_normals { own } else { normals[v as usize] }.map(|c| c as f32));
+                        }
                         if has_uv {
-                            normal.extend(normals[v as usize].map(|c| c as f32));
                             uvs.extend([uv[0] as f32, 1.0 - uv[1] as f32]); // glTF's v grows downwards
                         }
                         next
@@ -342,10 +412,12 @@ fn write_glb(mesh: &Mesh, piece: &[usize], pieces: usize, path: &Path, maps: &[M
             let at = view(&mut bin, &mut views, &floats(&positions), Some(34962));
             accessors.push(json!({"bufferView": at, "componentType": 5126, "count": count, "type": "VEC3", "min": lo, "max": hi}));
             let mut attributes = json!({"POSITION": accessors.len() - 1});
-            if has_uv {
+            if has_normals {
                 let at = view(&mut bin, &mut views, &floats(&normal), Some(34962));
                 accessors.push(json!({"bufferView": at, "componentType": 5126, "count": count, "type": "VEC3"}));
                 attributes["NORMAL"] = json!(accessors.len() - 1);
+            }
+            if has_uv {
                 let at = view(&mut bin, &mut views, &floats(&uvs), Some(34962));
                 accessors.push(json!({"bufferView": at, "componentType": 5126, "count": count, "type": "VEC2"}));
                 attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
@@ -374,7 +446,10 @@ fn write_glb(mesh: &Mesh, piece: &[usize], pieces: usize, path: &Path, maps: &[M
     if !images.is_empty() {
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);
-        doc["samplers"] = json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]);
+        doc["samplers"] = json!(samplers);
+    }
+    if !extensions.is_empty() {
+        doc["extensionsUsed"] = json!(extensions);
     }
     let mut text = serde_json::to_vec(&doc).unwrap();
     while text.len() % 4 != 0 {

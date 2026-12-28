@@ -131,6 +131,21 @@ def fix_untangle(bm, area, found, bad, source):
     return None
 
 
+def fix_folds(bm, area, found, bad, source):
+    """Move the corners of folded, crossing and inward faces back onto the source, spot by spot; a spot that gets worse
+    is put back. Corners shared with faces outside the area stay where they are."""
+    near = _near(source)
+    if near is None:
+        return "needs a Source"
+    points, faces, verts = _sub(area)
+    inside = set(area)
+    stay = np.asarray([any(g not in inside for g in v.link_faces) for v in verts], dtype=bool)
+    moved, _report = repair.fix_folds(points, faces, np.zeros(len(faces), np.int64), found, near, check=lambda p: checks.defects(p, faces, *source), stay=stay)
+    for v, p in zip(verts, moved.tolist()):
+        v.co = p
+    return None
+
+
 def fix_relax(bm, area, found, bad, source, rounds: int = 4):
     """Smooth the corners of the bad faces (not the area's border), then put them back on the source."""
     inside = set(area)
@@ -178,11 +193,12 @@ def fix_patch(bm, area, found, bad, source):
 FIXES = {
     "CLEAN": (fix_clean, "Clean Up", "Delete duplicate faces and collapse flat ones", "BRUSH_DATA"),
     "FLIP": (fix_flip, "Flip Inward", "Turn inward faces around where that makes them face out (needs a Source)", "NORMALS_FACE"),
+    "FOLDS": (fix_folds, "Fix Folds", "Move the corners of folded and crossing faces back onto the Source, spot by spot. A spot that gets worse is put back (needs a Source)", "NORMALS_FACE"),
     "UNTANGLE": (fix_untangle, "Untangle", "Move corners of folded, inward and crossing faces back onto the source (needs a Source)", "MOD_SMOOTH"),
     "RELAX": (fix_relax, "Relax", "Smooth the bad faces' corners, then put them back on the Source if there is one", "SMOOTHCURVE"),
     "PATCH": (fix_patch, "Patch", "Delete the bad faces and fill the holes again from their border", "MOD_TRIANGULATE"),
 }
-FIX_ALL = ("CLEAN", "FLIP", "UNTANGLE", "RELAX", "PATCH")  # Patch last: it remakes only what the moves could not fix
+FIX_ALL = ("CLEAN", "FLIP", "FOLDS", "RELAX", "PATCH")  # Patch last: it remakes only what the moves could not fix
 
 
 # --------------------------------------------------------------------------- operators and panel
@@ -235,7 +251,7 @@ def run_fix(context, obj, how: str, grow: int) -> tuple[str, str]:
         note = FIXES[key][0](bm, area, found, bad, source)
         if note and how != "ALL":
             return "", f"{FIXES[key][1]} {note}"
-        if key in {"UNTANGLE", "RELAX"} and all(f.is_valid for f in area):  # moves only: undo the move if it made it worse
+        if key in {"FOLDS", "UNTANGLE", "RELAX"} and all(f.is_valid for f in area):  # moves only: undo the move if it made it worse
             _f, worse = measure(area, source)
             if worse.sum() > bad.sum():
                 for v, co in zip((v for f in area for v in f.verts), saved):
@@ -266,7 +282,7 @@ class CURIOMESH_OT_fix_run(_FixOp, bpy.types.Operator):
     bl_label = "Fix"
     bl_description = "Fix only the bad faces in the selected area this way"
 
-    how: bpy.props.EnumProperty(name="Fix", description="Which fix to run on the bad faces", items=[(k, v[1], v[2]) for k, v in FIXES.items()] + [("ALL", "Fix All", "Clean Up, Flip Inward, Untangle and Relax in turn (a move that leaves more bad faces is undone), then Patch what is still bad")])
+    how: bpy.props.EnumProperty(name="Fix", description="Which fix to run on the bad faces", items=[(k, v[1], v[2]) for k, v in FIXES.items()] + [("ALL", "Fix All", "Clean Up, Flip Inward, Fix Folds and Relax in turn (a move that leaves more bad faces is undone), then Patch what is still bad")])
 
     @classmethod
     def poll(cls, context):
@@ -279,7 +295,7 @@ class CURIOMESH_OT_fix_run(_FixOp, bpy.types.Operator):
 
     @classmethod
     def description(cls, context, props):
-        return tip(FIXES[props.how][2] if props.how in FIXES else "Clean Up, Flip Inward, Untangle and Relax in turn (a move that leaves more bad faces is undone), then Patch what is still bad")
+        return tip(FIXES[props.how][2] if props.how in FIXES else "Clean Up, Flip Inward, Fix Folds and Relax in turn (a move that leaves more bad faces is undone), then Patch what is still bad")
 
     def execute(self, context):
         text, warning = run_fix(context, context.edit_object, self.how, context.scene.curiomesh_fix.grow)
@@ -306,7 +322,9 @@ class CURIOMESH_PT_fix(bpy.types.Panel):
 
     def draw(self, context):
         layout, fs = self.layout, context.scene.curiomesh_fix
-        layout.label(text="Select a rough area (or nothing for all)", icon="RESTRICT_SELECT_OFF")
+        from . import overlay
+
+        overlay.wrap_label(layout.column(align=True), "Select a rough area (or nothing for all)", icon="RESTRICT_SELECT_OFF", width=32, limit=3)
         layout.prop(fs, "source")
         layout.prop(fs, "grow")
         layout.operator("curiomesh.fix_find", icon="VIEWZOOM")

@@ -1361,8 +1361,8 @@ def run_auto_apply_lod_case():
     lods = [bpy.data.objects.get(profiles.lod_name(ball.name, level)) for level in range(profiles.LOD_LEVELS)]
     if any(obj is None for obj in lods):
         raise AssertionError(f"lod: missing objects {[obj is not None for obj in lods]}: {guided.status()}")
-    sizes = [len(obj.data.polygons) for obj in lods]
-    if not all(a > b > 0 for a, b in zip(sizes, sizes[1:])) or sizes[0] >= len(ball.data.polygons):
+    sizes = [sum(len(p.vertices) - 2 for p in obj.data.polygons) for obj in lods]  # triangles: LOD0 is quads, the others are triangles
+    if not all(a > b > 0 for a, b in zip(sizes, sizes[1:])) or len(lods[0].data.polygons) >= len(ball.data.polygons):
         raise AssertionError(f"lod: sizes do not shrink: {sizes}")
     print(f"PASS lod set: {', '.join(f'{obj.name} {n}' for obj, n in zip(lods, sizes))}")
     gs.enabled = False
