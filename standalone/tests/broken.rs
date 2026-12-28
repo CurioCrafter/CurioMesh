@@ -160,7 +160,8 @@ fn every_broken_file_gives_a_result_or_a_reason() {
                 }
                 let took = started.elapsed().as_secs_f64();
                 slowest = slowest.max(took);
-                assert!(took < 20.0, "{name}: {took:.1} s");
+                // only there to catch a hang; GitHub's machines are several times slower than a PC
+                assert!(took < if std::env::var_os("CI").is_some() { 120.0 } else { 20.0 }, "{name}: {took:.1} s");
             }
             for close in [0.0, f64::INFINITY] {
                 let made = lighter::Lighter::new(&source, lighter::Options { close, ..Default::default() }).and_then(|mut l| Ok((l.triangles(), l.size(lighter::Size::Share(0.5))?, l.size(lighter::Size::From(2.0))?)));

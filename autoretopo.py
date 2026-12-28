@@ -2960,6 +2960,8 @@ class AutoJob:
                     break
                 allowed *= min(max(self.detail / max(loss, 0.01), 0.3), 4.0)
         _rank, points, out_faces, materials, loss, shading, soft, self.picked, self.tuned, (worked, owner) = best
+        if not len(out_faces):  # every face was flat to nothing
+            raise ValueError("there are no faces to work on")
         if loss is None:  # Reduce To looks at the one it keeps, so the view change can still be judged
             self.stage = "Checking the view"
             self.fraction = 0.95

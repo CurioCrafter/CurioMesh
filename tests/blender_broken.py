@@ -71,6 +71,12 @@ for name, co, faces in broken_meshes.cases(11, more):
             failed.append(f"{call.__name__} <- {name}: {wrong}")
 assert not failed, "\n" + "\n".join(failed)
 
+# Nothing but bow ties, or nothing but flat faces: a refusal in words, not a NumPy error.
+square = np.array([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)])
+row = np.array([(float(i), 0.0, 0.0) for i in range(4)])
+for co, faces in ((square, [(0, 2, 1, 3)]), (row, [(0, 1, 2, 3)]), (row, [(0, 1, 2), (1, 2, 3)])):
+    auto(co, faces, True)
+
 # A stray point far away must not change the result: it used to shrink the mesh to a few pixels for the camera check.
 co, faces = broken_meshes.ball(24, 48)
 counts = []
