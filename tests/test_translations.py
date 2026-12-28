@@ -6,6 +6,7 @@ import collections
 import string
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,7 +58,8 @@ class Translations(unittest.TestCase):
         # status lines and key hints are translated piece by piece
         self.assertEqual(T.tr("Click: select   Esc: done", "zh_HANS"), T.MESSAGES["zh_HANS"]["Click: select"] + "   " + T.MESSAGES["zh_HANS"]["Esc: done"])
         self.assertEqual(T.tr("A mesh called Bob", "es"), "A mesh called Bob")  # unknown text stays English
-        self.assertEqual(T.tr("Start"), "Start")  # no Blender: English
+        with mock.patch.object(T, "bpy", None):
+            self.assertEqual(T.tr("Start"), "Start")  # no Blender: English
 
     def test_wrap_wide_characters(self):
         text = T.MESSAGES["ja_JP"]["Click a mesh in the 3D view. CurioMesh makes a clean, lighter copy; yours is not changed until you press Apply."]

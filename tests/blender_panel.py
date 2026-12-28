@@ -37,11 +37,11 @@ ok(hasattr(bpy.types, "CURIOMESH_PT_pro_prompt"), "prompt panel is registered")
 ok(hasattr(bpy.types.WindowManager, "curiomesh_prompt_goal"), "prompt goal property exists")
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
-ok(panel.current_step(ctx) == 0, "no mesh = step 0")
+ok(panel.flow.step(ctx) == 0, "no mesh = step 0")
 bpy.ops.mesh.primitive_cube_add()
 ctx.view_layer.objects.active = ctx.object
-ok(panel.current_step(ctx) in (1, 2), "a mesh and no result = step 1 or 2")
-for fn in (panel.draw_dashboard_button, panel.draw_steps):
+ok(panel.flow.step(ctx) == 1, "a mesh and no result = step 1")
+for fn in (panel.draw_dashboard_button, panel.flow.draw_strip):
     fn(MagicMock(), ctx)
     ok(True, f"{fn.__name__} draws")
 panel.draw_review_button(MagicMock())

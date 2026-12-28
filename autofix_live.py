@@ -554,7 +554,8 @@ def draw_readout(layout, context) -> None:
         overlay.wrap_label(box, rep["stop"], icon="TIME", width=WIDTH, limit=4)
         box.operator("curiomesh.autofix_keep_going", icon="PLAY")
     elif rep.get("error"):
-        overlay.wrap_label(box, "Auto Fix hit a problem and stopped. What it fixed so far is kept.", icon="ERROR", width=WIDTH, limit=3)
+        overlay.wrap_label(box, "Auto Fix hit a problem and stopped. What it fixed so far is kept. Press Again to go on, or fix the spots by hand.", icon="ERROR", width=WIDTH, limit=5)
+        overlay.wrap_label(box, f"The problem: {rep['error']}", icon="BLANK1", width=WIDTH, limit=6)
     if kept:
         row = box.row(align=True)
         row.operator("curiomesh.autofix_show", text="Show", icon="VIEWZOOM").line = next((i for i, r in enumerate(rows) if r["kept"]), 0)
@@ -563,6 +564,8 @@ def draw_readout(layout, context) -> None:
             sub = box.row()
             sub.active = False
             overlay.wrap_label(sub, "Each fix is a step in History. Ctrl+Z takes them back one by one.", width=WIDTH, limit=2)
+    if not rep.get("stop"):  # (the time limit has its own Keep Going)
+        box.operator("curiomesh.autofix_run_here", text="Auto Fix Again", icon="FILE_REFRESH")
     if rows:
         box.prop(pg, "open", text=tr(f"{len(rows)} line{'s' if len(rows) != 1 else ''}"), icon="DOWNARROW_HLT" if pg.open else "RIGHTARROW", emboss=False)
         if pg.open:
@@ -698,7 +701,7 @@ class CURIOMESH_OT_autofix_run_here(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return not busy() and _g().state["auto_base"] is not None
+        return overlay.need(cls, (not busy(), "Auto Fix is working. Wait or press Stop."), (_g().state["auto_base"] is not None, "Make a result first with Start"))
 
     def execute(self, context):
         return {"FINISHED"} if start(context, force=True) else {"CANCELLED"}

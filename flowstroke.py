@@ -404,7 +404,7 @@ def rows(co, faces, mat, ids, strokes=(), project=None, across=None):
     co2, faces2, mat2, new = splice(eased, faces, mat, [(area, made)])
     free = np.zeros(len(co2), dtype=bool)
     free[np.unique([v for f, n in zip(faces2, new) if n for v in f])] = True
-    free[np.unique([v for f, n in zip(faces2, new) if not n for v in f])] = False  # the seam stays: the faces round keep their shape
+    free[np.array([v for f, n in zip(faces2, new) if not n for v in f], dtype=np.int64)] = False  # the seam stays: the faces round keep their shape
     co2 = rowfill.untangle(co2, faces2, free, project)
     seam = np.zeros(len(co2), dtype=bool)  # still folded: the seam's points may move too, never so a face round turns bad
     seam[np.unique([v for f, n in zip(faces2, new) if n for v in f])] = True

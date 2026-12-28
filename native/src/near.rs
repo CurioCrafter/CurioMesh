@@ -22,17 +22,47 @@ type V3 = [f64; 3];
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// For the older kernels that take no stop flag: calls running when `stop_running` is called see `stopped()`, later ones don't.
-pub struct Watch(u64);
+/// For the older kernels that take no stop flag: calls running when `stop_running` is called see `stopped()`, later ones
+/// don't. Inside `stoppable` they also see that job's own flag, which stays set.
+pub struct Watch(u64, std::sync::Arc<AtomicBool>);
 
 impl Watch {
     pub fn now() -> Self {
-        Watch(GENERATION.load(Ordering::Relaxed))
+        Watch(GENERATION.load(Ordering::Relaxed), stop_flag())
     }
 
     pub fn stopped(&self) -> bool {
-        GENERATION.load(Ordering::Relaxed) != self.0
+        GENERATION.load(Ordering::Relaxed) != self.0 || self.1.load(Ordering::Relaxed)
     }
+}
+
+thread_local! {
+    static JOB: std::cell::RefCell<std::sync::Arc<AtomicBool>> = std::cell::RefCell::new(std::sync::Arc::new(AtomicBool::new(false)));
+}
+
+/// Run `job` so that it ends early once `flag` is set (the standalone's Stop). Only this job: others running beside it
+/// have their own flag. Threads the job starts don't inherit it: take `stop_flag()` before and hand it over.
+#[allow(dead_code)] // the add-on stops with `stop_running`
+pub fn stoppable<T>(flag: &std::sync::Arc<AtomicBool>, job: impl FnOnce() -> T) -> T {
+    struct Back(std::sync::Arc<AtomicBool>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            JOB.with(|j| *j.borrow_mut() = self.0.clone()); // also when the job panics
+        }
+    }
+    let _back = Back(JOB.with(|j| j.replace(flag.clone())));
+    job()
+}
+
+/// The stop flag of the job this thread runs; one nobody sets outside `stoppable`.
+pub fn stop_flag() -> std::sync::Arc<AtomicBool> {
+    JOB.with(|j| j.borrow().clone())
+}
+
+/// Has the job this thread runs been stopped?
+#[allow(dead_code)]
+pub fn halted() -> bool {
+    JOB.with(|j| j.borrow().load(Ordering::Relaxed))
 }
 
 pub fn stop_running() {
@@ -278,7 +308,10 @@ fn tri_box(t: &[[f32; 3]; 3]) -> Box6 {
     union(union((t[0], t[0]), (t[1], t[1])), (t[2], t[2]))
 }
 
-fn build_nodes(order: &mut [u32], nodes: &mut [Node], first: usize, node_at: usize, corners: &[[[f32; 3]; 3]]) -> Box6 {
+type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// Set `stop` and it ends early with nodes not to be used.
+fn build_nodes(order: &mut [u32], nodes: &mut [Node], first: usize, node_at: usize, corners: &[[[f32; 3]; 3]], stop: Stop) -> Box6 {
     let centre = |i: u32, k: usize| {
         let t = &corners[i as usize];
         t[0][k] + t[1][k] + t[2][k]
@@ -292,6 +325,9 @@ fn build_nodes(order: &mut [u32], nodes: &mut [Node], first: usize, node_at: usi
         return hull;
     }
     let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    if order.len() >= SIDE_BY_SIDE && stop() {
+        return (low, high);
+    }
     for &i in order.iter() {
         for k in 0..3 {
             let c = centre(i, k);
@@ -308,11 +344,11 @@ fn build_nodes(order: &mut [u32], nodes: &mut [Node], first: usize, node_at: usi
     let (nodes_a, nodes_b) = rest.split_at_mut(left);
     let (box_a, box_b) = if mid >= SIDE_BY_SIDE {
         rayon::join(
-            || build_nodes(order_a, nodes_a, first, node_at + 1, corners),
-            || build_nodes(order_b, nodes_b, first + mid, node_at + 1 + left, corners),
+            || build_nodes(order_a, nodes_a, first, node_at + 1, corners, stop),
+            || build_nodes(order_b, nodes_b, first + mid, node_at + 1 + left, corners, stop),
         )
     } else {
-        (build_nodes(order_a, nodes_a, first, node_at + 1, corners), build_nodes(order_b, nodes_b, first + mid, node_at + 1 + left, corners))
+        (build_nodes(order_a, nodes_a, first, node_at + 1, corners, stop), build_nodes(order_b, nodes_b, first + mid, node_at + 1 + left, corners, stop))
     };
     let hull = union(box_a, box_b);
     head[0] = Node { low: hull.0, high: hull.1, a: (node_at + 1 + left) as u32, b: 0 };
@@ -325,7 +361,7 @@ fn to_f64(p: [f32; 3]) -> V3 {
 }
 
 /// The closest point of a triangle to `p` (Ericson, Real-Time Collision Detection).
-fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
+pub(crate) fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));
     if d1 <= 0.0 && d2 <= 0.0 {
@@ -412,10 +448,18 @@ pub(crate) fn triangles_cross(ta: &[[f32; 3]; 3], tb: &[[f32; 3]; 3]) -> bool {
 
 impl FaceTree {
     pub fn new(points: &[f64], indptr: &[i64], flat: &[i64]) -> Self {
+        Self::until(points, indptr, flat, &|| false).unwrap()
+    }
+
+    /// `new`, or None as soon as `stop` says so.
+    pub fn until(points: &[f64], indptr: &[i64], flat: &[i64], stop: Stop) -> Option<Self> {
         let polys = indptr.len() - 1;
         let (mut corners, mut owner) = (Vec::with_capacity(polys * 2), Vec::with_capacity(polys * 2));
         let (mut cuts, mut around) = (Vec::new(), Vec::new());
         for f in 0..polys {
+            if f % 8192 == 0 && stop() {
+                return None;
+            }
             let face = &flat[indptr[f] as usize..indptr[f + 1] as usize];
             around.clear();
             around.extend(face.iter().map(|&v| point(points, v as usize)));
@@ -433,15 +477,18 @@ impl FaceTree {
         let mut order: Vec<u32> = (0..corners.len() as u32).collect();
         let mut nodes = vec![Node::default(); if corners.is_empty() { 0 } else { node_count(corners.len()) }];
         if !corners.is_empty() {
-            build_nodes(&mut order, &mut nodes, 0, 0, &corners);
+            build_nodes(&mut order, &mut nodes, 0, 0, &corners, stop);
         }
-        FaceTree {
+        if stop() {
+            return None;
+        }
+        Some(FaceTree {
             nodes,
             corners: order.iter().map(|&i| corners[i as usize]).collect(),
             owner: order.iter().map(|&i| owner[i as usize]).collect(),
             starts: indptr.iter().map(|&i| i as u32).collect(),
             verts: flat.iter().map(|&v| v as u32).collect(),
-        }
+        })
     }
 
     #[inline]

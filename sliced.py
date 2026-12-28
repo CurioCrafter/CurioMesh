@@ -31,6 +31,8 @@ class Job:
         self.stage, self.fraction, self.started = stage, 0.0, time.perf_counter()
         self.stopped, self.busy, self.progress = False, True, (0, 0)
         self.longest = 0.0  # the longest slice so far, in seconds
+        self.relabel = None  # optional (stage, fraction) -> (stage, fraction): a chain that wraps other steps (Game-Ready) words their ticks
+        self.stop_bake = False  # Stop also ends a bake between its maps (Game-Ready); off, Stop only ends the UV step, as Apply always did
 
     def stop(self) -> None:
         self.stopped = True
@@ -50,6 +52,8 @@ def stopped() -> bool:
 def tick(stage: str, fraction: float | None = None) -> None:
     """What the job is doing now, for the dashboard and the status bar."""
     if JOB is not None:
+        if JOB.relabel is not None:
+            stage, fraction = JOB.relabel(stage, fraction)
         JOB.stage = stage
         JOB.fraction = JOB.fraction if fraction is None else min(1.0, max(0.0, float(fraction)))
 
@@ -101,11 +105,15 @@ class SlicedOp:
         self._invoked = True
         return self.execute(context)
 
-    def execute(self, context):
+    def _in_slices(self, context):
+        """Run in timer slices (a modal operator) when a button started it; a script, F9 or background Blender runs to the end."""
         import bpy  # late: the cores' unit tests load this module without Blender
 
+        return getattr(self, "_invoked", False) and not bpy.app.background and context.window is not None and not self.is_repeat()
+
+    def execute(self, context):
         steps = self.steps(context)
-        if not getattr(self, "_invoked", False) or bpy.app.background or context.window is None or self.is_repeat():
+        if not self._in_slices(context):
             return finish(steps)
         global JOB
         JOB = Job(self.job_name)

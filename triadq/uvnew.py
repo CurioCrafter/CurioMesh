@@ -54,6 +54,7 @@ ATTACH_TOL = 0.05  # border layouts that agree within this share of an edge are 
 BOX_LIKE = 0.98  # a chart covering this share of its box is reserved as a box (cheaper rows); every other chart follows its outline
 PY_PACK_SECONDS_PER_BOX = 3e-5  # the Python packer's time for one box in one pack (turns Time per pass into a number of packs)
 PY_MIN_PACKS = 8  # the Python packer always runs at least this many packs
+MIN_FILL = 0.4  # share of the page the charts must cover before the full gap is kept; below it the gap is halved
 NEST_START = 0.8  # first guess of the outline packing: the blocks the charts own (touched plus ring) cover this share of the page
 NEST_MAX_TRIES = 40  # a safety stop for the scale search (it ends at NEST_TOL long before)
 NEST_GROW = 1.05  # the outline scale grows by this factor while everything still fits
@@ -695,7 +696,9 @@ class NewUVs:
         lu, lv, chart, nchart, width, height, area2, page, k, corner_chart = (ctx[key] for key in ("lu", "lv", "chart", "nchart", "width", "height", "area2", "page", "k", "corner_chart"))
         self._free = ~np.asarray(ctx.get("on", np.zeros(nchart, bool)), bool)  # straight-row charts turn by quarters only
         nest = None
-        if s.density is None and not self._stop:
+        # a halved gap: the outline grid is per texel and one packing of 10k+ charts takes minutes, 40 of them an hour; the box
+        # layout already fills the page, and Keep going (effort above 0) runs the outline packing on request
+        if s.density is None and not self._stop and not (ctx.get("lowered") and not s.nest_effort):
             self._tick("nest", 0.92)
             nest = yield from self._nest(lu, lv, chart, nchart, width, height, area2, res.scale, page, k)
         if nest is not None:
@@ -827,6 +830,7 @@ class NewUVs:
         page = (int(s.texture_px), int(s.texture_px))
         weight = np.maximum(np.bincount(chart, weights=area * seen_face, minlength=nchart), 1e-12)
         fill = None
+        lowered = False  # the gap was halved for the fill: the outline packing waits for Keep going
         if s.density:
             places = uvpack.pack(width.tolist(), height.tolist(), [True] * nchart, uvpack.make_order(width.tolist(), height.tolist(), weight.tolist(), 0), 0,
                                  float(s.density), page, k)
@@ -835,15 +839,34 @@ class NewUVs:
             else:
                 res.messages.append("Pixel density does not fit the page: the largest density that fits was used.")
         if fill is None:
-            for gap_k in (k, -1):
+            # Thousands of small charts: the full gap would eat the page (a 50k-face mesh filled 1.6 % of it). Halve the gap
+            # until the charts cover MIN_FILL of the page, keeping the layout that covers the most; no gap only when nothing fits.
+            area_units = float((a2 * (fit * factor) ** 2).sum())
+            best = None
+            levels = list(range(k, -1, -1)) + [-1]
+            for gap_k in levels:
                 # the kernel runs to the end; the Python twin stops after a number of packs worked out from Time per pass: the same layout every time
                 packs = 0 if uvpack.FAST.get("fill_page") else max(PY_MIN_PACKS, int(float(s.time_per_pass) / (max(nchart, 1) * PY_PACK_SECONDS_PER_BOX)))
                 stage = uvpack.FillPage(width.tolist(), height.tolist(), [True] * nchart, weight.tolist(), page, gap_k, max_packs=packs)
                 yield from self._poll(stage)
-                fill = stage.result
-                if fill is not None:
+                got = stage.result
+                if got is None:
+                    if gap_k == -1 or best is not None:
+                        break
+                    continue
+                cover = area_units * float(got["scale"]) ** 2 / (page[0] * page[1])
+                if best is None or cover > best[0]:
+                    best = (cover, got, gap_k)
+                if cover >= MIN_FILL:
                     break
-                res.messages.append("Too many small islands for the gap at this texture size: the gap was dropped.")
+            if best is not None:
+                fill, chosen = best[1], best[2]
+                if chosen < k:
+                    res.messages.append("Too many small islands for the full gap at this texture size: the gap was made "
+                                        + (f"{2 * uvpack.block(chosen)} texels" if chosen >= 0 else "none") + " so they fill the page. "
+                                        "They are packed by their boxes; Keep going packs them by their outlines (slower at a small gap).")
+                    lowered = True
+                k = chosen
             if fill is not None and fill.get("budget_hit"):
                 res.messages.append(f"Stopped after {s.time_per_pass:g} s with the layout still improving. Keep going continues, or raise Time per pass.")
         if fill is None:
@@ -870,7 +893,7 @@ class NewUVs:
             yield
         res.uv = out
         res.timing["write_s"] = time.perf_counter() - t4
-        return dict(lu=lu, lv=lv, chart=chart, nchart=nchart, on=on, width=width, height=height, area2=a2 * (fit * factor) ** 2, page=page, k=k, corner_chart=corner_chart)
+        return dict(lu=lu, lv=lv, chart=chart, nchart=nchart, on=on, width=width, height=height, area2=a2 * (fit * factor) ** 2, page=page, k=k, corner_chart=corner_chart, lowered=lowered)
 
     def _redo_stretched(self, chart, corner_uv, rows, x, only_lying=False):
         """A small chart (at most `REDO_FACES` faces) whose layout stretches more than Stretch allowed somewhere, or more

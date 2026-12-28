@@ -1,5 +1,101 @@
 # Changelog
 
+## 1.1.0 - 2026-12-27
+
+### Fixes
+- New quads no longer stop with "operands could not be broadcast together" on models with repeated parts that touch their
+  neighbours, such as the air compressor at a set face count.
+- Ctrl+Z while the parts of a result are being checked or remade no longer ends in "Remaking the part failed". The work for
+  the result you left stops, and the result you went back to is as it was, without a new search for its parts.
+- One Ctrl+Z after Make Game-Ready no longer leaves a preview behind, and its bakes take less time.
+- A mesh with only flat (zero-area) faces is refused in plain words.
+- The panel shows no empty box in the last step, and the lines under Make Game-Ready are no longer cut off.
+
+### Leave Out Scan Grain
+- **For noisy scans, off by default.** Faces go to the form of the scan and none to its noise. Clean models come out the same
+  with it on. Fine carving, hair and rock texture can go with the noise, so bake a normal map to keep them in the shading.
+
+### Notes on your result
+- **Already light?** When new faces come out as more triangles than your mesh had, the result now says so with both numbers
+  and points to Reduce for Games, which makes a light mesh lighter and keeps its textures.
+
+### Make Game-Ready Asset
+- **One button** (Finish panel and LOD Set popover): reduces your mesh, makes new UVs, bakes a normal map from your original
+  (and colour, roughness and metallic when it has them), makes three LODs, writes the files for your engine and shows the
+  result next to your original in two check pictures. You pick the engine and folder first; nothing is written before that.
+- **It stays usable.** The dashboard says "1 of 5 Reducing" ... "5 of 5 Writing files", Stop or Esc ends it and leaves no
+  half set and no files. A bake of one map is Blender's own and cannot be cut short, so Stop acts between the maps.
+  One Ctrl+Z removes the new objects.
+- **LOD0 Faces** sets how many faces the most detailed LOD gets (0 picks a size for the Use: 30,000 for Game Asset and Hard
+  Surface, 50,000 for Scan Cleanup, 10,000 for Low Poly). Type any number: nothing caps it. LOD1 and LOD2 keep their share.
+- `curiomesh_run.py --game-ready ENGINE` runs the same chain from a script.
+
+### What is it? and Batch a Folder
+- **What is it?** Four tiles above the Use tiles: Scan, Game prop, AI export, Sculpt base. A tile only sets the Use and the Bake;
+  both stay editable and Ctrl+Z puts them back. Start with Auto now also records the tile that fits. "Not sure? Pick for me" is Auto.
+- **Batch a Folder** makes a game-ready asset from every model in a folder, one at a time, in one background Blender at low
+  priority. Your open file is not touched and nothing is written outside the output folder. It waits for free memory, lists
+  failed files (also when Blender itself dies on one) instead of hiding them, skips files already done so Start again continues,
+  and Stop works at any time. It writes a picture report (`report.html`, failed files first) and says how long it will take first.
+- **Ready or not** card under the Game-Ready result: "Fit for a game prop: yes / check / not yet", the reasons, and the numbers
+  (outline, shading, faces), judged by what the asset is for.
+
+### Better results everywhere
+- **Fix Folds.** A new tool (Tools > Cleanup, and Fix Selection in Edit Mode) finds folded and crossing faces and moves
+  their corners back onto your original, one spot at a time, with a preview. A spot that does not get better is left as
+  it was, and no faces are added. Auto itself is unchanged.
+
+- **Even Rows follows the shape.** After the rows are laid, their corners are fitted to your original, so outlines, noses and
+  ears come out closer with the same faces. A spot the fit would fold is put right by itself; if the whole thing does not look
+  better, the rows stay as they were.
+
+### Reduce for Games
+- **Lighter copies of meshes that already look right, textures kept.** Select them, type how many triangles you want (or how
+  near a player gets) and press **Preview**. The lighter mesh shows in place of yours; drag to go between sizes. The card says
+  the triangles, how far off the shape is, from what distance you would see it in a headset, how many small gaps closed
+  and how wide, and whether your texture still fits or Apply bakes a new map, and why.
+- **As many sizes as you like** in one go. Add sizes to the list and Apply keeps them all (`_LOD0`, `_LOD1` ...; `_Light` for one).
+- **Nothing changes until Apply**: your meshes are hidden, never edited. One Ctrl+Z takes Apply back, Before/After compares, Stop
+  works while it is still working, History lists it, and **Again** goes on from the result.
+- **Options**: Quest 3 or your own pixels per degree, Close Small Gaps (on and automatic, or your own width) with a dot where each
+  gap was, Hold Texture, and Leave Out Under for bolts and crumbs (orange dots).
+- `curiomesh_run.py --lighter 20000,5000` (or `--lighter-from METRES`) does the same from file to file.
+- Several meshes share the triangles, the same percent each; linked copies stay linked. Without the native core Blender's
+  Decimate does it and the panel says so.
+
+### Make LOD Set
+- The LOD Set popover lists each size with its own numbers, and says why LOD0 (quads) can be further off than LOD1.
+- **The size you ask for is the size you get.** LOD0 is still a full quad result. LOD1 and lower are now triangle meshes at
+  the percent you set (two triangles count as one face), within 1%, made from your original in seconds instead of a search each. When a size can't be
+  reached, the report says how low it got and why.
+- **How far off, and from where you would see it.** Each size says how far it is from your original in scene units, and the
+  distance at which that drops under one pixel in a headset (25 pixels per degree, or type your own). It counts the shape
+  only, not shading, textures or movement.
+- **Your textures stay where they still fit.** The seams of the largest texture islands are kept first. A size too small
+  for them gets a new map baked from your original, and the report says why.
+- Tiny gaps may close when a size needs it; the report says at least how many.
+
+### LODs from scripts (`gamelod.make_lods`; the panel is Reduce for Games)
+- **Ask by distance**: `gamelod.Within(error)` instead of a triangle count finds the smallest size that stays that close.
+- **Close Small Gaps** (`close_gaps="AUTO"`, or the widest gap in scene units). Models full of tiny gaps and tunnels, as AI
+  models often are, could not go below a certain size and folded up on the way there. Now those gaps may close where that
+  costs the least shape, so the model goes lower and keeps its form. The report says how many closed (at least; a dense grille
+  counts too few), how wide and where.
+  Off in scripts unless you ask for it (on in Reduce for Games), and where the old result is as good you still get the old one.
+- **LODs that keep your UVs**: triangle LODs with every UV layer, colour, material and vertex group of the original.
+
+### Fixed
+- **Faster repair on big meshes.** What a check looks up on the original is built once a run, and finding which faces hang together is up to 17 times faster. Repairs no longer run out of time on some big models before they start.
+- **Small bolts stay round.** A bolt whose end touches the part it is screwed into could be pressed flat; each part now goes back to its own source.
+- **Ends of thin L-shaped posts** follow the real outline there, so their faces no longer cross through the sheet.
+- **Bad Faces** no longer reports good faces on thin sheets with another part pressed against them.
+- **Copies of a part land the right way up.** Repeated parts, such as the shelves of a rack, could be put back upside down.
+- **Posts and end caps stay whole**: no pinched posts and no small holes at the ends of rebuilt bars, and the repair step
+  no longer mistakes a thin rail for the part beside it and removes it.
+- **Big one-piece models** no longer get dark bands of sliver faces where they were cut up for the search.
+- **Broken models** (doubled faces, points at impossible positions, stray points) are handled or refused in plain words
+  instead of stopping with an empty error message.
+
 ## 1.0.1 - 2026-12-11
 
 ### Fixed

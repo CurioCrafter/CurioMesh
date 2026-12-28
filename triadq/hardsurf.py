@@ -33,6 +33,7 @@ import numpy as np
 from . import parts
 from .flatquad import _Unfit, _bridge_holes, _ear_clip, _face_frames, _grow_regions
 from .patch import _key, _orient, _Planar
+from .types import real_points
 
 PANEL_DEG = 4.0  # faces whose normals differ by less than this can share a panel
 PANEL_TOL = 0.001  # how far from its panel's plane a vertex may be, as a share of the part's diagonal
@@ -430,10 +431,10 @@ def _rings(coords: np.ndarray, frame, outer: list[int], inner: list[int], h: flo
 def panel_layout(points: np.ndarray, polys) -> dict | None:
     """Panels, their border chains and loops, worked out once per part. None if the part is not made of flat panels."""
 
-    points = np.asarray(points, dtype=np.float64)
     polys = [tuple(int(v) for v in p) for p in polys]
     if len(polys) < 4:
         return None
+    points = real_points(points, polys)
     diag = float(np.linalg.norm(np.ptp(points, axis=0)))
     if diag <= 0.0:
         return None
@@ -935,9 +936,11 @@ def _supported(fit: dict, cloud: np.ndarray, cell: float) -> float:
 def fit_turned(points: np.ndarray, polys) -> dict | None:
     """A turned part's axis and profile, read as a curve through its rings (see the module text). None if it isn't one."""
 
-    points = np.asarray(points, dtype=np.float64)
+    if len(points) < 12:
+        return None
+    points = real_points(points, polys)
     diag = float(np.linalg.norm(np.ptp(points, axis=0)))
-    if diag <= 0.0 or len(points) < 12:
+    if diag <= 0.0:
         return None
     edges = set()
     for p in polys:

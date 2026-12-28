@@ -529,7 +529,7 @@ def marked_card(layout) -> None:
     if not marked:
         sub = box.row()
         sub.active = False
-        sub.label(text="Click parts in the view to mark them", icon="INFO")
+        overlay.wrap_label(sub.column(align=True), "Click parts in the view to mark them", icon="INFO", width=32, limit=3)
         return
     bad = bad_faces(marked)
     box.label(text=tr(f"{len(marked)} marked" + (f", {bad:,} bad faces" if bad else "")), icon="CHECKBOX_HLT")

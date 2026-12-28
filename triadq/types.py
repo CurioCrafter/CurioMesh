@@ -38,6 +38,13 @@ class FlatFaces(Sequence):
         np.cumsum(sizes, out=indptr[1:])
         return cls(indptr, np.fromiter(chain.from_iterable(faces), dtype=np.int64, count=int(indptr[-1])))
 
+    def take(self, ids) -> FlatFaces:
+        """These faces, in this order."""
+        ids = np.asarray(ids, dtype=np.int64)
+        sizes = self.indptr[ids + 1] - self.indptr[ids]
+        ends = np.concatenate(([0], np.cumsum(sizes)))
+        return FlatFaces(ends, self.flat[np.repeat(self.indptr[ids] - ends[:-1], sizes) + np.arange(ends[-1])])
+
     def __len__(self) -> int:
         return len(self.indptr) - 1
 
@@ -57,6 +64,21 @@ class FlatFaces(Sequence):
 
     def __eq__(self, other) -> bool:
         return list(self) == list(other)
+
+
+def doubled(faces) -> np.ndarray:
+    """True for each face an earlier one already is: the same corners, wound the same way. Back to back faces are no doubles."""
+    faces = FlatFaces.of(faces)
+    sizes = np.diff(faces.indptr)
+    out = np.zeros(len(faces), dtype=bool)
+    for size in np.unique(sizes[sizes > 0]).tolist():
+        ids = np.flatnonzero(sizes == size)
+        corners = faces.flat[faces.indptr[ids][:, None] + np.arange(size)]
+        turn = (corners.argmin(axis=1)[:, None] + np.arange(size)) % size  # from the lowest corner on
+        corners = np.take_along_axis(corners, turn, axis=1)
+        order = np.lexsort(corners.T[::-1])  # stable, so the first of each group stays
+        out[ids[order[1:]]] = (corners[order[1:]] == corners[order[:-1]]).all(axis=1)
+    return out
 
 
 @dataclass(slots=True)
@@ -124,6 +146,44 @@ def face_edges(face: Face) -> list[tuple[int, int]]:
         tuple(sorted((face[i], face[(i + 1) % len(face)])))
         for i in range(len(face))
     ]
+
+
+def failure(exc: BaseException) -> str:
+    """What went wrong, for a message the user sees: never blank, as some exceptions carry no text."""
+    text = str(exc).strip() or ("the computer ran out of memory" if isinstance(exc, MemoryError) else "a step hit something in this model it can't handle")
+    return f"{text} ({type(exc).__name__})"
+
+
+def real_points(points, faces) -> np.ndarray:
+    """The points as floats, or a ValueError in words when a face uses one that is not at a real position (NaN or infinite).
+
+    One such point that no face uses does no harm once it is moved onto a point that one does, so that is done, on a copy.
+    """
+
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    odd = ~np.isfinite(points).all(axis=1)
+    if not odd.any():
+        return points
+    used = np.unique(FlatFaces.of(faces).flat)
+    if odd[used].any():
+        raise ValueError(f"{int(odd[used].sum())} points of this mesh are not at a real position (their coordinates are not numbers). Delete them in Edit Mode and try again.")
+    points = points.copy()
+    points[odd] = points[used[0]] if len(used) else 0.0
+    return points
+
+
+def without_strays(points: np.ndarray, faces) -> np.ndarray:
+    """The points, with every one that no face uses moved onto one that a face does (on a copy), so a stray point far away can't
+    make the mesh look tiny to whatever measures its size. The numbering stays."""
+
+    flat = FlatFaces.of(faces).flat
+    stray = np.ones(len(points), dtype=bool)
+    stray[flat] = False
+    if not len(flat) or not stray.any():
+        return points
+    points = points.copy()
+    points[stray] = points[flat[0]]
+    return points
 
 
 class Cancelled(Exception):

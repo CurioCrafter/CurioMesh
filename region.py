@@ -799,10 +799,7 @@ def _surface_bvh(obj, depsgraph) -> BVHTree:
 class CURIOMESH_OT_fit_to_surface(bpy.types.Operator):
     bl_idname = "curiomesh.fit_to_surface"
     bl_label = "Fit to Surface"
-    bl_description = (
-        "Relax vertices along the surface and snap them back onto it; open borders (and unselected vertices "
-        "in Edit Mode) stay put"
-    )
+    bl_description = "Smooths the points and settles them back on the surface, so the faces keep its shape. Open borders and unselected points stay where they are"
     bl_options = {"REGISTER", "UNDO"}
 
     iterations: bpy.props.IntProperty(name="Iterations", description="How many times the points are smoothed and settled back on the surface. More follows it closer, slower", default=5, min=1, soft_max=100, max=100000)

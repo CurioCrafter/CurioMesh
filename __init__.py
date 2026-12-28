@@ -6,7 +6,7 @@
 bl_info = {
     "name": "CurioMesh",
     "author": "CurioCrafter",
-    "version": (1, 0, 1),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
     "location": "3D View > N-panel > CurioMesh",
     "category": "Mesh",
@@ -22,7 +22,7 @@ from .operators import (
     CURIOMESH_OT_compute_metrics,
     CURIOMESH_OT_remesh,
 )
-from . import batch, faceflow, fix_select, game_export, guided, history, live, overlay, panel, region, tidytools
+from . import batch, faceflow, fix_select, folder_batch, game_export, game_ready, game_reduce, guided, history, live, overlay, panel, region, tidytools
 from . import agent_mailbox, help, parts_export, parts_import, promptgen  # main-only
 from . import uv_panel  # main-only: uv
 from .ui import CURIOMESH_PG_settings, PANEL_CLASSES, apply_category
@@ -319,6 +319,9 @@ def register():
     faceflow.register()
     fix_select.register()
     game_export.register()
+    game_ready.register()
+    game_reduce.register()
+    folder_batch.register()  # main-only: batch
     uv_panel.register()  # main-only: uv
     help.register()  # main-only
     promptgen.register()  # main-only
@@ -341,6 +344,9 @@ def unregister():
     promptgen.unregister()  # main-only
     help.unregister()  # main-only
     uv_panel.unregister()  # main-only: uv
+    folder_batch.unregister()  # main-only: batch
+    game_reduce.unregister()
+    game_ready.unregister()
     game_export.unregister()
     fix_select.unregister()
     faceflow.unregister()

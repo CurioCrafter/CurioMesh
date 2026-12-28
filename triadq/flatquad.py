@@ -28,7 +28,7 @@ from .quadreduce import collapse_loose_triangles, join_loose_triangles
 from .patch import _half_edges, _inside_polygon, _key, _labels, _orient, _Planar, _polygon_distance, _tri_edges, face_adjacency
 from .topology import MAX_QUAD_WARP_DEGREES, _turbo, parity_path_closure_unpairing, quad_only_closure, topology_summary
 from . import tasks
-from .types import FlatFaces, MeshData, cancel_with, check_cancelled
+from .types import FlatFaces, MeshData, cancel_with, check_cancelled, real_points
 
 
 PAIR_WORKERS = 4  # regions paired at once: more would hold more regions in memory, and Python's share of the work won't go faster
@@ -497,6 +497,7 @@ def flatten_regions(mesh: MeshData, options: FlatQuadOptions | None = None) -> t
     if not faces:
         report.message = "Input mesh has no faces."
         return mesh, report
+    real_points(vertices, faces)
     used = vertices[sorted({v for face in faces for v in face})]
     tol = float(options.tolerance) * float(np.linalg.norm(np.ptp(used, axis=0)))
     report.tolerance = tol
@@ -645,6 +646,7 @@ def make_closable(mesh: MeshData) -> tuple[MeshData, int]:
     vertices added).
     """
 
+    real_points(mesh.vertices, mesh.faces)
     fast = _turbo.make_closable(mesh) if _turbo is not None else None
     if fast is not None:
         return fast

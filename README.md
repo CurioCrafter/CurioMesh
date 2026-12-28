@@ -1,6 +1,6 @@
 # CurioMesh: free automatic retopology add-on for Blender
 
-**A free, open source Blender retopology add-on. It turns a dense sculpt, scan or high-poly game asset into a clean all-quad, low-poly mesh.**
+**A free, open source Blender retopology add-on. It turns a dense sculpt, scan or high-poly game asset into a clean all-quad, low-poly mesh, or makes a lighter copy of a model that already looks right.**
 
 [![Download CurioMesh](https://img.shields.io/badge/Download-free%20add--on-2ea44f?style=for-the-badge&logo=blender&logoColor=white)](https://github.com/CurioCrafter/CurioMesh/releases/latest)
 [![Star on GitHub](https://img.shields.io/github/stars/CurioCrafter/CurioMesh?style=for-the-badge&logo=github&label=Star%20on%20GitHub&color=24292f)](https://github.com/CurioCrafter/CurioMesh/stargazers)
@@ -9,13 +9,34 @@
 [![Blender 3.6 to 5.2](https://img.shields.io/badge/Blender-3.6%20to%205.2-orange?logo=blender&logoColor=white)](https://www.blender.org/download/)
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-https://github.com/user-attachments/assets/c179d207-bdbc-4a29-8034-f48eb624de02
+<p align="center"><img src="docs/images/releases/v110_launch.webp" alt="CurioMesh 1.1: a stone golem made with Tripo goes from 486,334 triangles to 15,000 and keeps its look, with one button in Blender" width="800"></p>
 
-*The 0.9.9 tutorial, 4:32, from install to export. [Watch it in HD on YouTube](https://youtu.be/44xpJT_bTnY) with captions in five languages, or [jump to a chapter](#video-tutorial).*
+<p align="center"><img src="docs/images/releases/v110_hero.jpg" alt="Six free models, original on the left and the CurioMesh 1.1 copy at a quarter of the triangles on the right, wireframe shown: drill press 58,526 to 14,627, lion head 47,214 to 11,802, treasure chest 103,330 to 25,831, spinning wheel 52,023 to 13,005, fire hydrant 86,316 to 21,578, horse statue 22,388 to 5,597" width="900"></p>
 
-<p align="center"><img src="docs/images/hero_100.jpg" alt="CurioMesh 1.0 results on three free Poly Haven models, wireframe of the all-quad output: spinning wheel 52,023 triangles to 15,244 quads, drill press 58,511 to 19,097, chess set 76,832 to 11,808" width="900"></p>
+*Original on the left, CurioMesh 1.1 on the right, in triangles. **Reduce for Games** was asked for a quarter of each. The models are free, from [Poly Haven](https://polyhaven.com).*
 
-*CurioMesh 1.0 at its defaults (Game Asset, Keep Detail, Detail 6%) on three free [Poly Haven](https://polyhaven.com) models: every face a quad, the shape kept.*
+## New in 1.1
+
+**The same look with less than half the triangles of 1.0.** Both versions were asked for a quarter of the same model and measured the same way:
+
+<p align="center"><img src="docs/images/releases/v110_vs_100.jpg" alt="CurioMesh 1.0 against 1.1, both asked for a quarter: air compressor 41,406 against 19,759 triangles, chess set 41,910 against 19,208" width="900"></p>
+
+| Model | Original | 1.0 | **1.1** | Shape off, 1.0 | Shape off, **1.1** |
+|---|---:|---:|---:|---:|---:|
+| Air compressor | 79,042 | 41,406 | **19,759** | 0.163% | **0.028%** |
+| Drill press | 58,526 | 31,648 | **14,627** | 0.132% | **0.044%** |
+| Chess set | 76,920 | 41,910 | **19,208** | 0.063% | **0.037%** |
+| Marble bust | 17,456 | 9,232 | **4,364** | 0.166% | **0.119%** |
+
+*Triangles. "Shape off": 99% of the surface is at most this far from the original, as a share of the model's size. 1.0 counted a quad as one face, so its quarter came out at about twice the triangles; 1.1 counts triangles.*
+
+- **[Reduce for Games](#reduce-for-games)**: a lighter copy of a model that already looks right, with its own UVs and textures. You see it before anything changes.
+- **[Make Game-Ready](#make-game-ready-and-batch-a-folder)**: one button for new quads, UVs, baked maps, three LODs and the files for your engine.
+- **[Batch a Folder](#make-game-ready-and-batch-a-folder)**: the same for every model in a folder, in the background.
+- **Fix Folds** finds folded and crossing faces and moves them back onto your original. **Leave Out Scan Grain** ignores the noise of a scan.
+- **The app without Blender** has these too, plus Stop, Undo, History and STL files. [Get it here](https://github.com/CurioCrafter/CurioMesh/releases?q=standalone).
+
+Everything that changed is in the [changelog](CHANGELOG.md).
 
 **What it does best:** hard-surface props and machine parts, models of many pieces, and scans you need as game-ready quads. One button gives an all-quad result checked by camera against your original; then UVs, a baked normal map, LODs and export to Unreal, Unity, Godot and Roblox. Tidy Tools and Auto Fix clean up the layout, Fix Bad Spots walks you through what is left, and every step is one Ctrl+Z.
 
@@ -32,11 +53,13 @@ model, a sculpt or a photogrammetry scan, and want to fix single parts instead o
 
 **If CurioMesh saved you time, please [star it on GitHub](https://github.com/CurioCrafter/CurioMesh/stargazers).** It is free and made by one person, and stars are how other artists find it. To support the next version, you can also [pay what you want on Gumroad](https://rainsberger3.gumroad.com/l/curiomesh). Something broke? [Open an issue](https://github.com/CurioCrafter/CurioMesh/issues/new) (the add-on's **Report a Problem** button fills in your versions).
 
-<p align="center"><img src="docs/trailer/trailer.webp" alt="CurioMesh trailer: Clean Rows retopology of a bust and a scan, the three layout styles, a game asset with a baked normal map lit in Godot, and export to Unreal, Unity, Godot and Roblox" width="800"></p>
-
 ## Video tutorial
 
-The tutorial plays at the [top of this page](#curiomesh-free-automatic-retopology-add-on-for-blender). The [YouTube copy](https://youtu.be/44xpJT_bTnY) is in HD with captions in English, Spanish, Portuguese (Brazil), Japanese and Simplified Chinese. Each chapter below opens there:
+https://github.com/user-attachments/assets/c179d207-bdbc-4a29-8034-f48eb624de02
+
+*Made with 0.9.9: 4:32, from install to export. The panel has changed since then, and the 1.1 tools are not in it.*
+
+The [YouTube copy](https://youtu.be/44xpJT_bTnY) is in HD with captions in English, Spanish, Portuguese (Brazil), Japanese and Simplified Chinese. Each chapter below opens there:
 
 | Time | Chapter |
 |---|---|
@@ -61,11 +84,15 @@ There are three builds. They share the same ideas, but not the same features.
 | Blender needed | ✓ 3.6 to 5.2 | ✓ 4.2 and newer | ✗ |
 | Native speed core (Rust) | ✓ | ✗ Python only | ✓ same reducer as the add-on |
 | Background helpers and threads | ✓ | ✗ no threads; optional background Blenders, off by default | not needed |
-| Agent tools | ✓ new in 0.9.9 | ✗ | ✗ command line only (`curiomesh batch`, `curiomesh measure`) |
-| History and Tidy Tools | ✓ | ✓ since 0.9.9 | ✗ (Redo this spot and Put back only) |
-| Face Flow (experimental) | ✓ new in 1.0.0 | ✓ from 1.0.0 once the site approves it | ✗ |
+| Reduce for Games | ✓ new in 1.1 | ✗ | ✓ new in 1.1 |
+| Make Game-Ready | ✓ new in 1.1 | ✓ from 1.1 once the site approves it | ✓ new in 1.1 |
+| Batch a Folder | ✓ new in 1.1 | ✗ | ✓ |
+| Agent tools | ✓ | ✗ | ✓ new in 1.1 (`--agent`), and a command line |
+| History | ✓ | ✓ | ✓ new in 1.1 |
+| Tidy Tools | ✓ | ✓ | ✗ (Tidy Up and Redo this spot) |
+| Face Flow (experimental) | ✓ | ✗ | ✗ |
 | Parts exchange | ✓ | ✗ | ✗ |
-| Released | ✓ 1.0.1 | each version goes through the site's review | ✓ 0.5.0 |
+| Released | ✓ 1.1.0 | each version goes through the site's review | ✓ 1.1.0 |
 
 The GitHub add-on is the fastest build inside Blender and has every feature. The Blender Extensions build follows that site's rules, so it is the most limited. Standalone has no Blender in the loop, so it can be faster; that is not measured yet. It has fewer tools.
 
@@ -116,16 +143,18 @@ was done on 5.2. The viewport overlays draw with Blender's GPU module. If a buil
 
 ## Quick start
 
-The CurioMesh panel shows only what your current step needs: pick a mesh, say what it is for, press Start, then Adjust, Fix and Finish when they can do something.
+The CurioMesh panel goes in six small steps and shows only what the current one needs: What is it, Find parts, Choose methods, Make it, Check it, Finish. **Start now** skips straight to the result.
 
-![The CurioMesh panel before a run: pick a mesh, What is it for? tiles, and Start](docs/images/releases/v098_panel_start.jpg)
+![The CurioMesh 1.1 panel in Blender beside a treasure chest: step 1 of 6, the What is it? tiles, Start now, Make Game-Ready Asset, Batch a Folder and Reduce for Games](docs/images/releases/v110_panel_start.jpg)
 
 1. Download the zip for your Blender version from the [latest release](https://github.com/CurioCrafter/CurioMesh/releases/latest) ([which one?](#install)).
 2. In Blender, install it and enable **CurioMesh**.
 3. Select a mesh and open `3D View > N-panel > CurioMesh`.
-4. Under **What is it for?** click a tile (**Game** for most models, or **Auto** to let CurioMesh pick), then press **Start**.
+4. Under **What is it?** click a tile (**Game prop** for machines, tools and furniture, or **Not sure? Pick for me**), then press **Start now**.
 
-![The CurioMesh panel after a run: the step strip with a ? on each step, the verdict and the red Fix Bad Spots button](docs/images/releases/v099_panel.jpg)
+Only want it lighter, with the textures you have? Open [Reduce for Games](#reduce-for-games) instead.
+
+<img src="docs/images/releases/v110_panel_result.jpg" alt="The CurioMesh 1.1 panel after a run on a treasure chest, step 5, Check it: 10,602 faces, 90% fewer, looks 96% the same, 7 spots to check, Fix Bad Spots" width="340">
 
 The panel then says how the result turned out and what to do next. A step strip at the top shows where you are, and the small **?** next to each step explains it in plain words. A coloured verdict shows whether the result is ready ("Good for game asset", "Check 2 spots" or "5 spots with bad faces left"), with the numbers in grey under it. Drag the sliders under [Adjust](#adjust), press the red **Fix Bad Spots** button when it shows a count ([Fix](#fix)), and press **Apply** under [Finish](#finish). Nothing changes in your scene until Apply. Every other
 setting and the older tools are in the [CurioMesh Pro tab](#pro-tab-and-classic-tools) (the **Pro** button in the panel header).
@@ -362,10 +391,31 @@ Apply writes the result to your scene. Bake, LOD sets and export are here too, f
 
 - **Bake Detail** sits next to Apply. Choose Off, **Normal Map** or **Normal + Color**, at 512 to 4096 pixels. Your mesh is only read. Normal + Color makes one new material with new UVs and is the recommended route for textured game assets.
 - **Texture Sets** (next to Bake Size, with Normal + Color): bake onto 1 to 16 sets of maps, each its own material, so a big model keeps its detail. Whole parts go together, in sets of about equal area. Faces on a set's border are split, as on any UV seam.
-- **Make LOD Set** makes three new objects named `_LOD0`, `_LOD1` and `_LOD2` for game engines, each a Reduce To of your mesh at percents you choose (50, 25 and 12.5% by default). Only the first runs the full search.
+- **Make LOD Set** makes three new objects named `_LOD0`, `_LOD1` and `_LOD2` for game engines, at percents you choose (50, 25 and 12.5% by default). `_LOD0` is a quad result from the full search. The others are triangle meshes made straight from your original at the size you asked for. The report says how far off each one is and from what distance you would see it in a headset, and whether your textures still fit or a new map was baked.
+- **[Reduce for Games](#reduce-for-games)** and **[Make Game-Ready](#make-game-ready-and-batch-a-folder)** have their own sections below.
 - **Keep UV Seams** keeps each quad inside one UV island. It is off by default, because a model cut into many islands can need up to about twice the faces. See [UVs](#uvs) for Seam Fit Light, which adds far fewer faces.
 - **Hard edges.** Apply marks edges sharper than 60 degrees as hard, and the result takes its shading from the nearest source points, so flat sides stay flat. Under Options, **Hard Edges** can instead be Leave, **Mark Sharp + Crease** (no extra faces, a Subdivision Surface keeps the edge) or **Holding Edges** (a loop on both sides of every hard edge, at a % of the next face or in millimetres).
 - **Export for Game Engine** (File > Export > CurioMesh Game Asset, or the button after Apply) writes the selected meshes and their maps for the engine you pick. It keeps the bake's triangles, and your objects and images in Blender are not changed.
+
+### Reduce for Games
+
+For a model that already looks right and is only too heavy. It makes triangle copies and keeps your UVs, materials and textures. It is its own section in the sidebar.
+
+![Reduce for Games in Blender: an air compressor of 79,042 triangles shown at 19,759, with a card saying it is off by 0.57 mm, visible from closer than 81 cm, and that its own textures still fit](docs/images/releases/v110_reduce.jpg)
+
+1. Select one or more meshes and type the triangles you want, or how near a player gets.
+2. Press **Preview** and drag to go between sizes. The card says how far off the shape is, from what distance you would see it in a headset, and whether your textures still fit or Apply bakes a new map.
+3. Press **Apply**. Until then nothing changes: your meshes are hidden, not edited. Add as many sizes as you like, and Apply keeps them all.
+
+The distance counts the shape only, not shading, textures or movement. At strong reductions small round parts turn into polygons and very small ones can go.
+
+### Make Game-Ready and Batch a Folder
+
+![After Make Game-Ready on a drill press: its three LODs side by side, and the card in the panel, Fit for a game prop: yes](docs/images/releases/v110_game_ready.jpg)
+
+- **Make Game-Ready Asset** does the whole chain: reduces your mesh to quads, makes new UVs, bakes a normal map from your original (and colour, roughness and metallic when it has them), makes three LODs and writes the files for your engine. You pick the engine and folder first. **Stop** ends it and leaves no half set.
+- The **card** then says "Fit for a game prop: yes / check / not yet", with the reasons.
+- **Batch a Folder** does this for every model in a folder, one at a time, in one background Blender at low priority. It says how long it will take first, skips files already done, and writes a picture report with any failed files at the top.
 
 ### Export targets
 
@@ -532,6 +582,7 @@ are in [docs/ATLAS_Q_REFERENCE.md](docs/ATLAS_Q_REFERENCE.md). Release notes are
 | **Checks and repair** | Non-manifold edges, flipped faces, duplicates, holes, crossing faces. What cannot be fixed is selected. |
 | **Tidiness score** | A 0 to 100 number for how close the quad layout is to hand-made meshes. |
 | **Part cases** | Each part is named (tube, flat plate, rough scan and so on) so the search starts at sensible sizes. |
+| **Leave Out Scan Grain** | Off by default. For noisy scans: faces go to the form, not to the noise. Fine carving, hair and rock texture can go with the noise, so bake a Normal Map to keep them in the shading. |
 | **Rough As Texture, Leave Out Hidden Pieces** | Off by default. Far fewer faces on rough scans. Drops loose pieces no camera can see. |
 | **Keep Copies as Instances** | Repeated parts become linked objects, so a copy costs no geometry. |
 | **Effort levels, This computer, Export Job** | Work in small steps, or run the job on a stronger computer and import the result. |
@@ -740,7 +791,7 @@ Blender's QuadriFlow Remesh works on the whole object in one pass. CurioMesh wor
 <details>
 <summary><b>How do I make LODs for a game asset in Blender?</b></summary>
 
-Select the mesh, set the three percents in Make LOD Set (50, 25 and 12.5% by default) and press it. You get `_LOD0`, `_LOD1` and `_LOD2` as new objects, and only the first runs the full search.
+Select the mesh, set the three percents in Make LOD Set (50, 25 and 12.5% by default) and press it. You get `_LOD0` in quads and `_LOD1` and `_LOD2` in triangles, with how far each is from your original. If your mesh already looks right and only needs to be lighter, use **Reduce for Games** instead: triangles at every size, with your textures kept.
 
 </details>
 
@@ -776,6 +827,7 @@ Yes, from Blender 3.6 LTS up to 5.2. See [Install](#install) for which versions 
 
 ## Known limits
 
+- **Lighter copies can lose tiny parts.** Reduce for Games turns small round parts into polygons at strong reductions, and very small ones, such as the screws on the drill press, can go. Look at the preview before you Apply.
 - **Keep Detail quads are not always tidy.** It spends everything Detail allows, so on smooth surfaces quads can look slanted or scattered instead of running in rows. Spinning edges at poles helps (Tidiness about 28 to 39 on smooth busts), but it is still far from hand-made. Use Balanced or Clean Rows for that, at the cost of more faces. Clean Rows also loses small sharp detail.
 - **Soft faces and fine detail go first.** At 6%, cloth folds, small rounded ends and fine ornaments are simplified. Lower Detail to keep more. CurioMesh does not give you a hand-made low poly yet.
 - **UV seams.** By default quads may span several UV islands, so textures can smear there. Use Seam Fit Light (few extra faces), Keep UV Seams (up to about twice the faces) or bake with Normal + Color.

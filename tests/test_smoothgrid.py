@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from triadq import MeshData, topology_summary  # noqa: E402
 from triadq.flatquad import pair_and_close  # noqa: E402
 from triadq.patch import _half_edges, quad_quality  # noqa: E402
-from triadq.smoothgrid import _strip, grid_areas, smooth_areas  # noqa: E402
+from triadq.smoothgrid import _strip, _tidy_border, grid_areas, smooth_areas  # noqa: E402
 
 
 def capsule(sides: int = 24, stacks: int = 6, length: float = 4.0):
@@ -95,6 +95,12 @@ class SmoothGridTests(unittest.TestCase):
         points = closed.vertices
         dome = np.abs(points[:, 1]) > 0.5 * length + 0.45
         self.assertLessEqual(int((valence[dome] != 4).sum()), 2 * 8)
+
+    def test_two_faces_on_the_same_corners_do_not_stop_the_border(self):
+        # Broken models stack faces: all three edges of face 1 are shared, so its only neighbour inside has all its corners.
+        points = np.asarray([(0, 0, 0), (1, 0, 0), (0, 1, 0)], dtype=np.float64)
+        mask = _tidy_border(points, [(0, 1, 2), (0, 2, 1)], np.array([True, True]), np.array([False, False]), [[1], [0]], 45.0)
+        self.assertEqual(mask.tolist(), [True, True])
 
     def test_strip_closes_rows_without_flat_corners(self):
         quads, extra = _strip(np.arange(12), 100 + np.arange(8), 200)

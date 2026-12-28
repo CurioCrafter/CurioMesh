@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .types import real_points
+
 TURN_STEP_DEG = 3.0  # the box search turns the frame in steps this fine round each axis, then finer round the best
 SEARCH_POINTS = 3000  # the box search looks at this many of the points; the final box holds all of them
 THINNEST = 0.005  # a half size is at least this share of the largest, so a flat part still gives a solid
@@ -49,7 +51,7 @@ def _shape(points: np.ndarray, axes: np.ndarray) -> dict:
 
 def fit_box(points: np.ndarray) -> dict:
     """The oriented box of smallest volume found by turning the principal frame round each of its axes."""
-    points = np.asarray(points, dtype=np.float64)
+    points = real_points(points, [range(len(points))])
     some = points[np.random.default_rng(0).choice(len(points), SEARCH_POINTS, replace=False)] if len(points) > SEARCH_POINTS else points
     axes = _frame(some)
     best = _volume(some, axes)

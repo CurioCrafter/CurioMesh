@@ -547,8 +547,13 @@ def _cg(matvec, rhs: np.ndarray, diagonal: np.ndarray, x0: np.ndarray, iteration
     p = z.copy()
     rz = np.einsum("ij,ij->j", r, z)
     scale = max(float(np.abs(rhs).max(initial=0.0)), 1e-30)
+    least, since, patience = np.inf, 0, max(500, len(x))
     for _ in range(iterations):
-        if float(np.abs(r).max(initial=0.0)) <= tol * scale:
+        left = float(np.abs(r).max(initial=0.0))
+        if left <= tol * scale:
+            break
+        least, since = (left, 0) if left < least else (least, since + 1)
+        if since > patience:  # more steps than unknowns and no closer: rounding has the last word on very uneven weights
             break
         ap = matvec(p)
         alpha = rz / np.where(np.abs(np.einsum("ij,ij->j", p, ap)) > 1e-300, np.einsum("ij,ij->j", p, ap), 1.0)
@@ -1713,6 +1718,9 @@ def remesh_region(
     vertex_ids, tris, tri_source, tri_uv = _triangulate_component(faces, face_ids, corner_uvs)
     local_of = {int(v): k for k, v in enumerate(vertex_ids.tolist())}
     xyz = vertices[vertex_ids]
+    if not np.isfinite(xyz).all():
+        result.message = "the region has points that are not at a real position"
+        return result
     tri_list = [tuple(t) for t in tris.tolist()]
     vertex_normals = _vertex_normals(xyz, tri_list)
     seam_local = np.asarray([local_of[v] for v in seam], dtype=np.int64)
@@ -1730,6 +1738,9 @@ def remesh_region(
     boundary_uv = square_boundary(seam_xyz, corners) if corners else circle_boundary(seam_xyz)
     uv = tutte_embedding(len(xyz), tris, seam_local, boundary_uv, xyz)
     locator = _Locator(uv, tris)
+    if not len(locator.tris):
+        result.message = "the region is flattened to a line or a point"
+        return result
 
     # Coarse sizing: twice the local seam edge at the seam (closure halves it), target inside.
     edges = _unique_edges(tri_list)

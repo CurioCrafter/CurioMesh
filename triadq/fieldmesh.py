@@ -26,6 +26,7 @@ import numpy as np
 
 from .patch import _labels, quad_quality
 from .topology import _turbo
+from .types import real_points
 
 SHARP_DEG = 60.0
 CREASE_DEG = 20.0  # faces this far apart may be a feature line
@@ -53,6 +54,7 @@ CREASE_SMOOTH = 4
 CORNER_COS = 0.5  # edges of a line this far from its direction make a corner
 FAR_SIDE = 25.0  # how much further away a point facing the other way counts
 SMALLEST_TARGET = 24
+NO_SURFACE = 1e-12  # a piece with less area than this share of its size squared is only lines: its cells would be endlessly small
 COUNT_SHARE = 0.88  # output quads per cell the sizes allow for: merged regions and row ends take the rest
 GUARD_QUALITY = 0.1
 UNTANGLE_BELOW = 0.05
@@ -220,6 +222,8 @@ def split_long_edges(points: np.ndarray, tris: np.ndarray, sizes: np.ndarray, sh
             m0, m1, m2 = marks[ids].T
             parts += [np.stack(c, axis=1) for c in ((x, m0, m2), (m0, y, m1), (m2, m1, z), (m0, m1, m2))]
         tris = np.vstack(parts)
+        if len(tris) > MOST_SOURCE:  # long slivers split into very many pieces: stop before the memory runs out
+            raise ValueError(f"This part's long thin triangles would have to be cut into over {MOST_SOURCE:,} pieces for rows of quads.")
     return points, tris, sizes, carried
 
 
@@ -455,7 +459,7 @@ def _position_sweep(level: _Level, rng: np.random.Generator, robust: bool = Fals
         o[ids] = _place(level, o[ids] + total[ids] / uses[ids][:, None], ids)
 
 
-def solve_orientation(levels: list[_Level], rng: np.random.Generator, sweeps: int | None = None) -> None:
+def solve_orientation(levels: list[_Level], rng: np.random.Generator, sweeps: int | None = None, stop=None) -> None:
     sweeps = int(ORIENT_SWEEPS if sweeps is None else sweeps)
     coarsest = levels[-1]
     start = rng.normal(size=coarsest.points.shape)
@@ -467,6 +471,8 @@ def solve_orientation(levels: list[_Level], rng: np.random.Generator, sweeps: in
         on = level.pinned == 1
         level.q[on] = _unit(_tangent(level.along[on], level.normals[on]))
         for _ in range(sweeps if index else max(2, sweeps // 2)):
+            if stop is not None:
+                stop()
             _orient_sweep(level, rng)
 
 
@@ -480,6 +486,8 @@ def solve_positions(levels: list[_Level], rng: np.random.Generator, sweeps: int 
             level.o = _place(level, levels[index + 1].o[level.parent])
         # Most of the work is on the second-finest level, at half the cost; the finest only takes up the rounding.
         for _ in range(max(2, sweeps // 2) if index == 0 else sweeps):
+            if stop is not None:
+                stop()
             _position_sweep(level, rng)
         level.misfit = np.ones(len(level.o))
         for _ in range(int(FINEST_SWEEPS if index == 0 else FINAL_SWEEPS if index == 1 else ROBUST_SWEEPS)):
@@ -706,7 +714,10 @@ class FieldMesher:
         self.source_tris = np.asarray(tris, dtype=np.int64)
         _normals, areas, _vertex = _normals_areas(self.source, self.source_tris)
         area = np.bincount(self.source_tris.reshape(-1), np.repeat(areas / 3.0, 3), len(self.source))
+        if areas.sum() <= NO_SURFACE * float(np.ptp(self.source[self.source_tris].reshape(-1, 3), axis=0).max()) ** 2:
+            raise ValueError("This part has no surface to lay rows of quads on: all its faces are flattened to lines.")
         even = float(np.sqrt(max(areas.sum(), 1e-30) / max(target, 1.0)))
+        self._stop_check()
         limits = segment_limits(self.source, self.source_tris, even, SEGMENT_TURN if turn is None else turn)
         self.target = float(target)
         sizes = fit_sizes(limits, area, self.target)
@@ -725,7 +736,8 @@ class FieldMesher:
                     near[at : at + 4096] = np.sqrt((gap * gap).sum(axis=2).min(axis=1))
                 self.limits = np.minimum(self.limits, even * (LINE_CELL + near / (LINE_REACH * even)))
         self.levels = _hierarchy(self.fine_points, self.fine_tris, self.fine_sizes, self.rng, forced)
-        solve_orientation(self.levels, self.rng)
+        self._stop_check()
+        solve_orientation(self.levels, self.rng, stop=self._stop_check)
         self.shape = None
         if CONFORMAL:
             phi = conformal_scale(self.fine_points, self.fine_tris, self.levels[0].q, self.levels[0].normals)
@@ -1169,6 +1181,8 @@ def quads_from(mesh: FieldMesh) -> tuple[np.ndarray, list[tuple[int, ...]]]:
         points, faces = clean(points, faces)
         if all(len(f) == 4 for f in faces):
             break
+    if not faces:
+        raise ValueError("Rows of quads fell apart on this part.")
     points = untangle(points, faces)
     points = refit(mesh.fine_points, mesh.fine_tris, points, faces, creased=mesh.creased)[0]
     for _ in range(FINISH_ROUNDS):
@@ -1286,6 +1300,9 @@ def field_quads(vertices, faces, target: float, turn: float | None = None, seed:
         raise ValueError("This part is too small for rows of quads.")
     if target > MOST_TARGET:
         raise ValueError(f"Rows of quads stop at {MOST_TARGET:,} quads on one part, and this one asks for {int(target):,}.")
+    if not len(faces):
+        raise ValueError("This part has no faces.")
+    vertices = real_points(vertices, faces)
     tris = triangulate(faces)[0]
     if len(tris) > MOST_SOURCE:
         raise ValueError(f"Rows of quads stop at {MOST_SOURCE:,} triangles on one part, and this one has {len(tris):,}.")

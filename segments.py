@@ -42,6 +42,11 @@ seg = {
     "piece": None,  # per result face: the source piece (part) it belongs to
     "parts": [],  # one record per part
     "sel": set(),
+    "found": None,  # (parts found on your mesh, parts the result kept, parts under Smallest Part): the rest joined a neighbour
+    "settings": None,  # seglive.snapshot the parts were found with
+    "lost": None,  # how many edited (locked) parts the last find could not keep
+    "drag": None,  # the part being dragged onto another while reviewing
+    "cuts": None,  # segment_goals._memo
     "hover": None,
     "mouse": (0, 0),
     "region": 0,
@@ -72,7 +77,7 @@ def _g():
 
 
 def reset() -> None:
-    seg.update(reviewing=False, review_mode="PARTS", seg_bad_was=None, tryall=None, outline=None, outline_key=None, high_key=None, high=None, base=None, piece=None, parts=[], sel=set(), hover=None, ref={}, whole=None, batch=None, batch_key=None, bad=None, bad_key=None, tris=None, lines=None, lines_key=None, src=None, surface=False, tree=None, tree_job=None, painted=None, live=None, live_count=None, res_src=None, history=[])
+    seg.update(reviewing=False, review_mode="PARTS", seg_bad_was=None, tryall=None, outline=None, outline_key=None, high_key=None, high=None, base=None, piece=None, parts=[], sel=set(), hover=None, ref={}, whole=None, batch=None, batch_key=None, bad=None, bad_key=None, tris=None, lines=None, lines_key=None, src=None, surface=False, tree=None, tree_job=None, painted=None, live=None, live_count=None, res_src=None, history=[], found=None, settings=None, lost=None, drag=None, cuts=None)
 
 
 def ready() -> bool:
@@ -162,7 +167,7 @@ def build_table(base: dict) -> None:
             "change": change, "method": method, "tries": [{"method": method, "after": int(counts[index]), "change": change, "build": None}], "cur": 0,
             "name": f"Part {index + 1}", "goal": "REDUCE", "goal_detail": 0.5, "choice": "AUTO", "whole": True, "loose": index, "source": ids, "topology": None,
         })
-    seg.update(base=base["id"], piece=piece, parts=records, ref={}, whole=None, batch_key=None, bad_key=None, tris=None, hover=None, src=None, surface=False)
+    seg.update(base=base["id"], piece=piece, parts=records, ref={}, whole=None, batch_key=None, bad_key=None, tris=None, hover=None, src=None, surface=False, found=None, lost=None)
     seg["sel"] = {p for p in seg["sel"] if p < len(records)}
     refresh_list()
 
@@ -696,7 +701,7 @@ def _triangles(guided, res, piece):
     if seg["tris"] is None or seg["tris"][0] is not res or seg["tris"][3] is not piece:  # not by id: a freed result's id comes back
         tris = guided._fan(res["faces"])
         owner = np.repeat(piece, [len(f) - 2 for f in res["faces"]])
-        seg["tris"] = (res, tris.reshape(-1), np.repeat(owner, 3), piece)
+        seg["tris"] = (res, tris.reshape(-1), np.repeat(owner, 3), piece, np.repeat(np.repeat(np.arange(len(piece)), [len(f) - 2 for f in res["faces"]]), 3))
     return seg["tris"][:3]
 
 
@@ -831,7 +836,7 @@ def _draw_text() -> None:
         import blf
 
         x, y = seg["mouse"]
-        lines = info_lines(hover) + ["Click: select   Arrows: next   Esc: done"]
+        lines = info_lines(hover) + segment_goals.card_lines(hover) + ["Click: select   Arrows: next   Esc: done"]
         ui = overlay._ui_scale()
         size, step, pad = 13.0 * ui, 18.0 * ui, 8.0 * ui
         try:
@@ -919,7 +924,7 @@ class CURIOMESH_OT_seg_select(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return ready()
+        return overlay.need(cls, (ready(), "Make a result first with Start"))
 
     def execute(self, context):
         parts = seg["parts"]
@@ -943,7 +948,7 @@ class CURIOMESH_OT_seg_redo(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return ready() and not mirrored() and bool(seg["sel"]) and _g().progress_info() is None
+        return overlay.need(cls, (ready(), "Make a result first with Start"), (not mirrored(), "Parts of this result can't be redone one by one (it is mirrored, in Even Rows, imported or very large)"), (bool(seg["sel"]), "Click a part first, in the list or on the mesh"), (_g().progress_info() is None, "Wait for the work running now, or press Stop"))
 
     def execute(self, context):
         method = context.scene.curiomesh_guided.seg_method
@@ -971,7 +976,7 @@ class CURIOMESH_OT_seg_try(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return ready() and not mirrored() and len(seg["sel"]) == 1 and _g().progress_info() is None
+        return overlay.need(cls, (ready(), "Make a result first with Start"), (not mirrored(), "Parts of this result can't be redone one by one (it is mirrored, in Even Rows, imported or very large)"), (bool(seg["sel"]), "Click a part first, in the list or on the mesh"), (len(seg["sel"]) == 1, "Pick one part, not several"), (_g().progress_info() is None, "Wait for the work running now, or press Stop"))
 
     def execute(self, context):
         use_try(context, next(iter(seg["sel"])), self.index)
@@ -1004,7 +1009,7 @@ class CURIOMESH_OT_seg_frame(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return ready() and bool(seg["sel"])
+        return overlay.need(cls, (ready(), "Make a result first with Start"), (bool(seg["sel"]), "Click a part first, in the list or on the mesh"))
 
     def execute(self, context):
         return {"FINISHED"} if frame_selected(context) else {"CANCELLED"}

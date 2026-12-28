@@ -112,6 +112,43 @@ class EditTests(unittest.TestCase):
         _n, _a, centre = segment.face_frames(co, faces)
         self.assertNotEqual(side[centre[:, 2] < 0.3].mean() > 0.5, side[centre[:, 2] > 1.7].mean() > 0.5)
 
+    def test_join_back_undoes_a_split(self):
+        co, faces = dumbbell()
+        tree = segment.build(co, faces, cells=20)
+        labels = np.zeros(len(faces), dtype=np.int64)
+        for k in range(1, 4):  # again and again, always the part made last
+            labels[segment.split_in_two(tree, labels, k - 1, least=0.0)] = k
+            near = {a if b == k else b for a, b in segment.touching(tree, labels) if k in (a, b)}
+            self.assertEqual(segment.join_back(tree, labels, k, near), k - 1)
+        self.assertIsNone(segment.join_back(tree, labels, 3, set()))
+
+    def test_a_split_leaves_no_islands(self):
+        co, faces = grid(10, 1)
+        fa, fb, _u, _v = segment.face_links(faces)
+        mine, half = np.ones(10, dtype=bool), np.array([0, 1, 0, 0, 0, 1, 1, 0, 1, 1], dtype=bool)
+        mine[0] = False
+        out = segment.no_islands(mine, half, fa, fb)
+        self.assertFalse(out[0])
+        self.assertEqual(int((out[1:-1] != out[2:]).sum()), 1)
+
+    def test_a_part_may_lie_on_two_loose_pieces(self):
+        co, faces = grid(10, 1)
+        fa, fb, _u, _v = segment.face_links(faces)
+        cut = (np.maximum(fa, fb) != 5)  # faces 0-4 and 5-9 are two loose pieces
+        labels = np.array([0, 0, 1, 1, 1, 1, 2, 2, 2, 2])
+        out = segment.keep_whole(labels, fa[cut], fb[cut], np.array([0] * 5 + [1] * 5))
+        np.testing.assert_array_equal(out, labels)
+
+    def test_a_split_never_peels_off_a_sliver(self):
+        co, faces = dumbbell()
+        tree = segment.build(co, faces, cells=20)
+        labels = np.zeros(len(faces), dtype=np.int64)
+        side = segment.split_in_two(tree, labels, 0, least=0.3)
+        if side is not None:
+            self.assertGreaterEqual(tree.areas[side].sum(), 0.3 * tree.areas.sum())
+        self.assertIsNone(segment.split_in_two(tree, labels, 0, least=0.51))
+        self.assertIsNone(segment.split_in_two(tree, labels, 7))
+
     def test_shrink_gives_faces_to_the_neighbour(self):
         co, faces = grid(10, 1)
         fa, fb, _u, _v = segment.face_links(faces)

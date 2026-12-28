@@ -8,6 +8,7 @@ result adds counts. Every count can be split per source piece, so a repair can g
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 
@@ -381,16 +382,91 @@ def source_parts(pad: np.ndarray) -> np.ndarray:
     same = key[1:] == key[:-1]
     label = np.arange(len(pad))
     first, second = face[:-1][same], face[1:][same]
-    while True:  # hook to the smaller label, then jump, until every edge agrees
-        low = np.minimum(label[first], label[second])
-        if np.array_equal(label[first], label[second]):
+    while True:  # hook each group's root to the smaller root across an edge, then jump to the roots, until every edge agrees
+        one, two = label[first], label[second]
+        apart = one != two
+        if not apart.any():
             return label
-        np.minimum.at(label, first, low)
-        np.minimum.at(label, second, low)
-        label = label[label]
+        first, second, one, two = first[apart], second[apart], one[apart], two[apart]
+        np.minimum.at(label, np.maximum(one, two), np.minimum(one, two))
+        while not np.array_equal(up := label[label], label):
+            label = up
 
 
-def touching_parts(ids, normal, middle, size, tree, source_normals, source_pad) -> np.ndarray:
+def closest_part(votes: np.ndarray, away) -> int:
+    """Which part these faces are of: of the parts nearest to any of them (`votes`, one per face), the one they lie closest to
+    all together. `away(part)` gives each face's distance to that part.
+
+    A count of the votes is not enough: a bolt's flat end can be nearer to the plate it is in than to its own source, and
+    most of a small bolt's faces are on that end."""
+    found, count = np.unique(votes, return_counts=True)
+    if len(found) > 1:
+        found = found[np.argsort(-count, kind="stable")]  # as close: the part nearest to more of them
+        found = found[[int(np.argmin([np.asarray(away(p)).sum() for p in found.tolist()]))]]
+    return int(found[0])
+
+
+class Source:
+    """What `defects` looks up on the source. Checking many results against one source: build it once and pass it in."""
+
+    def __init__(self, co, faces):
+        self.co = np.asarray(co, dtype=np.float64)
+        self.faces = [tuple(f) for f in faces]
+        self.tree = _turbo.face_tree(self.co, self.faces) if _turbo is not None else None
+        self._part_trees: dict[int, tuple] = {}
+        if self.tree is None:
+            return
+        self.pad = corner_table(self.faces)
+        self.normals, _area, self.middle = _normals(self.co, self.pad)
+        sides = np.linalg.norm(self.co[self.pad] - self.co[np.roll(self.pad, -1, axis=1)], axis=2).max(axis=1)
+        self.stacked = _overlapping(self.co, self.faces, self.pad, self.normals, self.middle, sides)
+
+    @cached_property
+    def part(self) -> np.ndarray:
+        return source_parts(self.pad)
+
+    @cached_property
+    def tris(self) -> np.ndarray:
+        return np.asarray([(f[0], f[i], f[i + 1]) for f in self.faces for i in range(1, len(f) - 1)], dtype=np.int64)
+
+    @cached_property
+    def broken(self):
+        """The middles of its faces that cross or lie on each other, to look up the nearest. None if there are none."""
+        old = self.stacked.copy()
+        old[np.asarray(self.tree.crossing_pairs(), dtype=np.int64).ravel()] = True
+        return _turbo.point_tree(self.middle[old]) if old.any() else None
+
+    def part_tree(self, p: int) -> tuple:
+        """(the faces of one part, a tree of them)."""
+        if p not in self._part_trees:
+            these = np.flatnonzero(self.part == p)
+            self._part_trees[p] = these, _turbo.face_tree(self.co, [self.faces[f] for f in these.tolist()])
+        return self._part_trees[p]
+
+
+def right_on_own(ids, normal, middle, size, pad, towards, hit, votes_of, source: Source) -> np.ndarray:
+    """Of these faces turned inward by the votes of the whole source, those that face the way of the part they came from.
+
+    On a thin sheet with another part against it, that part's surface can be nearer than the sheet's own and faces back at it."""
+    out = np.zeros(len(normal), bool)
+    if not len(ids):
+        return out
+    mesh = source_parts(pad)
+    for label in np.unique(mesh[ids]).tolist():
+        whole = np.flatnonzero(mesh == label)
+        own = closest_part(source.part[hit[whole]], lambda p: source.part_tree(p)[1].nearest(middle[whole])[2])
+        these, tree = source.part_tree(own)
+        mine = ids[mesh[ids] == label]
+        _at, at_middle, gap = tree.nearest(middle[mine])
+        _at, near, _away = tree.nearest(towards[mine].reshape(-1, 3))
+        votes = votes_of(these[np.asarray(near, dtype=np.int64)].reshape(len(mine), -1), these[np.asarray(at_middle, dtype=np.int64)])
+        length = np.linalg.norm(votes, axis=1)
+        faces_out = (normal[mine] * votes).sum(axis=1) >= FACING * np.maximum(length, 1e-300)
+        out[mine] = faces_out & (np.asarray(gap) < TOUCH_NEAR * size[mine])
+    return out
+
+
+def touching_parts(ids, normal, middle, size, source: Source) -> np.ndarray:
     """Of these faces turned inward, those lying on their own part's surface with another part pressed against it.
 
     Just behind such a face its own part's surface faces the same way; just in front another part's surface faces back
@@ -400,14 +476,13 @@ def touching_parts(ids, normal, middle, size, tree, source_normals, source_pad) 
     if not len(ids):
         return out
     step = (TOUCH_PROBE * size[ids])[:, None] * normal[ids]
-    _a, behind, back_gap = tree.nearest(middle[ids] - step)
-    _b, ahead, front_gap = tree.nearest(middle[ids] + step)
+    _a, behind, back_gap = source.tree.nearest(middle[ids] - step)
+    _b, ahead, front_gap = source.tree.nearest(middle[ids] + step)
     behind, ahead = np.asarray(behind, dtype=np.int64), np.asarray(ahead, dtype=np.int64)
-    part = source_parts(source_pad)
     near = (np.asarray(back_gap) < TOUCH_NEAR * size[ids]) & (np.asarray(front_gap) < TOUCH_NEAR * size[ids])
-    own = (source_normals[behind] * normal[ids]).sum(axis=1) > -FACING
-    other = (source_normals[ahead] * normal[ids]).sum(axis=1) < FACING
-    out[ids[near & own & other & (part[behind] != part[ahead])]] = True
+    own = (source.normals[behind] * normal[ids]).sum(axis=1) > -FACING
+    other = (source.normals[ahead] * normal[ids]).sum(axis=1) < FACING
+    out[ids[near & own & other & (source.part[behind] != source.part[ahead])]] = True
     return out
 
 
@@ -421,9 +496,10 @@ def crossing_faces(co, faces) -> np.ndarray:
     return mask
 
 
-def defects(co, faces, source_co=None, source_faces=None, pairs=None) -> Defects:
+def defects(co, faces, source_co=None, source_faces=None, pairs=None, source: Source | None = None) -> Defects:
     """Everything wrong with each face of a result, the source saying which way is out. The source lookups, the crossing
-    test and the overlap test need the native core: without it those masks stay empty. `pairs`: crossings found already."""
+    test and the overlap test need the native core: without it those masks stay empty. `pairs`: crossings found already;
+    `source`: the source looked up already, in place of its points and faces."""
     co = np.asarray(co, dtype=np.float64)
     faces = [tuple(f) for f in faces]
     count = len(faces)
@@ -450,16 +526,11 @@ def defects(co, faces, source_co=None, source_faces=None, pairs=None) -> Defects
     inward, sunk, touching = empty.copy(), empty.copy(), empty.copy()
     edge = _edge_faces(pad)
     fold = (normal[edge[:, 0]] * normal[edge[:, 1]]).sum(axis=1) < FOLD
-    tree = None
-    if source_co is not None and _turbo is not None:
-        source_co = np.asarray(source_co, dtype=np.float64)
-        source_faces = [tuple(f) for f in source_faces]
-        tree = _turbo.face_tree(source_co, source_faces)
+    if source is None and source_co is not None:
+        source = Source(source_co, source_faces)
+    tree = source.tree if source is not None else None
     if tree is not None:
-        source_pad = corner_table(source_faces)
-        source_normals, _area, source_middle = _normals(source_co, source_pad)
-        source_sides = np.linalg.norm(source_co[source_pad] - source_co[np.roll(source_pad, -1, axis=1)], axis=2).max(axis=1)
-        stacked = _overlapping(source_co, source_faces, source_pad, source_normals, source_middle, source_sides)
+        source_normals, stacked = source.normals, source.stacked
         at, hit, away = tree.nearest(middle)
         hit = np.asarray(hit, dtype=np.int64)
         source_normal = source_normals[hit]
@@ -469,30 +540,31 @@ def defects(co, faces, source_co=None, source_faces=None, pairs=None) -> Defects
         towards = 0.5 * (middle[:, None, :] + co[pad]) + (LOOK_AHEAD * size)[:, None, None] * normal[:, None, :]
         _at, near, _away = tree.nearest(towards.reshape(-1, 3))
         near = np.asarray(near, dtype=np.int64).reshape(len(pad), -1)
-        votes = np.where(stacked[near][:, :, None], 0.0, source_normals[near]).sum(axis=1) + np.where(stacked[hit][:, None], 0.0, source_normal)
+
+        def votes_of(near, hit):
+            return np.where(stacked[near][:, :, None], 0.0, source_normals[near]).sum(axis=1) + np.where(stacked[hit][:, None], 0.0, source_normals[hit])
+
+        votes = votes_of(near, hit)
         length = np.linalg.norm(votes, axis=1)
         inward = (length > 0.0) & ((normal * votes).sum(axis=1) < FACING * np.maximum(length, 1e-300))
-        touching = touching_parts(np.flatnonzero(inward), normal, middle, size, tree, source_normals, source_pad)
+        touching = touching_parts(np.flatnonzero(inward), normal, middle, size, source)
+        touching |= right_on_own(np.flatnonzero(inward & ~touching), normal, middle, size, pad, towards, hit, votes_of, source)
         inward &= ~touching
         depth = -((middle - at) * source_normal).sum(axis=1)
         deep = np.flatnonzero((depth > SUNK * size) & (np.asarray(away) > 0.99 * SUNK * size))
         deep = deep[np.argsort(-depth[deep] / size[deep])][:MOST_SUNK]
         if len(deep):
-            tris = np.asarray([(f[0], f[i], f[i + 1]) for f in source_faces for i in range(1, len(f) - 1)], dtype=np.int64)
-            sunk[deep] = _turbo.inside_volume(middle[deep], source_co[tris])
+            sunk[deep] = _turbo.inside_volume(middle[deep], source.co[source.tris])
         fold &= (source_normal[edge[:, 0]] * source_normal[edge[:, 1]]).sum(axis=1) > FACING  # a knife edge of the source folds so too
     folded_over = empty.copy()
     folded_over[edge[fold].ravel()] = True
     overlap = _overlapping(co, faces, pad, normal, middle, size) & ~duplicate
     overlap[original[duplicate]] = False  # the first of two duplicates is not also an overlap
-    if tree is not None:  # where the source passes through itself or lies on itself, the result may too
-        old = stacked.copy()
-        old[tree.crossing_pairs().ravel()] = True
-        if old.any() and (len(pairs) or overlap.any()):
-            _near, gap = _turbo.point_tree(source_middle[old]).nearest(middle)
-            new = np.asarray(gap) > 2.0 * size
-            pairs = pairs[new[pairs[:, 0]] | new[pairs[:, 1]]]
-            crossing[:] = False
-            crossing[pairs.ravel()] = True
-            overlap &= new
+    if tree is not None and (len(pairs) or overlap.any()) and source.broken is not None:  # where the source passes through itself or lies on itself, the result may too
+        _near, gap = source.broken.nearest(middle)
+        new = np.asarray(gap) > 2.0 * size
+        pairs = pairs[new[pairs[:, 0]] | new[pairs[:, 1]]]
+        crossing[:] = False
+        crossing[pairs.ravel()] = True
+        overlap &= new
     return Defects(inward, sunk, crossing, folded_over, bent, flat, duplicate, overlap, pairs, touching)

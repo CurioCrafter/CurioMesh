@@ -7,6 +7,7 @@ description: Use to decide between Auto with a Use, Keep Detail, Face Layout, Ri
 
 Read `docs/AGENTS.md` for commands. Work down this list and stop at the first line that fits.
 
+0. **It already looks right and only has to be lighter, textures kept (1.1).** Reduce for Games in the sidebar, or `gamelod.make_lods`: see `curiomesh-batch-and-lods`. Triangles, no quads.
 1. **No result yet.** `use.pick` the nearest Use, then `auto.start` and `job.wait`. Everything below needs a result.
 2. **A human face, shown close or animated, no beard or heavy rough skin.** Face Layout: `curiomesh-face-layout`.
 3. **One eye, a mouth, a socket, a port or a hole that should have rings round it, or a head Face Layout refused twice.** Rings Round: `curiomesh-rings-and-loops`.

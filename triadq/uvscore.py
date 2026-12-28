@@ -471,7 +471,7 @@ def _raster_steps(m, tc, tf, ru, a3, allow, tex):
         count = np.zeros(size * size, np.int64)
         flag = np.zeros(size * size, bool)
         p = (ru[sel] - pages[pg, 1:3].astype(np.float64)) * float(size)
-        box = (np.ptp(p[:, :, 0], axis=1) + 2.0) * (np.ptp(p[:, :, 1], axis=1) + 2.0)  # texels a triangle's box covers, about
+        box = np.prod(np.ptp(p.clip(0.0, float(size)), axis=1) + 2.0, axis=1)  # texels a triangle's box covers, about
         box = np.where(np.isfinite(box), box, 0.0)
         cuts = np.searchsorted(np.cumsum(box), np.arange(TEXELS_PER_STEP, float(box.sum()) + TEXELS_PER_STEP, TEXELS_PER_STEP), side="right")
         bounds = np.unique(np.r_[0, cuts, np.arange(TRIS_PER_STEP, len(sel), TRIS_PER_STEP), len(sel)].clip(0, len(sel)))

@@ -18,6 +18,8 @@ from typing import Callable
 
 import numpy as np
 
+from .types import real_points
+
 ARROWS = 300  # most move arrows drawn, biggest first
 ARROW_LEAST = 0.15  # of an edge: smaller moves get no arrow
 
@@ -69,8 +71,8 @@ def make_base_steps(co, faces, scope=None, stay=None, project=None, mirror=None,
     from .organize import half_edges, pinned
 
     yield
-    co = np.asarray(co, dtype=np.float64).reshape(-1, 3)
     faces = _int_faces(faces)
+    co = real_points(co, faces)
     scope = np.ones(len(faces), dtype=bool) if scope is None else np.asarray(scope, dtype=bool)
     yield
     half = half_edges(faces)

@@ -39,7 +39,7 @@ from .patch import (
     tutte_embedding,
 )
 from .topology import _turbo, parity_path_quad_closure
-from .types import Cancelled, MeshData
+from .types import Cancelled, MeshData, real_points
 
 try:  # the scorer and the grids are features of their own
     from . import patterns
@@ -138,6 +138,7 @@ class Tree:
     areas: np.ndarray
     inputs: dict | None = None  # what the merges were priced from, kept so Crease Strength can merge again without the rest
     creases: float = 1.0  # how much more a crease costs to merge across than at the start
+    order: tuple | None = None  # tree_order, made once
 
 
 def _smooth_normals(normals, areas, fa, fb, rounds: int):
@@ -279,13 +280,15 @@ def remerge(tree: Tree, creases: float, cancelled=None) -> Tree:
     if tree.inputs is None or abs(creases - tree.creases) < 1e-9:
         return tree
     merges, costs = _merge_all(tree.inputs, creases, cancelled)
-    return replace(tree, merges=merges, costs=costs, creases=float(creases))
+    return replace(tree, merges=merges, costs=costs, creases=float(creases), order=None)
 
 
 def build(co, faces, thickness=None, cells: int = CELLS, cancelled=None, creases: float = 1.0) -> Tree:
     """The merge tree of a mesh. `thickness(points, normals)` is the local thickness (0 = unknown), or None to go without."""
 
-    co = np.asarray(co, dtype=np.float64)
+    if not len(faces):
+        raise ValueError("There are no faces to cut into parts.")
+    co = real_points(co, faces)
     links = face_links(faces)
     fa, fb = links[0], links[1]
     normals, areas, centroids = face_frames(co, faces)
@@ -434,34 +437,143 @@ def keep_locked(labels, old, locked, fa, fb, tidy_up: bool = True) -> np.ndarray
     return np.unique(tidied, return_inverse=True)[1].reshape(-1)
 
 
-def split_in_two(tree: Tree, labels, segment: int) -> np.ndarray | None:
-    """Faces of `segment` that go to its second half when the merge tree is walked back one step inside it. None when it is one patch."""
+SLIVER = 0.004  # Split in Two never cuts off less than this share of the loose piece while something bigger is inside
+
+
+def tree_order(tree: Tree) -> tuple:
+    """The patches in an order where everything the tree ever joined lies side by side, so a part can be split or joined back
+    without walking the merges again. Worked out once per tree: (place of each patch, patch at each place, the merge that
+    joins a place to the next one, per tree node its first place, end and parent, loose piece area at each place, the
+    pairs of patches that touch)."""
+    if tree.order is not None:
+        return tree.order
+    n, merges = len(tree.leaf_area), tree.merges.tolist()
+    head, tail, after, gap = list(range(n)), list(range(n)), [-1] * n, [FAR] * n
+    node, size, up, first = list(range(n)), [1] * n + [0] * len(merges), [-1] * (n + len(merges)), [0] * (n + len(merges))
+    for k, (a, b) in enumerate(merges):  # b's run of patches goes behind a's
+        after[tail[a]], gap[tail[a]], tail[a] = head[b], k, tail[b]
+        up[node[a]] = up[node[b]] = n + k
+        size[n + k] = size[node[a]] + size[node[b]]
+        first[n + k] = head[a]
+        node[a] = n + k
+    first[:n] = range(n)
+    order = []
+    for root in [x for x in range(len(up)) if up[x] < 0]:
+        at = first[root]
+        while at >= 0:
+            order.append(at)
+            at = after[at]
+    order = np.asarray(order, dtype=np.int64)
+    place = np.empty(n, dtype=np.int64)
+    place[order] = np.arange(n)
+    shell_of = np.zeros(n, dtype=np.int64)
+    shell_of[tree.leaf] = tree.shell
+    low = place[np.asarray(first, dtype=np.int64)]
+    a, b = tree.leaf[tree.links[0]], tree.leaf[tree.links[1]]
+    keys = np.unique(np.minimum(a, b)[a != b] * n + np.maximum(a, b)[a != b])
+    pairs = (keys // n, keys % n)
+    whole = np.bincount(shell_of, tree.leaf_area)[shell_of][order]
+    tree.order = (place, order, np.asarray(gap, dtype=np.int64)[order], low, low + np.asarray(size, dtype=np.int64), np.asarray(up, dtype=np.int64), whole, pairs)
+    return tree.order
+
+
+FAR = 1 << 40  # no merge joins these two: different loose pieces
+
+
+def no_islands(mine, half, fa, fb, weight=None) -> np.ndarray:
+    """`half` of `mine` (masks over faces, or over patches with their area as `weight`), with every loose bit of either half
+    given to the other half it lies in."""
+    inside = mine[fa] & mine[fb]
+    at = np.cumsum(mine) - 1  # numbered inside `mine` only: a part is small beside the mesh, and this runs under the mouse
+    fa, fb, whole, half = at[fa[inside]], at[fb[inside]], mine, half[mine]
+    weight = np.ones(len(half)) if weight is None else weight[mine]
+    for _ in range(4):
+        same = half[fa] == half[fb]
+        if same.all():
+            break
+        piece = _labels(len(half), fa[same], fb[same])
+        size = np.bincount(piece, weight, len(half))
+        loose = np.zeros(len(half), dtype=bool)  # pieces that touch the other half
+        loose[piece[fa[~same]]] = loose[piece[fb[~same]]] = True
+        for which in (False, True):
+            of = piece[half == which]
+            loose[of[np.argmax(size[of])]] = False  # its biggest piece is the half itself
+        if not loose.any():
+            break
+        half = half ^ loose[piece]
+    out = np.zeros(len(whole), dtype=bool)
+    out[whole] = half
+    return out
+
+
+def split_in_two(tree: Tree, labels, segment: int, least: float = SLIVER) -> np.ndarray | None:
+    """Faces of `segment` that go to its second, smaller half when the merge tree is walked back inside it: one step, or
+    as many as it takes until neither half is a sliver (`least` of the loose piece). None when nothing inside is that big."""
+    mine = np.flatnonzero(np.asarray(labels) == segment)
+    leaf = tree.leaf[mine]
+    place, order, join, _low, _high, _up, whole, links = tree_order(tree)
+    area = np.bincount(leaf, tree.areas[mine], len(order))
+    p = np.sort(place[np.flatnonzero(area > 0.5 * tree.leaf_area)])  # a patch is in the part that has most of it
+    if len(p) < 2:
+        return None
+    gaps = np.maximum.reduceat(join, p)[:-1]  # the last merge between each patch and the part's next one
+    total = np.concatenate(([0.0], np.cumsum(area[order[p]])))
+    lo, hi = 0, len(p)
+    while hi - lo > 1:
+        cut = lo + int(np.argmax(gaps[lo:hi - 1])) + 1
+        small = (cut, hi) if total[cut] - total[lo] >= total[hi] - total[cut] else (lo, cut)
+        if total[small[1]] - total[small[0]] >= least * whole[p[small[0]]]:
+            half = np.zeros(len(order), dtype=bool)
+            half[order[p[small[0]:small[1]]]] = True
+            half = no_islands(area > 0.5 * tree.leaf_area, half, *links, area)  # a sliver left behind may touch only the half that went
+            out = np.zeros(len(tree.leaf), dtype=bool)
+            out[mine[half[leaf]]] = True
+            return out
+        lo, hi = (lo, cut) if small[0] == cut else (cut, hi)  # a sliver stays with the rest: go on inside the bigger half
+    return None
+
+
+def keep_whole(labels, fa, fb, shell) -> np.ndarray:
+    """`one_piece_each`, but a label may have one piece on every loose piece of the mesh (`shell`, per face): parts of two of them can be one."""
+    labels = np.asarray(labels, dtype=np.int64)
+    values, dense_ = np.unique(labels * (int(shell.max()) + 1) + shell, return_inverse=True)
+    return values[one_piece_each(dense_.reshape(-1), fa, fb, smallest=1)] // (int(shell.max()) + 1)
+
+
+def touching(tree: Tree, labels) -> set:
+    """(a, b) with a < b for every two segments that share an edge."""
+    a, b = np.asarray(labels)[tree.links[0]], np.asarray(labels)[tree.links[1]]
+    differ = a != b
+    count = int(np.max(labels)) + 1
+    keys = np.unique(np.minimum(a[differ], b[differ]) * count + np.maximum(a[differ], b[differ]))
+    return {divmod(k, count) for k in keys.tolist()}
+
+
+def join_back(tree: Tree, labels, segment: int, near) -> int | None:
+    """The segment out of `near` (those touching it) that the tree joins `segment` to first: one step up. None when it joins none."""
     labels = np.asarray(labels)
-    mine = labels == segment
-    count = len(tree.leaf_area)
-    share = np.bincount(tree.leaf[mine], tree.areas[mine], count) / np.maximum(tree.leaf_area, 1e-30)
-    inside = share > 0.5
-    groups = int(inside.sum())
-    if groups < 2:
+    near = sorted(near)
+    mine = np.flatnonzero(labels == segment)
+    if not near or not len(mine):
         return None
-    parents = list(range(count))
-    has = inside.tolist()
-    for a, b in tree.merges.tolist():
-        ra, rb = _find(parents, a), _find(parents, b)
-        if ra == rb:
-            continue
-        if has[ra] and has[rb]:
-            if groups == 2:
-                break
-            groups -= 1
-        parents[rb] = ra
-        has[ra] = has[ra] or has[rb]
-    root = _flatten(np.asarray(parents, dtype=np.int64))
-    roots, sizes = np.unique(root[inside], return_counts=True)
-    if len(roots) < 2:
-        return None
-    first = roots[np.argmax(np.bincount(np.searchsorted(roots, root[inside]), share[inside] * tree.leaf_area[inside]))]
-    return mine & np.isin(root[tree.leaf], roots[roots != first]) & inside[tree.leaf]
+    place, order, _join, low, high, up, _whole, _links = tree_order(tree)
+    area = np.bincount(tree.leaf[mine], tree.areas[mine], len(order))
+    held = np.flatnonzero(area > 0.5 * tree.leaf_area)
+    if not len(held):
+        held = np.array([int(np.argmax(area))])
+    p = place[held]
+    wanted = np.zeros(int(labels.max()) + 1, dtype=bool)
+    wanted[near] = True
+    others = np.flatnonzero(wanted[labels])
+    at, weight = place[tree.leaf[others]], tree.areas[others]
+    total = np.concatenate(([0.0], np.cumsum(np.bincount(at, weight, len(order)))))
+    first, last, x = int(p.min()), int(p.max()), int(order[p.min()])
+    while x >= 0:
+        if low[x] <= first and last < high[x] and high[x] - low[x] > len(p) and total[high[x]] > total[low[x]]:
+            inside = (at >= low[x]) & (at < high[x])
+            return int(np.argmax(np.bincount(labels[others[inside]], weight[inside])))
+        x = int(up[x])
+    return None
 
 
 def shrink_into(labels, mask, segment: int, fa, fb) -> np.ndarray:

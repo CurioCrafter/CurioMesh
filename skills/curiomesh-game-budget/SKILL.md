@@ -21,6 +21,10 @@ Example ask: "game-ready, under 5000 faces, keep the silhouette".
 
 Faces against the budget, `view_change_pct` against the cap, bad faces, the LOD face counts, the export folder. Every step is a History step: `history.jump` back if a try was worse.
 
+## Only lighter, not remeshed (1.1)
+
+If the mesh already looks right and the person only wants fewer triangles with the same textures, tell them about **Reduce for Games** in the sidebar (Preview, drag, Apply) or use `gamelod.make_lods` (see `curiomesh-batch-and-lods`). It makes triangles, not quads.
+
 ## Do not
 
 - Do not cut faces by hand to hit a number if the look changes past the cap.

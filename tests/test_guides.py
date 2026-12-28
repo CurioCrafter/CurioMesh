@@ -13,7 +13,7 @@ import guides  # noqa: E402
 import symmetry  # noqa: E402
 from triadq import flatquad  # noqa: E402
 from triadq.budget import density_drop  # noqa: E402
-from triadq.types import Cancelled, MeshData  # noqa: E402
+from triadq.types import Cancelled, MeshData, failure  # noqa: E402
 
 
 def _sheet(n=12):
@@ -27,6 +27,12 @@ def _sheet(n=12):
 
 
 class CancelTests(unittest.TestCase):
+    def test_a_failure_always_says_something(self):
+        self.assertEqual(failure(ValueError("too thin")), "too thin (ValueError)")
+        self.assertIn("(StopIteration)", failure(StopIteration()))
+        self.assertGreater(len(failure(StopIteration())), len("(StopIteration)") + 10)
+        self.assertIn("memory", failure(MemoryError()))
+
     def test_pairing_stops_when_asked(self):
         with self.assertRaises(Cancelled):
             flatquad.pair_and_close(_sheet(), cancelled=lambda: True)

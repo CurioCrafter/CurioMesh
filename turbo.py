@@ -715,8 +715,17 @@ def mesh_checks(faces, piece):
 # --------------------------------------------------------------------------- geometry
 
 
-def reducer(points, polys, keep=None, least: int = 0):
-    """A piece of triangles taken all the way down by the native reducer (`.level(faces)` gives any size), or None for "use Decimate"."""
+def closes_gaps() -> bool:
+    """Is there a native reducer that can close small gaps?"""
+
+    return hasattr(getattr(native(), "Reducer", None), "level_closed")
+
+
+def reducer(points, polys, keep=None, least: int = 0, close: float = 0.0):
+    """A piece of triangles taken all the way down by the native reducer (`.level(faces)` gives any size), or None for "use Decimate".
+
+    `close` lets gaps and tunnels up to this wide close (in the points' unit; `math.inf` leaves it to what each costs in
+    shape), so the piece can go below the size they hold it at. Ask `closes_gaps()` first."""
 
     module = native()
     if module is None or not hasattr(module, "Reducer"):
@@ -724,7 +733,42 @@ def reducer(points, polys, keep=None, least: int = 0):
     points = np.ascontiguousarray(points, dtype=np.float64)
     tris = _csr(polys)[1]
     locked = np.zeros(0 if keep is None else len(points), dtype=bool) if keep is None else np.ascontiguousarray(keep, dtype=bool)
-    return module.Reducer(points.reshape(-1), tris, locked, int(least))
+    return module.Reducer(points.reshape(-1), tris, locked, int(least), *((float(close),) if close else ()))
+
+
+def thin_borders(points, faces, kinds, border, fixed):
+    """Take away the corners a cut left too close together: (points, faces, the input face each came from), or None if there is nothing to do.
+
+    A big piece is reduced in regions whose shared borders stay at the source's density, so after the weld a band of
+    slivers follows every cut. `border` marks those corners. The triangles touching them are reduced to as many as would
+    cover the same ground at the size of the triangles beyond them; every other corner stays where it is, and so do the `fixed` ones.
+    """
+
+    corners = np.asarray(faces, dtype=np.int64)
+    band = border[corners].any(axis=1)
+    if not band.any() or band.all():
+        return None
+    p = np.asarray(points, dtype=np.float64)[corners]
+    areas = 0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1)
+    beyond, middles = corners[~band], p.mean(axis=1)
+    at_corner = np.bincount(beyond.ravel(), np.repeat(areas[~band], 3), len(points)) / np.maximum(np.bincount(beyond.ravel(), minlength=len(points)), 1)
+    usual = at_corner[beyond].mean(axis=1)  # a triangle's own size and its neighbours', so one odd triangle says little
+    tree = point_tree(middles[~band])
+    if tree is None or not hasattr(native(), "Reducer"):  # ponytail: the pure-Python route keeps the dense borders; Decimate can't run on this thread
+        return None
+    fair = float((areas[band] / np.maximum(usual[tree.nearest(middles[band])[0]], 1e-300)).sum())
+    wanted = len(corners) - int(band.sum() - fair)
+    if wanted >= len(corners):
+        return None
+    keep = np.ones(len(points), dtype=bool)
+    keep[corners[band]] = False
+    kind = np.unique(np.asarray(kinds), return_inverse=True)[1]
+    low, high = np.full(len(points), len(kind)), np.full(len(points), -1)
+    np.minimum.at(low, corners.ravel(), np.repeat(kind, 3))
+    np.maximum.at(high, corners.ravel(), np.repeat(kind, 3))
+    keep |= fixed | (low < high)  # a border between materials or UV islands stays
+    co, flat, source = reducer(points, faces, keep, wanted).level_owned(wanted)
+    return co.reshape(-1, 3), list(map(tuple, flat.reshape(-1, 3).tolist())), source
 
 
 def winding_number(points, triangles) -> np.ndarray | None:
